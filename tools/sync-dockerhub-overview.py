@@ -95,23 +95,34 @@ def try_patch_overview(
     full_desc: str,
 ) -> tuple[bool, int, str]:
     namespace, name = repo.split("/", 1)
-    body = json.dumps(
+    patch_body = json.dumps(
         {
             "description": short_desc,
             "full_description": full_desc,
         }
     ).encode("utf-8")
+    create_body = json.dumps(
+        {
+            "namespace": namespace,
+            "name": name,
+            "description": short_desc,
+            "full_description": full_desc,
+            "is_private": False,
+        }
+    ).encode("utf-8")
 
     candidates = [
-        ("PATCH", f"https://hub.docker.com/v2/repositories/{namespace}/{name}/", f"Bearer {token}"),
-        ("PATCH", f"https://hub.docker.com/v2/repositories/{namespace}/{name}", f"Bearer {token}"),
-        ("PATCH", f"https://hub.docker.com/v2/repositories/{namespace}/{name}/", f"JWT {token}"),
-        ("PATCH", f"https://hub.docker.com/v2/namespaces/{namespace}/repositories/{name}", f"Bearer {token}"),
+        ("PATCH", f"https://hub.docker.com/v2/repositories/{namespace}/{name}/", f"Bearer {token}", patch_body),
+        ("PATCH", f"https://hub.docker.com/v2/repositories/{namespace}/{name}", f"Bearer {token}", patch_body),
+        ("PATCH", f"https://hub.docker.com/v2/repositories/{namespace}/{name}/", f"JWT {token}", patch_body),
+        ("PATCH", f"https://hub.docker.com/v2/namespaces/{namespace}/repositories/{name}", f"Bearer {token}", patch_body),
+        ("POST", "https://hub.docker.com/v2/repositories/", f"Bearer {token}", create_body),
+        ("POST", "https://hub.docker.com/v2/repositories/", f"JWT {token}", create_body),
     ]
 
     last_code = 0
     last_msg = ""
-    for method, url, auth_header in candidates:
+    for method, url, auth_header, body in candidates:
         req = urllib.request.Request(
             url,
             data=body,
