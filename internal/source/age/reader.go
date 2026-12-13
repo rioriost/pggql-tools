@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -384,8 +385,8 @@ func parseAGECursor(cursor *model.Cursor) ageResumeState {
 	}
 	if cursor.Token != nil {
 		if st.fileIndex == 0 {
-			if v, ok := tokenToInt64(cursor.Token, "fileIndex", "mappingIndex"); ok && v > 0 {
-				st.fileIndex = int(v)
+			if v, ok := tokenToFileIndex(cursor.Token, "fileIndex", "mappingIndex"); ok {
+				st.fileIndex = v
 			}
 		}
 		if !st.hasLastInt {
@@ -698,6 +699,14 @@ func buildAGECursor(snapshot string, phase model.Phase, fileIndex int, gid int64
 			"lastInt":      gid,
 		},
 	}
+}
+
+func tokenToFileIndex(token map[string]any, keys ...string) (int, bool) {
+	v, ok := tokenToInt64(token, keys...)
+	if !ok || v <= 0 || v > math.MaxInt32 {
+		return 0, false
+	}
+	return int(v), true
 }
 
 func tokenToInt64(token map[string]any, keys ...string) (int64, bool) {

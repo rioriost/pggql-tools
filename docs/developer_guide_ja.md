@@ -385,6 +385,19 @@ go test -v ./internal/source/cosmos -run TestSeedAndReadAzureCosmosDB
 | **4. Debian / Ubuntu パッケージ (`.deb`)** | `pggql-tools_<version>_linux_amd64.deb` / `arm64.deb` | Debian 12+, Ubuntu 22.04 / 24.04（GoReleaser + `nfpm`） |
 | **5. スタンドアロンアーカイブ (`.tar.gz` / `.zip`)** | GitHub Releases + `checksums.txt` (SHA-256) | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` |
 
+### `pggql` 新規リリース連動の自動ビルド・テスト・リリースパイプライン (`.github/workflows/pggql-sync.yml`)
+
+アップストリームの [`rioriost/pggql`](https://github.com/rioriost/pggql) で新しいリリースが公開されると、`pggql-tools` は自動的にビルド・PostgreSQL 18 / 19 での E2E 互換性テスト・リリース公開を実行します。
+
+1. **最新リリース検知 (`tools/resolve-pggql-release.py`)**:
+   - 6時間ごとの定期スケジュール（`0 */6 * * *`）、`repository_dispatch`（`types: [pggql-release]`）、または `workflow_dispatch` で起動します。
+   - `rioriost/pggql` の最新リリース／タグを取得し、`rioriost/pggql-tools` の GitHub Releases および Docker Hub（`rioriost/pggql-tools`）の公開状態と比較して未リリースバージョンを判定します。
+2. **PostgreSQL 18 / 19 ライブ E2E 互換性検証 (`tools/test-pggql-compat.sh`)**:
+   - **PostgreSQL 18** および **PostgreSQL 19** の `rioriost/pggql` コンテナを起動（Docker Hub に未反映の場合は `rioriost/pggql` の該当タグから直接ビルド）します。
+   - `pggql-tools inspect`、`migrate --mode fresh`、`migrate --mode resume`、`verify --level structural --level statistical`、`gql.execute` による GQL クエリ検証、および `clean` を一気通貫で検証します。
+3. **自動リリース＆マルチアーキテクチャ配信 (`.github/workflows/release.yml` & `docker-publish.yml`)**:
+   - 新しい `pggql` バージョンが検知され、PG 18 / 19 の全 E2E テストを通過すると、自動的に `v<version>` タグを作成し、GitHub Release（6環境向けアーカイブ、`.deb` パッケージ、`SHA256SUMS`）と Docker Hub（`rioriost/pggql-tools`）・GHCR（`ghcr.io/rioriost/pggql-tools`）のマルチアーキテクチャイメージを公開します。
+
 ### リリース前チェックリスト
 
 リリースタグ（`vX.Y.Z`）を作成する前に、以下の全項目を確認します。

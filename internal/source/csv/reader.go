@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sort"
 	"strconv"
@@ -863,8 +864,8 @@ func extractCursorPosition(cursor *model.Cursor) (int, int64) {
 	}
 	fileIdx := cursor.MappingIndex
 	if fileIdx == 0 && cursor.Token != nil {
-		if v, ok := tokenInt64(cursor.Token, "fileIndex", "mappingIndex"); ok && v > 0 {
-			fileIdx = int(v)
+		if v, ok := tokenFileIndex(cursor.Token, "fileIndex", "mappingIndex"); ok {
+			fileIdx = v
 		}
 	}
 	var rowOffset int64
@@ -877,6 +878,14 @@ func extractCursorPosition(cursor *model.Cursor) (int, int64) {
 		rowOffset = cursor.LastKey
 	}
 	return fileIdx, rowOffset
+}
+
+func tokenFileIndex(token map[string]any, keys ...string) (int, bool) {
+	v, ok := tokenInt64(token, keys...)
+	if !ok || v <= 0 || v > math.MaxInt32 {
+		return 0, false
+	}
+	return int(v), true
 }
 
 func tokenInt64(token map[string]any, keys ...string) (int64, bool) {

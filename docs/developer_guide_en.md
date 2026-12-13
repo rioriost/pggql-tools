@@ -390,6 +390,19 @@ go test -v ./internal/source/cosmos -run TestSeedAndReadAzureCosmosDB
 | **4. Debian / Ubuntu Package (`.deb`)** | `pggql-tools_<version>_linux_amd64.deb` / `arm64.deb` | Debian 12+, Ubuntu 22.04 / 24.04 (`nfpm` via GoReleaser) |
 | **5. Standalone Archives (`.tar.gz` / `.zip`)** | GitHub Releases + `checksums.txt` (SHA-256) | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` |
 
+### Automated Upstream `pggql` Release Sync Pipeline (`.github/workflows/pggql-sync.yml`)
+
+Whenever a new release of [`rioriost/pggql`](https://github.com/rioriost/pggql) is published, `pggql-tools` automatically builds, runs full E2E compatibility tests against PostgreSQL 18 and PostgreSQL 19, and publishes a synchronized release:
+
+1. **Release Resolution (`tools/resolve-pggql-release.py`)**:
+   - Triggered on a 6-hour schedule (`0 */6 * * *`), via `repository_dispatch` (`types: [pggql-release]`), or manually via `workflow_dispatch`.
+   - Inspects the latest release/tag on `rioriost/pggql` and compares it against published GitHub Releases on `rioriost/pggql-tools` and container tags on Docker Hub (`rioriost/pggql-tools`).
+2. **Live E2E Compatibility Gate (`tools/test-pggql-compat.sh`)**:
+   - Launches `rioriost/pggql` on both **PostgreSQL 18** and **PostgreSQL 19** (pulling from Docker Hub or building directly from the `rioriost/pggql` release tag if Docker Hub publishing is still in progress).
+   - Executes `pggql-tools inspect`, `migrate --mode fresh`, `migrate --mode resume`, `verify --level structural --level statistical`, direct `gql.execute` query verification, and `clean`.
+3. **Automated Multi-Channel Release (`.github/workflows/release.yml` & `docker-publish.yml`)**:
+   - When a new `pggql` release version is detected and all PG 18 & PG 19 E2E checks pass, the pipeline automatically tags `v<version>`, publishes the GitHub Release (`linux`/`darwin`/`windows` `amd64`/`arm64` archives, `.deb` package, `SHA256SUMS`), and pushes multi-arch container images to Docker Hub (`rioriost/pggql-tools`) and GHCR (`ghcr.io/rioriost/pggql-tools`).
+
 ### Pre-Release Verification Checklist
 
 Before cutting a release tag (`vX.Y.Z`):

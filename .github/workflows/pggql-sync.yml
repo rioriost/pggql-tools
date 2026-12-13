@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: MIT
+name: Upstream pggql Release Sync
+
+on:
+  schedule:
+    # Poll rioriost/pggql every 6 hours for new upstream pggql releases
+    - cron: "0 */6 * * *"
+  repository_dispatch:
+    types: [pggql-release]
+  workflow_dispatch:
+    inputs:
+      pggql_version:
+        description: "Optional upstream pggql version override (default: latest release on rioriost/pggql)"
+        required: false
+        default: ""
+        type: string
+      force_test:
+        description: "Run E2E compatibility tests against PG 18 & PG 19 even if already released"
+        required: false
+        default: true
+        type: boolean
+      force_release:
+        description: "Force cutting/updating pggql-tools GitHub Release & Docker Hub/GHCR images"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: pggql-sync-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve Upstream pggql Release Status
+    runs-on: ubuntu-latest
+    outputs:
+      pggql_version: ${{ steps.meta.outputs.pggql_version }}
+      pggql_tag: ${{ steps.meta.outputs.pggql_tag }}
+      pggql_tools_tag: ${{ steps.meta.outputs.pggql_tools_tag }}
+      needs_test: ${{ steps.meta.outputs.needs_test }}
+      needs_release: ${{ steps.meta.outputs.needs_release }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve latest rioriost/pggql release and pggql-tools status
+        id: meta
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_VERSION: ${{ github.event.client_payload.pggql_version }}
+          INPUT_VERSION: ${{ inputs.pggql_version }}
+          FORCE_TEST: ${{ inputs.force_test }}
+          FORCE_RELEASE: ${{ inputs.force_release }}
+        run: |
+          OVERRIDE="${INPUT_VERSION:-${DISPATCH_VERSION:-}}"
+          FLAGS=""
+          if [ "$EVENT_NAME" = "repository_dispatch" ]; then
+            FLAGS="--force-test"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$FORCE_TEST" = "true" ]; then
+              FLAGS="$FLAGS --force-test"
+            fi
+            if [ "$FORCE_RELEASE" = "true" ]; then
+              FLAGS="$FLAGS --force-release"
+            fi
+          fi
+          python3 tools/resolve-pggql-release.py \
+            --pggql-version "$OVERRIDE" \
+            $FLAGS \
+            --github-output "$GITHUB_OUTPUT"
+
+  test-pggql-compat:
+    name: Verify E2E Compatibility (PG ${{ matrix.pg_major }} / pggql ${{ matrix.pggql_version }})
+    needs: resolve
+    if: needs.resolve.outputs.needs_test == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.resolve.outputs.matrix) }}
+    env:
+      GOTOOLCHAIN: auto
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: "go.mod"
+          cache: true
+
+      - name: Build pggql-tools
+        run: |
+          make build
+          ./bin/pggql-tools version
+
+      - name: Prepare rioriost/pggql runtime image (PG ${{ matrix.pg_major }})
+        run: |
+          if docker pull "${{ matrix.pggql_image }}"; then
+            echo "Pulled prebuilt image ${{ matrix.pggql_image }} from Docker Hub"
+          else
+            echo "Image ${{ matrix.pggql_image }} not yet on Docker Hub; building from rioriost/pggql (${{ matrix.pggql_tag }})"
+            git clone --depth 1 --branch "${{ matrix.pggql_tag }}" https://github.com/rioriost/pggql.git /tmp/pggql-src
+            docker build \
+              --build-arg PG_IMAGE="docker.io/library/postgres:${{ matrix.pg_major }}-bookworm" \
+              --build-arg PGGQL_VERSION="${{ matrix.pggql_version }}" \
+              -f /tmp/pggql-src/Dockerfile \
+              -t "${{ matrix.pggql_image }}" \
+              /tmp/pggql-src
+          fi
+
+      - name: Run Live E2E Migration & GQL Verification Suite (PG ${{ matrix.pg_major }})
+        run: |
+          CONTAINER=docker sh tools/test-pggql-compat.sh "${{ matrix.pggql_image }}"
+
+  release-pggql-tools:
+    name: Release & Publish pggql-tools ${{ needs.resolve.outputs.pggql_version }}
+    needs: [resolve, test-pggql-compat]
+    if: needs.resolve.outputs.needs_release == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      version: ${{ needs.resolve.outputs.pggql_version }}
+      create_release: true
+    secrets: inherit

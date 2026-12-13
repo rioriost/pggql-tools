@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"sort"
@@ -2040,12 +2041,21 @@ func tokenInt(v any) (int, bool) {
 	case int:
 		return n, true
 	case int64:
+		if n < math.MinInt32 || n > math.MaxInt32 {
+			return 0, false
+		}
 		return int(n), true
 	case float64:
+		if n < math.MinInt32 || n > math.MaxInt32 {
+			return 0, false
+		}
 		return int(n), true
 	case json.Number:
-		iv, err := n.Int64()
-		return int(iv), err == nil
+		iv, err := strconv.ParseInt(n.String(), 10, 32)
+		if err != nil {
+			return 0, false
+		}
+		return int(iv), true
 	default:
 		return 0, false
 	}

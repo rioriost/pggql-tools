@@ -6,7 +6,30 @@ on:
     tags:
       - "v*"
       - "pggql-tools-*"
+  workflow_call:
+    inputs:
+      version:
+        description: "Explicit pggql-tools version to release (e.g. 1.0.0-rc3)"
+        required: false
+        default: ""
+        type: string
+      create_release:
+        description: "Create/update GitHub Release and git tag even when called from a branch"
+        required: false
+        default: true
+        type: boolean
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional explicit version override (e.g. 1.0.0-rc3)"
+        required: false
+        default: ""
+        type: string
+      create_release:
+        description: "Create/update GitHub Release when dispatched from main"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -16,11 +39,17 @@ jobs:
   release-artifacts:
     name: Build Release Archives, Debian Package & GitHub Release
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+      tag_name: ${{ steps.build.outputs.tag_name }}
+      is_prerelease: ${{ steps.build.outputs.is_prerelease }}
     env:
       GOTOOLCHAIN: auto
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -43,10 +72,20 @@ jobs:
           go vet ./...
           go test -race -v ./...
 
-      - name: Cross-Compile Release Tarballs/Zips & Debian (.deb) Package
+      - name: Run Live E2E Compatibility Tests against rioriost/pggql (PG 18 & PG 19)
         run: |
-          RAW_REF="${GITHUB_REF_NAME:-}"
+          make build
+          CONTAINER=docker sh tools/test-pggql-compat.sh "docker.io/rioriost/pggql:pg18" 55432
+          CONTAINER=docker sh tools/test-pggql-compat.sh "docker.io/rioriost/pggql:pg19" 55433
+
+      - name: Cross-Compile Release Tarballs/Zips & Debian (.deb) Package
+        id: build
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          RAW_REF="${INPUT_VERSION:-${GITHUB_REF_NAME:-}}"
           VERSION="${RAW_REF#pggql-tools-}"
+          VERSION="${VERSION#pggql-}"
           VERSION="${VERSION#v}"
           case "$VERSION" in
             [0-9]*) ;;
@@ -55,6 +94,15 @@ jobs:
           if [ -z "$VERSION" ]; then
             VERSION="1.0.0-rc3"
           fi
+          TAG_NAME="v${VERSION}"
+          case "$VERSION" in
+            *-rc*|*-alpha*|*-beta*|*-dev*|*-pre*) IS_PRERELEASE="true" ;;
+            *) IS_PRERELEASE="false" ;;
+          esac
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+
           COMMIT=$(git rev-parse --short HEAD)
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           LDFLAGS="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildDate=${BUILD_DATE}"
@@ -106,12 +154,24 @@ jobs:
           )
           ls -lh dist/
 
+      - name: Ensure Git Tag Exists for Release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.create_release == true
+        run: |
+          TAG_NAME="${{ steps.build.outputs.tag_name }}"
+          if ! git rev-parse "$TAG_NAME" >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG_NAME" -m "Release ${TAG_NAME}"
+            git push origin "$TAG_NAME"
+          fi
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || inputs.create_release == true
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ steps.build.outputs.tag_name }}
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') }}
+          prerelease: ${{ steps.build.outputs.is_prerelease == 'true' }}
           files: |
             dist/pggql-tools_*.tar.gz
             dist/pggql-tools_*.zip
@@ -122,4 +182,6 @@ jobs:
     name: Publish Multi-Arch Container Images
     needs: release-artifacts
     uses: ./.github/workflows/docker-publish.yml
+    with:
+      version: ${{ needs.release-artifacts.outputs.version }}
     secrets: inherit
