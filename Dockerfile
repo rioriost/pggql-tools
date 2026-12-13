@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 
-FROM golang:1.24-bookworm AS builder
+FROM --platform=$BUILDPLATFORM golang:1.24-bookworm AS builder
 
+ARG TARGETOS=linux
+ARG TARGETARCH
 ARG PGGQL_TOOLS_VERSION=1.0.0-rc3
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
@@ -13,7 +15,7 @@ COPY go.mod go.sum LICENSE NOTICE ./
 COPY cmd/ cmd/
 COPY internal/ internal/
 
-RUN CGO_ENABLED=0 go build \
+RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH:-$(go env GOARCH)}" go build \
         -trimpath \
         -ldflags="-s -w -X main.Version=${PGGQL_TOOLS_VERSION} -X main.Commit=${VCS_REF} -X main.BuildDate=${BUILD_DATE}" \
         -o /install/usr/local/bin/pggql-tools \
