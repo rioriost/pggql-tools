@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: GitHub Discussions
+    url: https://github.com/rioriost/pggql-tools/discussions
+    about: Ask questions, share migration benchmarks, or discuss graph migration workflows for PostgreSQL pggql
+  - name: Security Vulnerability Report
+    url: https://github.com/rioriost/pggql-tools/security/advisories/new
+    about: Report security vulnerabilities privately via GitHub Security Advisories

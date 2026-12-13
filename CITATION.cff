@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+title: "pggql-tools: Offline, Batch-First, Resumable Graph Migration and Verification CLI for PostgreSQL pggql"
+message: "If you use pggql-tools in academic research, benchmarks, or industrial systems, please cite it using the metadata below."
+type: software
+authors:
+  - alias: "rioriost"
+    website: "https://github.com/rioriost"
+repository-code: "https://github.com/rioriost/pggql-tools"
+url: "https://hub.docker.com/r/rioriost/pggql-tools"
+abstract: >-
+  pggql-tools is an offline, batch-first, resumable graph migration and 3-tier
+  equivalence verification CLI for PostgreSQL pggql (pg_gql, ISO/IEC 39075:2024 GQL).
+  It extracts property graphs from CSV, PostgreSQL relational tables, Apache AGE,
+  Neo4j 5, and Azure Cosmos DB (NoSQL JSON Pointer and Gremlin with Microsoft
+  Entra ID RBAC), bulk-loads them into pggql native_typed_v3 storage via shadow
+  graphs and a crash-safe pgt_meta key ledger, and verifies structural, SHA-256
+  multiset digest, and live ISO GQL query equivalence backed by Lean 4 and TLA+
+  formal specifications.
+keywords:
+  - postgresql
+  - pggql
+  - gql
+  - iso-39075
+  - property-graph
+  - data-migration
+  - neo4j
+  - cosmos-db
+  - apache-age
+  - formal-verification
+  - lean4
+  - tla-plus
+license: MIT
+version: "1.0.0-rc3"
+date-released: "2026-04-16"

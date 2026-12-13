@@ -1,0 +1,19 @@
+name: Feature Request / Connector Enhancement
+description: Suggest a new source connector, performance improvement, or verification check for pggql-tools
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use Case / Source Graph System
+      description: Describe the source database/format, graph scale, or operational workflow you want to support.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision the connector, mapping rule, or CLI option working.
+    validations:
+      required: true

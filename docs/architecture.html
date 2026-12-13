@@ -1,0 +1,650 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="description" content="Neo4j などのプロパティグラフを PostgreSQL の pggql に移行するための設計案。型変換、ID 予約、障害復旧、全件検証と AI を活用する開発工程を定義する。">
+<title>pggql-tools｜グラフ移行ツールの設計案</title>
+<style>
+:root{--ink:#112b41;--text:#243e50;--muted:#506679;--line:#cedbe0;--bg:#eef3f4;--tint:#f3f7f8;--accent:#006b64;--sea:#dff4ef;--blue:#225593;--ice:#e9f1fc;--amber:#97451a;--sand:#fff3e6;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;--sans:-apple-system,BlinkMacSystemFont,"Helvetica Neue","Hiragino Sans","Yu Gothic UI","Yu Gothic",Meiryo,sans-serif}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{scroll-padding-top:26px}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.82 var(--sans);line-break:strict;overflow-wrap:anywhere;-webkit-font-smoothing:antialiased}
+a{color:var(--blue);text-underline-offset:.19em;text-decoration-thickness:1px}
+a:hover{color:var(--accent)}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #cb7225;outline-offset:3px}
+.skip{position:absolute;top:-8rem;left:10px;background:white;padding:10px;z-index:8}
+.skip:focus{top:8px}
+.shell{max-width:1296px;margin:auto;display:grid;grid-template-columns:226px minmax(0,1fr);gap:34px;padding:32px 32px 72px}
+aside{align-self:start;position:sticky;top:26px;padding:7px 0;max-height:calc(100vh - 38px);overflow:auto}
+.brand{display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;font:bold 20px/1.4 var(--mono);letter-spacing:-.055em}
+.brand svg{width:36px;height:36px}
+.edition{margin:15px 0 26px;color:var(--muted);font:12px/1.8 var(--mono)}
+nav>a{display:flex;padding:9px 8px;align-items:baseline;gap:13px;text-decoration:none;border-left:3px solid transparent;color:var(--text);font-size:14px;font-weight:550}
+nav>a span{font:12px var(--mono);color:var(--muted)}
+nav>a:hover{background:#e3ebee}
+nav>a[aria-current]{background:#d5ebe8;border-color:var(--accent);color:#005950}
+nav>a[aria-current] span{color:var(--accent)}
+button{font:inherit;color:inherit;cursor:pointer;background:white}
+.print{display:flex;gap:8px;align-items:center;margin:24px 0 0 10px;border:1px solid #b7cbd2;border-radius:6px;padding:5px 12px;font-size:13px}
+.print svg{width:16px;height:16px}
+.print:hover{border-color:var(--accent);color:var(--accent)}
+main{min-width:0}
+section{position:relative;padding:clamp(34px,4.7vw,64px);background:#fff;border:1px solid #d5e1e4;border-radius:12px;box-shadow:0 4px 10px #153e5304;margin-bottom:26px}
+section:last-child{margin-bottom:0}
+section>:last-child{margin-bottom:0}
+.head{display:flex;align-items:center;justify-content:space-between;gap:10px;color:var(--accent);font:600 12px/1.45 var(--mono);letter-spacing:.09em;text-transform:uppercase;padding-bottom:14px;border-bottom:1px solid var(--line);margin-bottom:24px}
+.head span:last-child{color:#58717f;letter-spacing:.035em;font-weight:500;text-align:right}
+h1,h2,h3,h4{margin:0;color:var(--ink);line-height:1.44;letter-spacing:-.018em;text-wrap:pretty}
+h1{font-size:clamp(29px,3vw,43px);font-weight:720}
+h1 b{display:block;font:700 clamp(40px,5vw,64px)/1.16 var(--mono);letter-spacing:-.07em;margin-bottom:6px;color:var(--ink)}
+h2{font-size:clamp(26px,2.45vw,34px);letter-spacing:-.03em}
+h3{font-size:1.14em;margin:1.65em 0 .5em}
+h4{font-size:1em;margin-bottom:.35em}
+p{margin:.72em 0}
+strong{color:var(--ink);font-weight:680}
+.lead{font-size:1.08em;color:#354f63;margin:.78em 0 1.3em;line-height:1.84}
+.tag{display:inline-flex;align-items:center;font:600 12px/1.7 var(--sans);letter-spacing:.04em;padding:1px 9px;color:var(--accent);background:var(--sea);border-radius:4px;white-space:nowrap;vertical-align:2px}
+.tag.later{color:var(--muted);background:#e9eff2}
+.tag.warn{color:var(--amber);background:var(--sand)}
+.tag.test{color:var(--blue);background:var(--ice)}
+.sub,.note,figcaption{color:var(--muted);font-size:.86em;line-height:1.75}
+figcaption{margin:.7em 0 0}
+code,kbd{font: .91em/1.55 var(--mono);background:#edf3f5;color:#153b53;padding:.11em .28em;border-radius:3px;overflow-wrap:anywhere}
+a code{color:inherit}
+pre{background:#102e42;color:#edf8fd;padding:18px 21px;border-radius:7px;line-height:1.62;font-size:.88em;white-space:pre-wrap;tab-size:2;overflow-wrap:anywhere;margin:1em 0}
+pre code{color:inherit;background:none;padding:0;font-size:1em;line-height:inherit}
+pre i{color:#9ad5ce;font-style:normal}
+pre b{color:#8fe0cc}
+pre em{color:#ffce8f;font-style:normal}
+pre.light{background:#f1f6f8;color:#16384d;border:1px solid #d9e5e9}
+pre.light i{color:#4a6a7a}
+pre.light b{color:var(--accent)}
+pre.light em{color:#823713}
+.twocol{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:22px;align-items:start;margin:1.45em 0}
+.twocol>div{min-width:0}
+.twocol h3:first-child,.twocol pre:first-child,.twocol p:first-child{margin-top:0}
+.twocol>div>:last-child,.twocol>pre{margin-bottom:0}
+.twocol pre{font-size:.83em;padding:15px}
+.twocol.balance{grid-template-columns:1fr 1.14fr}
+.rule{border-top:2px solid #518c90;padding-top:.85em}
+.rule p{font-size:.94em}
+figure{margin:1.45em 0}
+figure svg{display:block;width:100%;height:auto}
+.diagram{background:#f6f9fa;border:1px solid #d8e5e7;border-radius:9px;padding:10px}
+.diagram text,.example text{font-family:var(--sans);fill:var(--ink);font-size:15px}
+.diagram .cap,.example .cap{font:600 13px var(--mono);letter-spacing:.06em;fill:#446276}
+.diagram .title,.example .title{font-size:18px;font-weight:700}
+.diagram .small,.example .small{font-size:14px}
+.diagram .green,.example .green{fill:var(--accent)}
+.diagram .blue{fill:var(--blue)}
+.smallflow{display:none}
+table{width:100%;border-collapse:collapse;margin:1em 0 1.2em;text-align:left;line-height:1.66;font-size:.92em;table-layout:fixed}
+th,td{padding:12px 11px;vertical-align:top;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+th{background:#edf3f5;color:#365567;font-size:.91em;font-weight:650;border-top:1px solid #bdcfd5}
+tbody th{background:transparent;color:var(--ink);font-size:1em;border-top:none}
+tr:nth-child(even) td,tr:nth-child(even) th{background:#f8fbfb}
+th:first-child{width:23%}
+.compare th:first-child{width:19%}
+.compare th:nth-child(2){width:36%}
+.slim th:first-child{width:18%}
+.slim th:nth-child(2){width:33%}
+ul,ol{padding-left:1.25em;margin:.7em 0 1em}
+li{margin:.42em 0}
+li::marker{color:var(--accent);font-weight:650}
+.call{border-left:4px solid var(--accent);padding:14px 18px;background:#eef8f5;font-size:.94em;margin:1.35em 0}
+.call.caution{border-color:#be6933;background:var(--sand)}
+.call p{margin:.36em 0}
+.call :first-child{margin-top:0}
+.call :last-child{margin-bottom:0}
+.steps{list-style:none;padding:0;counter-reset:item}
+.steps>li{position:relative;counter-increment:item;padding:.1em 0 .72em 2.85em;margin:.58em 0;border-bottom:1px solid #dde6e8}
+.steps>li:last-child{border-bottom:0;padding-bottom:0}
+.steps>li:before{content:counter(item,decimal-leading-zero);position:absolute;left:0;top:.23em;font:600 .91em/1.9 var(--mono);color:var(--accent);width:2.25em;text-align:center;border-radius:4px;background:#e7f4f2}
+.steps p{margin:.2em 0;font-size:.94em}
+.path{display:flex;flex-wrap:wrap;gap:.45em;align-items:center;margin:1.1em 0}
+.path span{color:#005950;background:var(--sea);padding:6px 9px;border-radius:5px;font-size:.84em;font-weight:640}
+.path b{color:#64808a;font-size:1em}
+.lab{background:#f4f8fa;border:1px solid var(--line);border-radius:8px;padding:18px 20px;margin:1.15em 0}
+.lab h3{margin:0 0 .4em;font-size:1.04em}
+.lab p{font-size:.91em;margin:.4em 0}
+.choices{display:flex;flex-wrap:wrap;gap:7px;margin:.9em 0}
+.choices button{border:1px solid #abc3cc;border-radius:6px;padding:6px 11px;font-size:.83em;line-height:1.5}
+.choices button[aria-pressed=true]{background:#005e59;color:white;border-color:#005e59}
+.meter{display:grid;grid-template-columns:repeat(3,1fr);margin:1em 0;gap:1em}
+.meter>div{border-top:1px solid #bdd0d7;padding-top:.45em;color:var(--muted);font-size:.85em}
+.meter b{display:block;font:600 1.35em/1.55 var(--mono);color:var(--ink)}
+.lab [role=status]{margin-top:1em;color:var(--accent);font-size:.95em}
+.checklist{display:grid;grid-template-columns:1fr 1fr;gap:.4em 1.6em;padding:0;list-style:none}
+.checklist li{border-top:1px solid var(--line);padding:.75em 0 0;margin:.35em 0;font-size:.93em}
+.checklist b{display:block;color:var(--ink);margin-bottom:.25em}
+.refs{font-size:.89em;line-height:1.72;margin:.5em 0 0}
+.refs div{display:grid;grid-template-columns:9.2em 1fr;gap:1em;padding:.65em 0;border-top:1px solid var(--line)}
+.refs dt{font-weight:680;color:var(--ink)}
+.refs dd{margin:0}
+.refs a{display:inline-block;margin-right:1.05em}
+footer{margin:1.7em 0 0;display:flex;justify-content:space-between;gap:12px;font-size:.8em;color:var(--muted)}
+.print-only{display:none}
+.detail{background:#f3f8fb;margin:1.1em 0;padding:12px 16px;border-radius:5px;font-size:.92em}
+.detail summary{cursor:pointer;color:var(--blue);font-weight:650}
+.detail p:last-child{margin-bottom:0}
+@media screen and (max-width:1030px){
+.shell{display:block;max-width:930px;padding:0 22px 32px}
+aside{position:static;max-height:none;padding:18px 0 14px;display:grid;grid-template-columns:1fr auto;align-items:center;gap:12px}
+nav{display:flex;grid-column:1/-1;overflow-x:auto;gap:6px;scrollbar-width:thin}
+nav>a{flex:none;font-size:13px;border:0;padding:6px 11px;gap:7px;border-radius:5px;background:white}
+.edition{display:none}.print{margin:0}.brand{font-size:18px}.brand svg{width:30px;height:30px}
+}
+@media screen and (max-width:720px){
+body{font-size:15.5px;line-height:1.79}
+.shell{padding:0 10px 10px}aside{padding-left:4px;padding-right:4px}
+section{border-radius:7px;padding:26px 20px;margin-bottom:14px}
+.head{font-size:10.5px;margin-bottom:20px;letter-spacing:.035em}
+.head span:last-child{font-size:10px}
+h1{font-size:26px}h2{font-size:24px}
+h3{font-size:1.12em}.lead{font-size:1em}
+.twocol,.twocol.balance,.checklist{grid-template-columns:1fr;gap:17px}
+pre,.twocol pre{font-size:12.5px;padding:13px}
+.call{padding:12px 14px}
+table,tbody,tr,td,tbody th{display:block;width:100%!important}
+thead{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+table{font-size:.94em}
+tr{padding:11px 0;border-top:1px solid #bed3d9}
+tbody th,td{padding:4px 0;border:0;background:transparent!important}
+tbody th{color:var(--accent);font-size:1.04em}
+td[data-title]::before{content:attr(data-title);display:block;color:var(--muted);font-size:.82em;font-weight:650;letter-spacing:.035em}
+.diagram{display:none}.smallflow{display:block}
+.smallflow li{margin:.5em 0;padding:9px 12px;background:var(--tint);border-radius:5px}
+.lab{padding:14px}.meter{gap:9px}.meter>div{font-size:12px}.meter b{font-size:16px}
+.refs div{grid-template-columns:1fr;gap:4px}
+footer{flex-wrap:wrap}
+}
+@page{size:A4;margin:15mm 15mm 14mm}
+@media print{
+body{font-size:9.8pt;line-height:1.58;background:white;color:#213a4a;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+.shell,main{display:block;max-width:none;margin:0;padding:0}
+aside,.skip,.screen-only,.smallflow,.lab,footer a{display:none!important}
+.print-only{display:block}
+.detail{display:none}
+section{padding:0;margin:0;border:none;box-shadow:none;break-after:page;border-radius:0}
+section:last-child{break-after:auto}
+.head{font-size:8.5pt;margin-bottom:13pt;padding-bottom:8pt}
+h1{font-size:24pt}h1 b{font-size:36pt}h2{font-size:20pt}h3{font-size:12pt;margin:1.15em 0 .45em}
+h2,h3,h4{break-after:avoid}
+.lead{font-size:11pt;line-height:1.66;margin:.65em 0 1em}
+pre,.twocol pre{font-size:8.6pt;line-height:1.48;padding:10pt 12pt}
+pre{background:#f0f5f6;color:#16384d;border:1px solid #d6e4e7}pre i{color:#4a6a7a}pre b{color:var(--accent)}pre em{color:#823713}
+.diagram{display:block;padding:5pt}
+table{display:table;font-size:9.1pt;line-height:1.51;margin:.7em 0 1em}
+th,td{padding:5.5pt 7pt}
+thead{display:table-header-group}
+figure,pre,tr,.call,.steps>li,.twocol{break-inside:avoid}
+figure,.twocol{margin:1em 0}
+.call{margin:1.1em 0;padding:9pt 12pt}
+.steps>li{margin:.35em 0;padding-bottom:.55em}
+a{text-decoration:none}
+.note,figcaption,.sub{font-size:9pt;line-height:1.55}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#overview">本文に移動</a>
+<div class="shell">
+<aside>
+<a class="brand" href="#overview">
+<svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="9" fill="#123348"/><path d="M9 12 23 7 26 24 12 28 9 12 26 24" stroke="#9ce0d0" stroke-width="2" fill="none"/><g fill="#fff"><circle cx="9" cy="12" r="3.5"/><circle cx="23" cy="7" r="3.5"/><circle cx="12" cy="28" r="3.5"/></g><circle cx="26" cy="24" r="4.2" fill="#4cd0ac"/></svg>
+pggql-tools</a>
+<div class="edition">ARCHITECTURE  /  0.3<br>2026.12.13 &nbsp;·&nbsp; 設計・実装仕様</div>
+<nav aria-label="目次">
+<a href="#overview" aria-current="location"><span>01</span>全体像</a>
+<a href="#decisions"><span>02</span>設計判断と責務</a>
+<a href="#source"><span>03</span>移行元の読み出し契約</a>
+<a href="#mapping"><span>04</span>ID とプロパティ</a>
+<a href="#writer"><span>05</span>pggql への書き込み</a>
+<a href="#recovery"><span>06</span>障害復旧と再開</a>
+<a href="#verify"><span>07</span>移行結果の検証</a>
+<a href="#development"><span>08</span>AI を使う開発工程</a>
+<a href="#operations"><span>09</span>権限・公開・性能</a>
+<a href="#roadmap"><span>10</span>実装順と参照資料</a>
+</nav>
+<button type="button" class="print" id="print" hidden><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 8V2h10v6M5 14H2V7h16v7h-3M5 11h10v7H5z"/></svg>印刷 / PDF</button>
+</aside>
+<main>
+<section id="overview" aria-labelledby="top">
+<div class="head"><span>01 / Architecture</span><span>設計・実装仕様 v0.3　2026.12.13</span></div>
+<h1 id="top"><b>pggql-tools</b>グラフ移行ツールの設計案</h1>
+<p class="lead">Neo4j、CSV、PostgreSQL、Apache AGE、Azure Cosmos DB（NoSQL / Gremlin）のグラフデータを PostgreSQL 上の pggql に移し、移行元と同じノード、エッジ、プロパティをたどれることを確かめる。更新を止めたスナップショットまたは不変入力を対象に、新規グラフへの全件移行、隣接圧縮（<code>gql.compact</code>）、障害後の再開、双方向全件検証を提供する。</p>
+<figure>
+<svg class="diagram" viewBox="0 0 820 332" role="img" aria-labelledby="flow-title flow-desc">
+<title id="flow-title">Neo4j から pggql へのデータ経路と独立した検証経路</title>
+<desc id="flow-desc">Go CLI が固定した移行元を読み、型付きの中間表現に変換する。PostgreSQL の一時表を経て、グラフ本体、ID 対応表、進捗を同時に確定する。検証処理が移行元を再読し、移行先から逆引きした結果と照合する。</desc>
+
+<rect x="13" y="45" width="165" height="158" rx="9" fill="white" stroke="#b6cbd4"/>
+<rect x="223" y="45" width="199" height="158" rx="9" fill="#e8f0fa" stroke="#b4cbe6"/>
+<rect x="468" y="12" width="339" height="242" rx="10" fill="#e1f4ee" stroke="#a1d4c5"/>
+<text class="cap" x="17" y="30">01  SOURCE</text><text class="cap blue" x="227" y="30">02  GO CLI</text>
+<text class="cap green" x="484" y="34">03  POSTGRESQL / pg_gql</text>
+<g text-anchor="middle">
+<g stroke="#205876" stroke-width="2.4" fill="none"><path d="M67 102 97 69 127 103 67 102M97 69 99 111"/></g>
+<g fill="#1f5875" stroke="#fff" stroke-width="2"><circle cx="67" cy="102" r="7"/><circle cx="97" cy="69" r="8"/><circle cx="127" cy="103" r="7"/><circle cx="99" cy="111" r="6" fill="#098571"/></g>
+<text class="title" x="96" y="144">Neo4j</text><text class="small" x="96" y="171">固定したデータ</text>
+<text class="title blue" x="322" y="78">pggql-tools</text>
+<path d="M242 94H403" stroke="#b7ccdf"/>
+<text x="322" y="119">移行元のキーと型を検査</text><text x="322" y="145">ノードを先に転送</text><text x="322" y="172">次にエッジを転送</text>
+<rect x="485" y="50" width="305" height="48" rx="5" fill="#fff" stroke="#b2d9ce"/>
+<text x="637" y="80">一時表に binary COPY</text>
+<rect x="485" y="130" width="305" height="102" rx="6" fill="#fff" stroke="#087a6e" stroke-dasharray="5 3"/>
+<text x="637" y="153" class="small green">1 バッチを同時にコミット</text>
+<rect x="498" y="165" width="131" height="53" rx="5" fill="#dbf2ec"/><rect x="641" y="165" width="136" height="53" rx="5" fill="#dbf2ec"/>
+<text x="563" y="187" font-weight="650">グラフ本体</text><text x="563" y="206" class="small">nodes / edges</text>
+<text x="709" y="187" font-weight="650">移行管理表</text><text x="709" y="206" class="small">ID 対応・進捗</text>
+<path d="M178 124H220M422 124H445V74H482M637 98V126" fill="none" stroke="#426479" stroke-width="2" />
+<path d="M221 124l-9 -5v10z M484 74l-9 -5v10z M637 129l-5 -9h10z" fill="#426479"/>
+<rect x="194" y="268" width="392" height="51" rx="6" fill="#fff" stroke="#79b9ab"/>
+<text x="390" y="299" class="green" font-weight="650">検証　移行元のキーに戻して全件を照合</text>
+<path d="M96 203V294H190M708 232V294H590" fill="none" stroke="#087a6e" stroke-width="2" />
+<path d="M193 294l-9 -5v10z M587 294l9 -5v10z" fill="#087a6e"/>
+<text x="140" y="281" class="small green">再読</text><text x="650" y="281" class="small green">逆引き</text>
+</g></svg>
+<ol class="smallflow"><li>Neo4j の更新を止め、読み出し対象を固定する。</li><li>Go CLI が型とキーを検査し、ノード、エッジの順に送る。</li><li>一時表からグラフ本体・ID 対応・進捗をまとめて確定する。</li><li>移行元を再読し、元のキーに戻した移行先と全件照合する。</li></ol>
+<figcaption>図 1　上段が移行処理、下段が検証処理。チェックポイントをグラフと同じデータベースに置く。</figcaption>
+</figure>
+<div class="twocol">
+<div class="rule"><h3>移行の単位はグラフ全体</h3><p>複数ラベルを持つノードは 1 件のまま移す。同じ 2 点を結ぶエッジが複数あれば、それぞれを識別できるようにし、方向も保持する。表現できない値があれば公開を止める。</p></div>
+<div class="rule"><h3>再開の単位はバッチ</h3><p>移行中のグラフには利用者のアクセス権を付与しない。障害時は最後に確定した位置から再開し、全件照合に合格した後に公開する。</p></div>
+</div>
+<div class="call"><strong>初版の境界</strong>　Go 製の単一 CLI として新規実装する。対象ソースは Neo4j、CSV、PostgreSQL、Apache AGE、Azure Cosmos DB（NoSQL / Gremlin）の 5 系統とする。pggql 本体の改修、稼働中の CDC 追従、既存グラフへの追記・置換、Cypher の自動翻訳は対象外とする。AI は開発・検証に使い、移行時の外部 AI 接続は不要とする。</div>
+<p class="note"><strong>v0.3 の変更点</strong>　<a href="https://github.com/rioriost/pggql/releases/tag/pggql-1.0.0-rc3">pggql 1.0.0-rc3</a>（<code>025a04b</code>）の実コードに合わせて、(1) 5 系統のソースコネクター（Neo4j / CSV / PostgreSQL / Apache AGE / Cosmos DB）の初版統合、(2) <code>gql.graphs</code> による物理 <code>storage_schema</code> 解決と <code>wal_level &lt;&gt; 'logical'</code> 検査、(3) オープングラフにおけるノードラベルの UTF-8 バイト順整列・重複排除、(4) ロード完了後の <code>gql.compact</code> 反復実行と <code>ANALYZE</code>、(5) <code>_ids</code> / <code>nodes</code>（<code>FOR KEY SHARE</code> 用 <code>UPDATE</code> 含む）の正確な権限モデル、(6) <code>gql.property_scalar_send</code> の先頭タグバイト（<code>0x11..0x15</code>）に基づく検証復号と <code>-2147483648</code> の <code>GQL_PROPERTY_EXACT</code> 境界、(7) Apple Container と Azure Cosmos DB 実環境を用いた移行試験仕様を反映した。</p>
+</section>
+
+<section id="decisions" aria-labelledby="h2">
+<div class="head"><span>02 / Design decisions</span><span>pggql-tools　02 / 10</span></div>
+<h2 id="h2">AGEFreighter から何を引き継ぐか</h2>
+<p class="lead">AGEFreighter 2.x の読み出し、メモリ制御、再開の考え方を引き継ぐ。複数ラベルと pggql の型付きネイティブ格納（<code>native-typed-v3</code>）を両立させるため、入力から書き込みまでのデータモデルを作り直す。</p>
+<table class="compare">
+<thead><tr><th>論点</th><th>AGEFreighter の実装</th><th>pggql-tools の提案</th></tr></thead>
+<tbody>
+<tr><th scope="row">コネクター</th><td data-title="AGEFreighter の実装">CSV、PostgreSQL、Neo4j、Cosmos DB を個別に読み出す。Neo4j は公式 Go ドライバーを使う。</td><td data-title="pggql-tools の提案">Neo4j、CSV、PostgreSQL、Apache AGE、Cosmos DB（NoSQL / Gremlin）の 5 系統を共通 Reader 契約で実装する。データの固定方法、順序、再開トークンを移行元ごとの契約にし、書き込み側に Cypher や agtype を持ち込まない。</td></tr>
+<tr><th scope="row">ノードの識別</th><td data-title="AGEFreighter の実装"><a href="https://github.com/rioriost/agefreighter/blob/446a00578a3e6947d66ebbe8e72e91cd2edee43d/pkg/model/record.go">Vertex</a> は単一ラベル。Neo4j の自動検出では対象ラベルの辞書順先頭に 1 回だけ割り当てる。</td><td data-title="pggql-tools の提案">ラベル集合とノードの識別子を分離する。ラベルなしは空配列、複数ラベルは UTF-8 バイト順（<code>"C"</code> 照合順序）に整列・重複排除した <code>text[]</code> とする。エッジの両端はラベルに依存せず解決する。</td></tr>
+<tr><th scope="row">転送と格納</th><td data-title="AGEFreighter の実装">AGE 向けの <a href="https://github.com/rioriost/agefreighter/blob/446a00578a3e6947d66ebbe8e72e91cd2edee43d/docs/decisions/0001-use-staged-binary-copy-for-age.md">一時表経由の COPY</a> は標準型を転送し、ラベル表への挿入時に graphid と agtype に変換する。</td><td data-title="pggql-tools の提案">標準型の一時表から <code>gql.property_map</code> を組み立てる。ID は解決した <code>storage_schema._ids</code> で予約し、<code>nodes</code> と <code>edges</code> に挿入後、最終化で <code>gql.compact</code> を完走させる。</td></tr>
+<tr><th scope="row">再開と検証</th><td data-title="AGEFreighter の実装"><a href="https://github.com/rioriost/agefreighter/blob/446a00578a3e6947d66ebbe8e72e91cd2edee43d/internal/sink/sink.go">Sink</a> がデータと進捗を同時に確定する。<a href="https://github.com/rioriost/agefreighter/blob/446a00578a3e6947d66ebbe8e72e91cd2edee43d/docs/reference/operations.md">verify</a> は検査範囲が不十分なら incomplete を返す。</td><td data-title="pggql-tools の提案">ID 対応表と構造化カーソル（<code>cursor_key</code> + <code>cursor_token</code>）も同時に確定する。移行元と移行先の双方向照合を公開条件に加える。検査未完了は成功と区別する。</td></tr>
+</tbody></table>
+<h3>Go のパッケージ境界</h3>
+<p>Neo4j Go Driver、pgx/v5、Azure SDK for Go（<code>azcosmos</code> / <code>azidentity</code>）を利用し、CLI の配布とストリーミング処理を単純に保つ。AGEFreighter の <code>internal/</code> には依存しない。</p>
+<table>
+<thead><tr><th style="width:31%">配置案</th><th>責務と依存関係</th></tr></thead><tbody>
+<tr><th scope="row"><code>cmd/pggql-tools</code><br><code>internal/config</code><br><code>internal/job</code></th><td>設定の厳格デコード、実行計画の確定、終了コード（0/2/3/4/5）、依存の組み立て。認証情報の解決は接続時に限る。</td></tr>
+<tr><th scope="row"><code>internal/source/{neo4j,csv,postgres,age,cosmos}</code><br><code>internal/model</code></th><td>各 Reader が <code>Inspect(ctx)</code> でスナップショット指紋と再開能力を返し、<code>Open(ctx, phase, cursor)</code> / <code>Next(ctx)</code> で 1 要素と再開位置を返す。共通モデルはドライバー型も SQL も参照しない。</td></tr>
+<tr><th scope="row"><code>internal/plan</code><br><code>internal/pipeline</code></th><td>変換規則（ラベルの UTF-8 整列・識別子検証・数値精度検証）を固定し、行数とバイト数の両方でバッチ分割する。使用量が上限に達したら読み出しを待たせ、1 行で上限を超えたら停止する。書き込みは 1 接続に直列化する。</td></tr>
+<tr><th scope="row"><code>internal/target/pggql</code><br><code>internal/ledger</code></th><td><code>ApplyBatch(ctx, batch, cursor)</code> がトランザクションを所有し、<code>pgt_meta</code> 管理表の更新にも同じ <code>pgx.Tx</code> を渡す。全エッジ投入後に <code>Finalize(ctx)</code> で <code>gql.compact</code> と <code>ANALYZE</code> を実行する。</td></tr>
+<tr><th scope="row"><code>internal/verify</code><br><code>internal/report</code></th><td>書き込み処理とは別に照合用レコードを作る。<code>gql.property_scalar_send</code> のタグバイト判定と <code>gql.unpack_numeric_scalar</code> / <code>gql.unpack_property_scalar</code> により全件照合し、版付き JSON に出力する。</td></tr>
+</tbody></table>
+<details class="detail" open><summary>5 系統のソースコネクター契約</summary>
+<p>すべてのコネクターは <code>Inspect</code> でデータセット指紋（SHA-256）と再開能力を宣言し、<code>Open(phase, cursor)</code> でノード全件→エッジ全件の順に決定論的な読み出しを開始する。指紋が変化した場合は再開を拒否して停止する。</p>
+<ul>
+<li><strong>Neo4j（<code>neo4j</code>）</strong>　Bolt プロトコルで符号付き 64 ビット整数の業務キー（<code>nodeKey</code> / <code>edgeKey</code>）による <code>WHERE $after IS NULL OR k &gt; $after ORDER BY k</code> キーセット読み出しを行う。<code>labels(n)</code> の複数ラベル配列をそのまま保持する。</li>
+<li><strong>CSV（<code>csv</code>）</strong>　全入力ファイルの SHA-256、サイズ、文字コード（UTF-8）、区切り文字、ヘッダー、マッピング順序をマニフェスト指紋として固定する。複数ラベル列（区切りまたは配列指定）と型宣言（<code>int64</code>, <code>decimal</code>, <code>float64</code>, <code>bool</code>, <code>string</code>）に対応し、<code>(mappingIndex, rowNumber, byteOffset)</code> で再開する。</li>
+<li><strong>PostgreSQL（<code>postgres</code>）</strong>　<code>BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY</code> でエクスポートした共有スナップショット、または単一トランザクション上のキーセット（<code>$1::bigint IS NULL OR key &gt; $1 ORDER BY key LIMIT $2</code>）/ カーソル読み出しを行う。SQL 列型メタデータにより整数・<code>numeric</code>・浮動小数点・文字列・<code>text[]</code> ラベルを無損失で抽出する。</li>
+<li><strong>Apache AGE（<code>age</code>）</strong>　<code>ag_catalog.ag_graph</code> と <code>ag_catalog.ag_label</code> から対象グラフの頂点・辺ラベル表を特定し、<code>REPEATABLE READ</code> スナップショット下で <code>id::bigint</code>（<code>graphid</code>）の昇順に走査する。<code>agtype</code> マップの整数・小数・浮動小数点・真偽値・文字列を厳密にパースし、辺の <code>start_id</code> / <code>end_id</code> を頂点 <code>graphid</code> に対応付ける。</li>
+<li><strong>Cosmos DB for NoSQL / Gremlin（<code>cosmos</code>）</strong>　<code>DefaultAzureCredential</code>（Entra ID RBAC）で接続する。NoSQL モードは RFC 6901 JSON Pointer とパラメータ化クエリ、Gremlin モードはバッキング JSON 文書（頂点 <code>id</code> / <code>label</code> / <code>_value</code> ラッパー、辺 <code>_vertexId</code> / <code>_sink</code>）を自動解釈する。継続トークンとページ内オフセット <code>(mappingIndex, continuationToken, pageOffset)</code> をチェックポイントに保存する。</li>
+</ul></details>
+</section>
+
+<section id="source" aria-labelledby="h3">
+<div class="head"><span>03 / Source contract</span><span>pggql-tools　03 / 10</span></div>
+<h2 id="h3">移行元の読み出し条件と再開境界を固定する</h2>
+<p class="lead">入力は復元後に更新を禁止した複製、不変のファイル群、または移行開始から検証終了までスナップショットを固定したデータベースとする。Neo4j、CSV、PostgreSQL、Apache AGE、Cosmos DB の各コネクターは同一の <code>Reader</code> 契約に従う。</p>
+<div class="twocol balance">
+<div>
+<h3>ジョブ定義の例（Neo4j / マルチソース対応）</h3>
+<pre class="light"><code><b>apiVersion:</b> pggql.tools/v1alpha1
+<b>source:</b>
+  kind: neo4j <i># neo4j | csv | postgres | age | cosmos</i>
+  uriEnv: NEO4J_URI
+  authEnv: NEO4J_AUTH
+  database: neo4j
+  dataset: crm
+  snapshot: crm-20261213-01
+  consistency: frozen
+  nodeKey: customerId
+  edgeKey: linkId
+<b>target:</b>
+  dsnEnv: PGGQL_DSN
+  graph: crm_v1
+  mode: create
+  storage: native-typed-v3
+<b>mapping:</b>
+  unsupported: fail
+  labels: preserve
+<b>limits:</b>
+  batchRows: 4096
+  batchBytes: 8388608
+  memoryBytes: 268435456</code></pre>
+</div>
+<div>
+<h3>コネクター別の固定・再開契約</h3>
+<p><strong>Neo4j / PostgreSQL / Apache AGE</strong>：全ノード・全エッジに各集合内で一意・非 NULL・不変のキーがあることを前提とする。Neo4j は符号付き 64 ビット整数の業務キー（<code>nodeKey</code> / <code>edgeKey</code>）、Apache AGE は <code>REPEATABLE READ</code> 下の <code>id::bigint</code>（<code>graphid</code>）とラベル OID、PostgreSQL は共有 <code>REPEATABLE READ</code> スナップショット上の <code>ORDER BY</code> キーを昇順走査し、キーに用いた属性もそのまま移す。</p>
+<p><strong>CSV</strong>：全ファイルの SHA-256 と設定をマニフェスト指紋として固定し、<code>(mappingIndex, rowNumber, byteOffset)</code> で再開する。</p>
+<p><strong>Cosmos DB（NoSQL / Gremlin）</strong>：<code>DefaultAzureCredential</code> で接続し、JSON Pointer マッピングまたは Gremlin バッキング文書（<code>_value</code> / <code>_vertexId</code> / <code>_sink</code>）を順序付きマッピングとして読み出し、継続トークンとページ内オフセットを記録する。</p>
+</div></div>
+<h3>読み出し順と再開位置</h3>
+<pre><code><i>// ノード用とエッジ用に別々の $after を保持する</i>
+<b>MATCH</b> (n)
+<b>WHERE</b> $after IS NULL OR n.customerId &gt; $after
+<b>RETURN</b> n.customerId AS k, labels(n) AS ls, properties(n) AS props
+<b>ORDER BY</b> k</code></pre>
+<pre><code><b>MATCH</b> (a)-[r]-&gt;(b)
+<b>WHERE</b> $after IS NULL OR r.linkId &gt; $after
+<b>RETURN</b> r.linkId AS k, a.customerId AS src, b.customerId AS dst,
+       type(r) AS rel, properties(r) AS props
+<b>ORDER BY</b> k</code></pre>
+<p>初回は <code>$after = NULL</code>。負数とゼロも有効なキーとして扱う。Bolt では符号付き 64 ビット整数で受け取り、厳密な昇順を確認する。再開時は保存したキーをそのまま渡す。最大値であふれるため、1 を加算しない。最終バッチ後に終端と予定件数を確認し、ノードがすべて揃ってからエッジを読む。</p>
+<div class="call caution"><strong>再開キーに使えないもの</strong>　Neo4j の <a href="https://neo4j.com/docs/cypher-manual/current/functions/scalar/#functions-elementid">elementId()</a> はトランザクションをまたぐ同一性を保証しない。<code>id()</code> やページ番号にも依存しない。<a href="https://neo4j.com/docs/operations-manual/current/database-internals/concurrent-data-access/">読み取り分離</a>と複製の固定条件は別々に評価する。</div>
+<details class="detail"><summary>次期候補　業務キーのないノードやエッジも移行する方法</summary>
+<p>関係に一意な属性がない場合は、更新を止めた複製で単一の読み取りトランザクションを開く。ノードを順に番号付けし、トランザクション内だけで有効な elementId と番号の対応を作業用ディスクに持つ。続いてエッジに連番を付け、両端をノード番号に引き直す。プロパティが同じ平行辺も別の番号にする。</p>
+<p>書き出しが完了したら、ノードとエッジの件数、各ファイルのハッシュ、形式の版を記したマニフェストを確定する。途中で切断した書き出しは最初からやり直す。以後は確定済みファイルとレコード番号を再開の基準にする。容量上限、暗号化、削除期限を設定し、ファイルと実ソース間の検証を追加するまで、ファイルから先の一致だけを報告する。</p></details>
+</section>
+
+<section id="mapping" aria-labelledby="h4">
+<div class="head"><span>04 / Graph semantics</span><span>pggql-tools　04 / 10</span></div>
+<h2 id="h4">グラフの同一性と型をどう保つか</h2>
+<p class="lead">移行元のキーと pggql の <code>gql.graphid</code> を対応表で結ぶ。移行先の採番順が変わっても、元のキーを使えば同じグラフかどうかを判定できる。</p>
+<pre class="light"><code><b>Key</b>     = (version=1, kind='n'|'e', scopeUTF8, keyType=int64|utf8|graphid, keyBytes)
+<b>Node</b>    = (key, labels[], properties, cursor)
+<b>Edge</b>    = (key, fromKey, toKey, label, directed, properties, cursor)
+<b>Value</b>   = Null | Bool | Int64 | Decimal(coefficient, scale)
+          | Float64 | UTF8 | Unsupported(type)
+<b>Cursor</b>  = (snapshotFingerprint, phase, mappingIndex, lastCommittedKey?, cursorToken?)</code></pre>
+<p>キーは種別（<code>'n'</code> / <code>'e'</code>）、名前空間/ラベルスコープ、型タグ（<code>0x01</code>: <code>int64</code>、<code>0x02</code>: <code>utf8</code>、<code>0x03</code>: <code>graphid</code>）と長さを含む正規化バイナリ列にする。整数の <code>7</code> と文字列の <code>"7"</code>、同じ数値のノードとエッジを区別する。移行元のキーを <code>gql.graphid</code> に直接キャストしない。エッジの同一性に端点ペアは使わない。ノードの <code>labels</code> はオープングラフ（<code>CREATE GRAPH ... ANY</code>）に自動整列トリガーが付かないため、ツール側で重複排除（または設定に応じた重複検査）と UTF-8 バイト順（<code>"C"</code> 照合順序）ソートを必ず実施し、<code>gql._valid_node_labels(labels, true)</code> の制約を満たす。</p>
+<h3>型付き開放グラフへの変換規則</h3>
+<table class="slim">
+<thead><tr><th>入力</th><th>移行先の表現</th><th>検査と不一致時の処理</th></tr></thead>
+<tbody>
+<tr><th scope="row">ラベル</th><td data-title="移行先の表現">ノードは <code>text[]</code>、辺は <code>label</code> と <code>directed</code></td><td data-title="検査と不一致時の処理">ノードは 0〜16 個。辺は関係タイプ 1 個で有向。識別子は 1〜127 文字で、pggql の禁止文字も検査。切り詰めない。</td></tr>
+<tr><th scope="row">符号付き整数</th><td data-title="移行先の表現"><code>gql.pack_property_scalar(bigint)</code></td><td data-title="検査と不一致時の処理">Neo4j の整数を Go の <code>int64</code> で受け、−2<sup>63</sup> から 2<sup>63</sup>−1 までを保持する。ノード、辺、キーを兼ねる属性のすべてに適用する。</td></tr>
+<tr><th scope="row">正確な十進数</th><td data-title="移行先の表現"><code>gql.pack_property_scalar(numeric)</code></td><td data-title="検査と不一致時の処理">十進型を提供する移行元で使用する。任意精度の整数係数と小数桁数を保つ。整数部は最大 131,072 桁、小数部は最大 16,383 桁。非有限値と上限超過は拒否する。</td></tr>
+<tr><th scope="row">浮動小数点<br>真偽値</th><td data-title="移行先の表現"><code>float8</code> または <code>boolean</code> からスカラー化</td><td data-title="検査と不一致時の処理">有限値のみ。<code>74</code> と <code>74.0</code> を区別し、負のゼロの符号を保持。NaN と無限大は停止。</td></tr>
+<tr><th scope="row">文字列</th><td data-title="移行先の表現">UTF-8 バイト列を <code>bytea</code> で渡す</td><td data-title="検査と不一致時の処理">131,072 文字まで。U+0000 を含む値も保持する。任意のバイナリを文字列として受け付けない。</td></tr>
+<tr><th scope="row">欠損と NULL</th><td data-title="移行先の表現">キー自体を省略、または値配列に SQL NULL</td><td data-title="検査と不一致時の処理">両者を区別できる入力に適用する。Neo4j で未設定の属性は欠損。欠損キーに一律に NULL を補わない。</td></tr>
+<tr><th scope="row">複合型など</th><td data-title="移行先の表現"><span class="tag warn">初版は停止</span></td><td data-title="検査と不一致時の処理">リスト、日時、期間、空間型、バイト列、その他の未対応型を集計する。暗黙の JSON 化、丸め、属性の破棄をしない。</td></tr>
+</tbody></table>
+<p>プロパティ名は 1〜127 文字、重複不可。1 要素あたり最大 65,536 件、マップは 16 MiB まで。キーと値を同じ順序で <code>gql.pack_property_map</code> に渡す。空マップには型を指定した空配列を使う。サーバーの制約違反も当該バッチ全体の失敗とする。</p>
+<div class="call"><strong>数値の格納は拡張に任せる</strong>　rc3 は <code>bigint</code> のうち −2,147,483,647〜2,147,483,647 を 5 バイトの整数形式で格納する。−2,147,483,648 を含む範囲外の値と <code>numeric</code> には正確数形式を使う。ツールは常に入力型に合う <a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/sql/pg_gql--1.0.0.sql#L127-L165">SQL 関数</a>を呼び、<a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/src/record.c#L612-L642">内部形式</a>を自前で生成しない。</div>
+<p class="note"><code>gql.pack_exact_scalar(numeric)</code> の結果も保存できる。整数と小数桁数 0 の十進数は同じ内部表現になり得るため、移行元の型は計画と照合データにも記録する。Neo4j の浮動小数点値を十進数に変換しない。</p>
+</section>
+
+<section id="writer" aria-labelledby="h5">
+<div class="head"><span>05 / Target writer</span><span>pggql-tools　05 / 10</span></div>
+<h2 id="h5">pggql の予約規則に沿って一括挿入する</h2>
+<p class="lead">移行先は UTF-8 の PostgreSQL と pggql 1.0.0-rc3 を基準にする。<code>plan</code>、<code>load</code>、<code>resume</code> は書き込み前に数値の保存と復元を検査する。</p>
+<p><strong>互換性の判定</strong>　rc2 と rc3 はどちらも拡張の版と <code>gql.version()</code> が <code>1.0.0</code>。さらに pggql のネイティブ Table AM（<code>graph_node_am</code> / <code>graph_edge_am</code>）は <code>src/native/tuple.c</code> の <code>gql_native_check_write</code> にて <code>wal_level = logical</code> の環境で書き込みを拒否（<code>0A000</code>）し、<code>gql.pack_property_map</code> は <code>UTF8</code> データベースを必須とする。したがって書き込み前に (1) <code>server_encoding = 'UTF8'</code>、(2) <code>wal_level &lt;&gt; 'logical'</code>、(3) <code>to_regprocedure</code> による <code>gql.pack_property_scalar(bigint)</code> と <code>gql.pack_property_scalar(numeric)</code> の存在、(4) 64 ビット整数の最小・最大値（および 32 ビット境界 <code>-2147483648</code>）と小数桁数 4 の十進数（<code>12345678901234567890.1250</code> および <code>0.0000</code>）の往復を検査する。未対応、エラー、NULL、不一致なら作成や再開を止める。</p>
+<details class="detail"><summary>互換性を判定する SQL　UTF-8・wal_level・64 ビット整数・末尾ゼロ十進数</summary>
+<p>既存グラフを変更しない検査。第 1 文が真なら第 2 文を実行する。結果は各 1 行で、いずれも真の場合に限り成功とする。</p>
+<pre><code><b>SELECT</b> current_setting(<em>'server_encoding'</em>) = <em>'UTF8'</em>
+   AND current_setting(<em>'wal_level'</em>) &lt;&gt; <em>'logical'</em>
+   AND to_regprocedure(<em>'gql.pack_property_scalar(bigint)'</em>) IS NOT NULL
+   AND to_regprocedure(<em>'gql.pack_property_scalar(numeric)'</em>) IS NOT NULL
+   AS preflight_ok;
+
+<b>WITH</b> sample <b>AS</b> (
+  <b>SELECT</b> gql.pack_property_map(
+    ARRAY[<em>'lo'</em>, <em>'i32min'</em>, <em>'hi'</em>, <em>'amount'</em>, <em>'zero4'</em>],
+    ARRAY[gql.pack_property_scalar((-9223372036854775808)::bigint),
+          gql.pack_property_scalar((-2147483648)::bigint),
+          gql.pack_property_scalar(9223372036854775807::bigint),
+          gql.pack_property_scalar(12345678901234567890.1250::numeric),
+          gql.pack_property_scalar(0.0000::numeric)]
+  )::text::gql.property_map AS m
+)
+<b>SELECT</b> lo.exact = (-9223372036854775808)::numeric
+   AND i32.exact = (-2147483648)::numeric
+   AND get_byte(gql.property_scalar_send(gql.get_property_scalar(s.m, <em>'i32min'</em>)), 0) = 21 <i>-- 0x15 (GQL_PROPERTY_EXACT)</i>
+   AND hi.exact = 9223372036854775807::numeric
+   AND d.exact = 12345678901234567890.1250::numeric
+   AND scale(d.exact) = 4
+   AND z.exact = 0.0000::numeric
+   AND scale(z.exact) = 4
+   AND num_nonnulls(lo.approximate, i32.approximate, hi.approximate, d.approximate, z.approximate) = 0
+   AS round_trip_ok
+<b>FROM</b> sample s,
+  LATERAL gql.unpack_numeric_scalar(gql.get_property_scalar(s.m, <em>'lo'</em>)) lo,
+  LATERAL gql.unpack_numeric_scalar(gql.get_property_scalar(s.m, <em>'i32min'</em>)) i32,
+  LATERAL gql.unpack_numeric_scalar(gql.get_property_scalar(s.m, <em>'hi'</em>)) hi,
+  LATERAL gql.unpack_numeric_scalar(gql.get_property_scalar(s.m, <em>'amount'</em>)) d,
+  LATERAL gql.unpack_numeric_scalar(gql.get_property_scalar(s.m, <em>'zero4'</em>)) z;</code></pre>
+<p>この試験は SQL 関数とマップの往復を確認する。実テーブルの格納、COPY、GQL の読み出しは M0 で別途検証する。</p></details>
+<h3>新しいグラフを非公開で作る</h3>
+<pre><code><b>SELECT</b> gql.request(<em>'CREATE GRAPH crm_v1 ANY'</em>);
+<b>SELECT</b> storage_schema::text, owner::text <b>FROM</b> gql.graphs <b>WHERE</b> graph_name = <em>'crm_v1'</em>;
+<b>SELECT</b> gql._check_graph(storage_schema::text, false),
+       gql._graph_storage_version(storage_schema::text, false)
+<b>FROM</b> gql.graphs <b>WHERE</b> graph_name = <em>'crm_v1'</em>;</code></pre>
+<p>所有者が専用の接続で作成とジョブ登録を同時に確定する。<code>pggql</code> は既存スキーマ衝突や命名条件により <code>_pggql_&lt;sha256hex&gt;</code> 別名スキーマを割り当てることがあるため、必ず <code>gql.graphs</code> から物理スキーマ <code>storage_schema</code> を解決して <code>jobs</code> 表に固定し、以降のすべての SQL（<code>gql._check_graph</code>、<code>_ids</code>、<code>nodes</code>、<code>edges</code>、<code>gql.compact</code>）では <code>pg_catalog.format('%I', storage_schema)</code> を参照する。OID、所有者、列型、制約、トリガー、<code>native-typed-v3</code> を照合し、既存名や未知の形式は拒否する。<code>gql.create_graph</code> が作る JSONB 形式や、設定に依存する <code>gql.execute_ddl</code> の形式へ自動切替しない。</p>
+<h3>1 バッチの処理順と最終化（コンパクション）</h3>
+<ol class="steps">
+<li><strong>転送と型検査</strong><p><code>jobs</code> 行をロックし、確定位置を確認する。<code>pgx.CopyFrom</code> で一時表に属性を送り、<code>ord, key, tag</code> と型別の列 <code>bool, bigint, numeric, float8, bytea</code> を持たせる。十進数は <code>pgtype.Numeric{Int: coeff, Exp: -scale, Valid: true}</code>（<code>0.0000</code> のようなゼロ値でも <code>Exp = -scale</code> を正規化せず維持）または正確な十進文字列からの <code>::pg_catalog.numeric</code> キャストで桁数指定のない <code>numeric</code> 列に渡す。タグで格納関数を選び、空マップも含めて 1 要素 1 行にまとめる。</p></li>
+<li><strong>端点の解決と ID 予約</strong><p>辺のときは ID 対応表を始点と終点で 2 回引く。未解決が 1 件でもあれば中止する。解決済み <code>&lt;storage_schema&gt;._ids</code> に種別（<code>'n'</code> / <code>'e'</code>）を渡し、そのトランザクション内で使う ID だけを予約する。</p></li>
+<li><strong>本体への挿入</strong><p>ノードは <code>labels</code> を UTF-8 バイト順（<code>"C"</code> 照合順序）にソート・重複排除した上で <code>&lt;storage_schema&gt;.nodes(id, labels, properties)</code> に挿入し、辺は <code>&lt;storage_schema&gt;.edges(id, source, target, label, directed, properties)</code> に挿入する。自動生成列、<code>_incarnation</code>、隣接表は直接操作しない。端点検査（<code>gql._visible_endpoints</code>）、予約鮮度検査（<code>gql._fresh_id</code>）、外部キー、RLS、隣接差分記録（<code>_record_adjacency</code>）の各機構を有効に保つ。</p></li>
+<li><strong>一括確定</strong><p>入力、予約、挿入、対応表の件数がすべて一致したらバッチの記録と再開位置（<code>cursor_key</code> / <code>cursor_token</code>）を更新し、コミットする。途中で失敗したら全体をロールバックする。</p></li>
+<li><strong>最終化（隣接リスト圧縮と統計更新）</strong><p>全エッジバッチの確定後・検証開始前に、グラフ所有者接続で <code>SELECT gql.compact(storage_schema, 4096)</code> を戻り値が <code>0</code> になるまで反復実行し、<code>_adj_delta</code> に蓄積された隣接差分を圧縮済み <code>_adj_base</code> チャンクへ統合する。続けて <code>ANALYZE</code> を実行して統計情報を更新する。</p></li>
+</ol>
+<h3>新規ノードの ID と入力行を対応させる SQL の例</h3>
+<pre><code><i>-- 抜粋。n_ready.ord は 1 から N までの一意な連番</i>
+<b>WITH</b> reserved <b>AS</b> (
+  <b>INSERT INTO</b> crm_v1._ids (kind)
+  <b>SELECT</b> <em>'n'</em> <b>FROM</b> pg_temp.n_ready <b>RETURNING</b> id
+)
+<b>INSERT INTO</b> pg_temp.alloc (ord, gid)
+<b>SELECT</b> row_number() <b>OVER</b> (<b>ORDER BY</b> id::bigint), id <b>FROM</b> reserved;
+
+<b>INSERT INTO</b> crm_v1.nodes (id, labels, properties)
+<b>SELECT</b> a.gid, n.labels, n.props
+<b>FROM</b> pg_temp.n_ready n <b>JOIN</b> pg_temp.alloc a <b>USING</b> (ord);</code></pre>
+<p class="note">返却順を仮定せず、予約した集合をソートして割り当てる。同じ結合で <code>n.src_key → a.gid</code> を管理表に保存する。辺は種別 <code>'e'</code>。一時表はバッチごとに空にする。graphid の比較には <code>OPERATOR(gql.=)</code> を使う。<a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/docs/phase_2g_property_types_ja.md">格納仕様</a>・<a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/test/sql/query_graph_ddl.sql#L3297-L3339">上流の回帰試験</a></p>
+</section>
+
+<section id="recovery" aria-labelledby="h6">
+<div class="head"><span>06 / Recovery protocol</span><span>pggql-tools　06 / 10</span></div>
+<h2 id="h6">コミットの応答を失っても二重に書かない</h2>
+<p class="lead">再開の基準は移行先に残る確定記録。クライアントが最後に読み取った行や、ローカルに保存した進捗表示からは再開しない。</p>
+<div class="path" aria-label="正常時の処理順"><span>計画確定</span><b>→</b><span>ノード転送</span><b>→</b><span>エッジ転送</span><b>→</b><span>全件検証</span><b>→</b><span>公開待ち</span><b>→</b><span>公開済み</span></div>
+<h3>移行先の専用スキーマ <code>pgt_meta</code></h3>
+<table>
+<thead><tr><th>永続表</th><th>保存内容と保証</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>jobs</code></th><td><code>job_id</code>、計画の SHA-256、ソース指紋、数値変換規則の版、互換性の検査結果、論理 <code>graph_name</code> と物理 <code>storage_schema</code>、グラフの OID 群、実行世代、段階（<code>nodes</code> / <code>edges</code> / <code>compacted</code> / <code>verified</code> / <code>published</code>）、確定位置（<code>cursor_key bigint</code> + <code>cursor_token jsonb</code>）、件数。対象グラフに対する実行中ジョブは最大 1 件。</td></tr>
+<tr><th scope="row"><code>entities</code></th><td>主キーは <code>(job_id, source_key)</code>、一意制約は <code>(job_id, gid)</code>。種別（<code>'n'</code> / <code>'e'</code>）とスコープを含む正規化バイナリキー <code>source_key bytea</code> と <code>gql.graphid</code> を双方向に引く。端点照合ではノード（<code>kind = 'n'</code>）だけを参照。</td></tr>
+<tr><th scope="row"><code>batches</code></th><td>主キーは <code>(job_id, phase, seq)</code>。キーセット用 <code>cursor_key bigint</code> と継続トークン・ファイルオフセット用 <code>cursor_token jsonb</code> を保持し、行数と入力の SHA-256 を保存。ハッシュには型タグ、整数の全 64 ビット、十進数の係数と小数桁数を含める。存在すればその範囲の書き込みも確定済み。</td></tr>
+<tr><th scope="row"><code>checks</code></th><td>検証対象の実行世代、最終バッチ、計画ハッシュ、範囲、結果（<code>PASS</code> / <code>FAIL</code> / <code>INCOMPLETE</code>）、差分件数。検証後に対象が変われば結果を無効にする。</td></tr>
+</tbody></table>
+<div class="lab" id="lab" hidden>
+<h3>障害例を切り替えて再開位置を確認する</h3>
+<p>キー 1〜200 は確定済み。第 3 バッチで 201〜300 を書き込む想定。数値は説明用で、実際のジョブには接続しない。</p>
+<div class="choices" role="group" aria-label="障害シナリオ">
+<button type="button" data-case="before" aria-pressed="false">確定前に停止</button>
+<button type="button" data-case="lost" aria-pressed="true">確定後に応答が消失</button>
+<button type="button" data-case="drift" aria-pressed="false">再開時に設定が変更</button>
+</div>
+<div class="meter"><div>バッチ 03 の記録<b id="committed">あり</b></div><div>確定済み件数<b id="rows">300</b></div><div>次の開始条件<b id="cursor">k &gt; 300</b></div></div>
+<div role="status" id="result">確定記録とダイジェストが一致したため、第 3 バッチを再送せず、第 4 バッチへ進む。</div>
+</div>
+<h3>再開時の判断</h3>
+<ul>
+<li><strong>確定する前に停止</strong>　例として 200 件が確定し、第 3 バッチの 201〜300 が未確定なら、確定記録と本体が共にないことを確認し <code>k &gt; 200</code> から再取得する。採番の欠番は許容する。</li>
+<li><strong>確定した直後に通信断</strong>　旧トランザクションの終了を待ってプライマリに再接続する。第 3 バッチがあり、範囲とダイジェストが一致すれば <code>k &gt; 300</code> から続ける。結果不明のまま再送しない。</li>
+<li><strong>前提が変化</strong>　移行元の固定記録、接続先、設定、型規則、グラフの OID 群、バージョンが変わったら停止する。数値の変換規則が異なるチェックポイントは再利用しない。計画を作り直し、新しいグラフで実行する。</li>
+</ul>
+<div class="call"><strong>二重起動への対策</strong>　書き込み接続が対象単位のセッションアドバイザリロックを保持する。再取得時に実行世代を進め、各バッチは <code>jobs</code> 行を <code>FOR UPDATE</code> でロックし世代と直前位置を照合する。古い世代の更新は拒否する。再試行は一時的な障害に限り、上限を設ける。</div>
+</section>
+
+<section id="verify" aria-labelledby="h7">
+<div class="head"><span>07 / Verification</span><span>pggql-tools　07 / 10</span></div>
+<h2 id="h7">件数が同じでも、つながりが違えば失敗</h2>
+<p class="lead">ノードとエッジをそれぞれ移行元のキーで 1 対 1 に対応させる。移行先のエッジの両端を元のキーに戻し、方向、ラベル、プロパティの型と値まで比較する。</p>
+<div class="twocol balance">
+<figure style="margin:0">
+<svg viewBox="0 0 365 232" class="example" role="img" aria-labelledby="ex-title ex-desc">
+<title id="ex-title">複数ラベル、平行エッジ、自己ループ、孤立ノードを含むテストグラフ</title>
+<desc id="ex-desc">ラベル Person と Staff の A から Person の B に 2 本。B から B に 1 本。ラベルなしの C は孤立している。</desc>
+
+<rect x="1" y="1" width="363" height="230" rx="9" stroke="#c8dade" fill="#f6f9fa"/>
+<g stroke="#116f6a" stroke-width="2.2" fill="none"><path d="M87 73Q156 15 223 73"/><path d="M87 100Q156 155 223 100"/><path d="M267 67C344 -12 354 133 278 90"/></g>
+<path d="M224 74 212 70 218 63Z M224 99 218 110 212 103Z M277 89 289 90 284 99Z" fill="#116f6a"/>
+<g fill="#dfefe9" stroke="#16766d" stroke-width="2"><circle cx="62" cy="86" r="28"/><circle cx="249" cy="86" r="28"/><circle cx="154" cy="184" r="21" fill="#fff" stroke="#638399"/></g>
+<g text-anchor="middle">
+<text class="title" x="62" y="92">A</text><text class="title" x="249" y="92">B</text><text class="title" x="154" y="190">C</text>
+<text class="small" x="63" y="138">Person</text><text class="small" x="63" y="156">Staff</text><text class="small" x="249" y="138">Person</text><text class="small" x="226" y="190">ラベルなし</text>
+<text class="cap green" x="155" y="34">e1</text><text class="cap green" x="155" y="144">e2</text><text class="cap green" x="319" y="31">e3</text>
+</g></svg>
+<figcaption>図 2　テスト用の小さなグラフ。A、B、C と e1〜e3 は整数キーの略記。辺のタイプはすべて KNOWS。</figcaption>
+</figure>
+<div>
+<h3>期待する観測結果</h3>
+<ul>
+<li>ノードは 3 件。ラベル別の出現回数は Person が 2、Staff が 1。C はラベルがなくても残る。</li>
+<li>有向の 1 ホップは <code>(A,B)</code> が 2 行、<code>(B,B)</code> が 1 行。重複を消すと誤りになる。</li>
+<li>e2 の向きを反転しても総件数は 3 のまま。端点照合とパターン照合の両方で検知する。</li>
+</ul>
+</div></div>
+<pre><code><i>-- 小規模な回帰試験。結果の各 ID を entities で逆引きして比較する</i>
+<b>SELECT</b> * <b>FROM</b> gql.query(<em>'crm_v1'</em>,
+  <em>'MATCH (a:Person)-[e:KNOWS]-&gt;(b:Person)
+   RETURN GRAPH_ID(a), GRAPH_ID(e), GRAPH_ID(b)'</em>)
+<b>AS</b> t(src gql.graphid, edge_id gql.graphid, dst gql.graphid);</code></pre>
+<h3>全件検証の手順</h3>
+<ol class="steps">
+<li><strong>独立した読み取り経路を用意する</strong><p>移行元を再走査し、移行先は書き込みを止めて同じスナップショットで読む。移行先の本体と対応表を両方向に突き合わせ、対応なし、余分な行、種別の誤り、孤立した参照を検出する。</p></li>
+<li><strong>キー順に比較する</strong><p>同じキーのノードではラベル集合、辺では端点、方向、タイプを比較する。属性は移行元から別の検証処理で期待マップを組み立て、同一拡張版で <code>gql.property_map_send</code> の結果をバイト比較する。差異はキー別に復号して調べる。欠損と NULL はマップ全体で区別する。</p></li>
+<li><strong>数値を独立に照合する（タグバイトによる安全な復号分岐）</strong><p><code>gql.property_scalar</code> の先頭 1 バイト（<code>get_byte(gql.property_scalar_send(s), 0)</code>）は型タグを表す：<code>0x11</code>（17: boolean）、<code>0x12</code>（18: 32-bit int, <code>-2147483647..2147483647</code>）、<code>0x13</code>（19: float8）、<code>0x14</code>（20: UTF-8 string）、<code>0x15</code>（21: exact numeric, <code>-2147483648</code> を含む 32-bit 範囲外の整数および <code>numeric</code>）。タグが <code>0x12</code> / <code>0x13</code> / <code>0x15</code> のときは <code>gql.unpack_numeric_scalar</code> を呼び、タグが <code>0x11</code> / <code>0x14</code> のときは <code>gql.unpack_property_scalar</code> を呼ぶ。整数は <code>exact</code> と元の整数を直接比較し、十進数は値と SQL で取得した <code>scale(exact)</code> を照合する。浮動小数点は <code>approximate</code> のビット列（<code>-0.0</code> の符号ビット含む）を比較する。反対側の列は NULL であることを確認する。正確数形式（<code>0x15</code>）は <code>gql.unpack_property_scalar</code> ではエラー（<code>22023/42804</code>）になるため必ずタグで分岐する。</p></li>
+<li><strong>公開可否を記録する</strong><p>全件一致、想定件数一致、未解決と拒否がゼロ、規定の GQL 検査が成功なら <code>PASS</code>。差分ありは <code>FAIL</code>、時間切れ、権限不足、サンプルのみなら <code>INCOMPLETE</code>。後二者は公開不可。</p></li>
+</ol>
+<p class="note">大規模データではカーソルで読み、必要なら暗号化した作業領域で外部ソートする。区間ダイジェストは障害箇所の特定に使う。全件の属性比較をサンプルで代替しない。</p>
+</section>
+
+<section id="development" aria-labelledby="h8">
+<div class="head"><span>08 / Engineering workflow</span><span>pggql-tools　08 / 10</span></div>
+<h2 id="h8">AI の実装案を独立した仕様で検証する</h2>
+<p class="lead">pggql の設計レビュー、Lean 4 の実行可能な参照モデル、実エンジンとの差分試験を移行処理に応用する。AI が書いた実装と期待値が同じ誤解を共有しないよう、期待値の根拠を実装前に確定する。</p>
+<h3>変更 1 件ごとの進め方</h3>
+<ol class="steps">
+<li><strong>契約を先に書く</strong><p>担当者が <code>spec/MIG-*.md</code> に根拠のコミットと行、前提、入出力、不変条件、失敗時の状態を記す。AI は反例を提案し、レビューでデータ損失や復旧不能につながる未決事項を解消する。</p></li>
+<li><strong>独立した期待値を作る</strong><p>実装を参照せず、手計算の小グラフと Lean の参照モデルから期待結果を作る。反例を先に失敗する試験として保存する。期待値の更新は仕様変更として別途レビューする。</p></li>
+<li><strong>AI に境界を絞って実装させる</strong><p><code>AGENTS.md</code> に変更可能な層、実行コマンド、禁止事項を明記する。1 PR は原則 1 契約。実データや秘密は渡さず、合成データで再現する。検査の無効化、エラーの無視、無断での期待値再生成を認めない。</p></li>
+<li><strong>差分を残して判定する</strong><p>別のレビュー工程で誤った実装を意図的に試し、検査が失敗することを確認する。PR に契約 ID、再現コマンド、実測結果、乱数シード、未検証範囲を添える。人が仕様との一致を判断する。</p></li>
+</ol>
+<h3>検証対象ごとに手法を選ぶ</h3>
+<table class="slim">
+<thead><tr><th>契約 ID</th><th>何を保証したいか</th><th>検証の方法と範囲</th></tr></thead><tbody>
+<tr><th scope="row">MIG-01<br>構造保存</th><td data-title="何を保証したいか">ノード・辺の写像が各々単射で、全辺の両端と多重度が保存される。</td><td data-title="検証の方法と範囲">Lean 4 で全域・単射の前提から 1 ホップ照合の多重集合が等しいことを証明する。図 2 の結果を Lean、Go、実 DB の三者で比較する。</td></tr>
+<tr><th scope="row">MIG-02<br>型の忠実性</th><td data-title="何を保証したいか">対応値は型付きで往復し、非対応値は確定されない。</td><td data-title="検証の方法と範囲">Go の fuzz と SQL 回帰で符号付き 64 ビットの両端、格納形式の境界、2<sup>53</sup>+1、十進数の末尾ゼロ、負のゼロ、U+0000、NULL、ラベル 16/17 個を検査する。</td></tr>
+<tr><th scope="row">MIG-03<br>障害復旧</th><td data-title="何を保証したいか">確定範囲に穴や重複がなく、未検証の世代を公開しない。</td><td data-title="検証の方法と範囲">TLA+ と TLC で 2 実行主体・3 バッチの切断、再試行、旧世代の復帰を探索。実 DB の強制停止、再起動、応答消失試験を追加する。</td></tr>
+<tr><th scope="row">MIG-04<br>可視性</th><td data-title="何を保証したいか">公開前のデータ、権限外の端点がアプリから見えない。</td><td data-title="検証の方法と範囲">実ロールを使う分離試験で、権限不足、同時起動、検証中の更新、公開トランザクションの中断を再現する。</td></tr>
+</tbody></table>
+<div class="call"><strong>証明の範囲</strong>　Lean の証明対象は抽象モデル、TLC の結果は指定した有限範囲に限る。Go コードや DB 全体の正しさは別途試験する。pggql が C の検査に用いる CBMC と Frama-C は、初版の Go コードには適用しない。</div>
+<details class="detail"><summary>MIG-02 の試験データと検出すべき誤り</summary>
+<ul>
+<li><strong>整数</strong>　−2<sup>63</sup>、−2,147,483,648、−2,147,483,647、−1、0、2,147,483,647、2,147,483,648、9,007,199,254,740,993、2<sup>63</sup>−1 をノード・辺の属性と再開キーに使用。読み出し、COPY、保存、再開、全件照合まで値を保持する。途中で <code>float64</code> を経由する変更を入れた場合に 2<sup>53</sup>+1 の検査が失敗することを確認する。</li>
+<li><strong>十進数</strong>　合成入力の <code>12345678901234567890.1250</code> と <code>0.0000</code> で小数桁数 4 を検査。末尾ゼロを落とす変更を検出する。特にゼロは、バイナリ入力の有効桁数が 0 の場合に pgx v5.10.0 が指数 0 として復号する。PostgreSQL の読み取りでは <code>scale(value)</code> を別列で取り、Go の指数だけに依存しない。NaN、無限大、表現上限を超える値はコミット前に拒否する。</li>
+<li><strong>GQL</strong>　<code>gql.query_typed</code> と <code>gql.request</code> の型付きパラメーターで最大整数の一致検索、十進数の加算、集約を検証する。旧版の SQL 関数しかない接続先では、グラフ作成前に互換性検査が失敗することを確認する。</li>
+</ul></details>
+<details class="detail"><summary>PR の例　MIG-01 で平行エッジを消す誤りを検出する</summary>
+<p><strong>仕様</strong>　図 2 のノード写像を f、エッジ写像を g とする。移行対象の全辺 e について <code>src(g(e)) = f(src(e))</code> と <code>dst(g(e)) = f(dst(e))</code> が成り立つ。辺の識別子 e1 と e2 が異なれば <code>g(e1) ≠ g(e2)</code> とする。写像の全射性は移行先に余分な要素がないことの検査で補う。</p>
+<p><strong>反例</strong>　テスト専用の変更で、辺の重複判定を「始点・終点・タイプ」に変える。e2 が失われ、図 2 の 1 ホップが 3 行から 2 行になることを試験が検知しなければ、その試験は不十分とする。</p>
+<p><strong>成果物案</strong>　<code>spec/MIG-01.md</code>、<code>formal/Migration.lean</code>、<code>testdata/parallel/</code>、<code>internal/verify/parallel_test.go</code> を同じ ID で追跡する。<code>make test-formal</code> と <code>make test-formal-engine</code> を pggql に合わせた実行入口として用意する。</p></details>
+</section>
+
+<section id="operations" aria-labelledby="h9">
+<div class="head"><span>09 / Operational controls</span><span>pggql-tools　09 / 10</span></div>
+<h2 id="h9">検証を終えたグラフだけを公開する</h2>
+<p class="lead">書き込みの完了と利用開始を分ける。グラフ名は初めから確定し、検証後にアプリケーションの権限を付与する。既存グラフの削除やスキーマ名の付け替えは行わない。</p>
+<table>
+<thead><tr><th>主体</th><th>必要な権限と制限</th></tr></thead><tbody>
+<tr><th scope="row">事前準備・所有者</th><td>管理者が拡張を導入。専用所有者が新規グラフと管理表を用意し、既定権限と継承ロールを点検する。アプリと PUBLIC のデータアクセスを禁止する。カタログ経由で名前が見える可能性は残る。</td></tr>
+<tr><th scope="row">読み出し・転送</th><td>移行元は読み取り専用（Cosmos DB は Entra ID Data Reader / Contributor）。PG 側はグラフ所有者ロールでロードするか、専用転送ロールにスキーマ <code>USAGE</code>、<code>&lt;storage_schema&gt;.id_seq</code> の <code>USAGE</code>、<code>&lt;storage_schema&gt;._ids</code> の <code>SELECT, INSERT</code>（<code>RETURNING id</code> と <code>SECURITY INVOKER</code> の <code>gql._fresh_id()</code> に必須）、<code>&lt;storage_schema&gt;.nodes</code> の <code>SELECT, INSERT, UPDATE</code>（辺挿入時の <code>gql._visible_endpoints()</code> が実行する <code>FOR KEY SHARE</code> に必須）、<code>&lt;storage_schema&gt;.edges</code> の <code>SELECT, INSERT</code>、および <code>pgt_meta</code> 管理表への権限を付与する。<code>edges</code> の <code>_record_adjacency()</code> は <code>SECURITY DEFINER</code> でグラフ所有者として <code>_adj_delta</code> に追記し、最終化の <code>gql.compact</code> はグラフ所有者が実行する。</td></tr>
+<tr><th scope="row">検証</th><td>対象全体を読める専用ロールで検証し、検証結果の登録だけを許す。アプリ用ロールの可視範囲は別の試験で確認。RLS を外して再実行しない。</td></tr>
+<tr><th scope="row">公開</th><td>所有者が公開対象、同一世代、合格記録、権限を再確認。読み取りに必要な権限の付与と公開状態の記録を同じトランザクションで行う。アプリの接続先変更は別の運用手順とする。</td></tr>
+</tbody></table>
+<h3>検証後の変更を防ぐ</h3>
+<p>最終バッチ後に対象表への書き込みを防ぐロックを取得し、進行中の更新の終了を待つ。転送ロールの更新権限を回収してから全件検証を開始する。公開まで専用所有者の変更作業も止める。再度書き込みを許す場合は世代を更新し、再検証する。公開失敗時は付与をロールバックし、非公開のまま原因を調べる。</p>
+<h3>運用データとログ</h3>
+<ul>
+<li>認証情報は環境変数または秘密ストアから取得し、接続は証明書を検証する。値はバインドし、動的な SQL 識別子はカタログとの一致を確認して引用する。初版のグラフ名は英小文字で始まる英小文字・数字・下線の 48 文字以内に絞り、予約語を除く。</li>
+<li>標準出力は版付き JSON、標準エラーは診断用。計画や照合データの 64 ビット整数・十進数は型付きの十進文字列で表し、浮動小数点への暗黙変換を避ける。件数、時間、段階、エラー分類、SQLSTATE を残す。生の DB エラー、認証情報、プロパティ、外部 ID、カーソルは出力しない。対応表も機密データとしてアクセスを制限し、再検証期間を含む保持期限を決める。</li>
+</ul>
+<h3>性能を判断するための比較試験</h3>
+<p>同じ型付きグラフに対し、行単位の予約・INSERT と一時表経由の一括転送を比較する。ノード 10 万、辺 50 万の合成グラフから始め、均等分布、高次数、平行辺、幅広い属性を分けて測る。各条件を 5 回実施し、中央値とばらつきを記録する。</p>
+<p class="note">転送と全件検証の所要時間、段階別の毎秒処理件数、コミット p95、最大 RSS、WAL 量、一時領域、管理表のサイズ、再開時間を計測する。CPU、メモリ、イメージの digest、乱数シード、耐久性設定を固定する。AGE 向けの実測値から pggql の性能を推定しない。</p>
+</section>
+
+<section id="roadmap" aria-labelledby="h10">
+<div class="head"><span>10 / Delivery &amp; references</span><span>pggql-tools　10 / 10</span></div>
+<h2 id="h10">実装順と初版の合格条件</h2>
+<p class="lead">最初に図 2 の小グラフを SQL からロードし、型と権限の前提を実機で確かめる。その後、同じデータを Neo4j から移し、故障を挟んでも結果が変わらないところまでを初版の範囲とする。</p>
+<h3>CLI の利用例 <span class="tag">コマンド案</span></h3>
+<pre><code>pggql-tools plan job.yaml --out plan.json     <i># 事前検査と計画の固定</i>
+pggql-tools load plan.json --job crm-01       <i># 新規作成・転送</i>
+pggql-tools status plan.json --job crm-01     <i># 確定済みの進捗</i>
+pggql-tools resume plan.json --job crm-01     <i># 中断時のみ</i>
+pggql-tools verify plan.json --job crm-01     <i># 全件照合と検証記録</i>
+pggql-tools publish plan.json --job crm-01    <i># 合格時のみ権限付与</i></code></pre>
+<p class="note"><code>plan</code> は移行先を変更しない。設定は版付き JSON Schema で未知のキーを拒否する。計画には秘密を除く設定、移行元・移行先の識別情報、予定件数、変換規則、検査結果を含める。終了コード案は正常 0、入力不適合 2、再開可能な中断 3、検証不合格 4、検証未完了 5。</p>
+<table>
+<thead><tr><th>段階</th><th>次に進む条件</th></tr></thead><tbody>
+<tr><th scope="row">M0　接続契約</th><td>rc3 を Apple Container 上の PostgreSQL 18 / 19 で検査。<code>wal_level &lt;&gt; 'logical'</code>、<code>UTF8</code>、数値の往復（<code>-2147483648</code> と <code>0.0000</code> 含む）、COPY、実テーブルへの保存、<code>gql.compact</code>、型付き GQL、DDL、ID 予約、権限、ロールバックを確認。</td></tr>
+<tr><th scope="row">M1　全件移行<br>（ローカルコンテナ）</th><td>Apple Container（<code>container</code> CLI）上で Neo4j 5.26.33、CSV、PostgreSQL、Apache AGE（<code>pggql-age:pg18-age1.8.0</code>）から pggql への移行を実行し、64 ビットのキーと属性、十進数、複数ラベル、平行辺、自己ループ、孤立点、空グラフの全件照合に合格。キー欠損・重複、未対応型、端点欠落を拒否できる。</td></tr>
+<tr><th scope="row">M2　クラウド実機移行<br>（Azure Cosmos DB）</th><td>Azure Bicep により Cosmos DB for NoSQL（Serverless、<code>disableLocalAuth: true</code>、Entra ID Data Contributor RBAC、Network Security Perimeter <code>SecuredByPerimeter</code>）をデプロイし、NoSQL JSON Pointer モードおよび Gremlin バッキング文書モードの両方で pggql への移行と双方向全件検証に合格する。</td></tr>
+<tr><th scope="row">M3　障害復旧と公開</th><td>バッチ境界で中断と再開を試し、連続実行との論理差分がゼロ。二重起動、旧世代、指紋不一致、未検証公開を拒否。Lean 4（<code>formal/Migration.lean</code>）と TLA+（<code>formal/tla/Recovery.tla</code>）の形式検証および Go テストスイートが全件通過する。</td></tr>
+</tbody></table>
+<h3>継続的インテグレーションの合格条件</h3>
+<p>PR ごとに Go の <code>vet</code>、静的解析、race 検査、契約試験、Lean の警告・<code>sorry</code> 検査、実 DB 差分試験を実行する。状態遷移変更時は TLC も実行。夜間に長時間 fuzz、故障注入、性能比較を回す。ツールとイメージを固定し、失敗例を回帰試験に残す。</p>
+<h3>参照資料 <span class="tag test">GitHub の参照版を固定</span></h3>
+<dl class="refs">
+<div><dt>pggql<br><a href="https://github.com/rioriost/pggql/commit/025a04b4d65afc4b5f7c9fa56ee74f3f85651287">025a04b</a> · rc3</dt><dd><a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/docs/phase_2g_property_types_ja.md">型と格納手順</a><a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/sql/pg_gql--1.0.0.sql#L1706-L1916">グラフ DDL</a><a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/src/record.c#L910-L1001">型検査</a><a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/src/record.c#L712-L753">数値の復元</a><a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/test/sql/storage_record.sql#L125-L144">数値境界</a><a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/test/sql/query_graph_ddl.sql#L3451-L3487">型付き GQL の回帰試験</a><a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/test/sql/storage_rls.sql">RLS 試験</a><a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/docs/design_review_ja.md">設計レビュー</a><a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/CONTRIBUTING.md">開発手順</a><a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/formal/README.md">Lean と差分試験</a><a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/formal/tla/README.md">TLA+</a><a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/Makefile">試験環境</a><a href="https://github.com/rioriost/pggql/blob/025a04b4d65afc4b5f7c9fa56ee74f3f85651287/.github/workflows/ci.yml">CI</a></dd></div>
+<div><dt>AGEFreighter<br><a href="https://github.com/rioriost/agefreighter/commit/446a00578a3e6947d66ebbe8e72e91cd2edee43d">446a005</a> · 2.x</dt><dd><a href="https://github.com/rioriost/agefreighter/blob/446a00578a3e6947d66ebbe8e72e91cd2edee43d/docs/reference/configuration.md">読み出し契約</a><a href="https://github.com/rioriost/agefreighter/blob/446a00578a3e6947d66ebbe8e72e91cd2edee43d/internal/source/neo4j/iterator.go">Neo4j Reader</a><a href="https://github.com/rioriost/agefreighter/blob/446a00578a3e6947d66ebbe8e72e91cd2edee43d/internal/source/neo4j/resume.go">再開位置</a><a href="https://github.com/rioriost/agefreighter/blob/446a00578a3e6947d66ebbe8e72e91cd2edee43d/internal/pipeline/pipeline.go">パイプライン</a><a href="https://github.com/rioriost/agefreighter/blob/446a00578a3e6947d66ebbe8e72e91cd2edee43d/internal/sink/sink.go">確定処理</a><a href="https://github.com/rioriost/agefreighter/blob/446a00578a3e6947d66ebbe8e72e91cd2edee43d/docs/reference/operations.md">運用と検証</a><a href="https://github.com/rioriost/agefreighter/blob/446a00578a3e6947d66ebbe8e72e91cd2edee43d/docs/decisions/0001-use-staged-binary-copy-for-age.md">COPY 比較</a></dd></div>
+<div><dt>製品仕様</dt><dd><a href="https://neo4j.com/docs/cypher-manual/current/functions/scalar/#functions-elementid">Neo4j の識別子</a><a href="https://neo4j.com/docs/operations-manual/current/database-internals/concurrent-data-access/">読み取り分離</a><a href="https://www.postgresql.org/docs/18/sql-copy.html">PostgreSQL COPY と RLS</a></dd></div>
+</dl>
+<footer><span>pggql-tools　/　Architecture 0.3　/　2026.12.13</span><a href="#overview">先頭に戻る ↑</a></footer>
+</section>
+</main>
+</div>
+<script>
+(() => {
+  const byId = id => document.getElementById(id);
+  const print = byId('print');
+  print.hidden = false;
+  print.addEventListener('click', () => window.print());
+  const cases = {
+    before: ['なし','200','k > 200','未確定の第 3 バッチはロールバックされる。201 から読み直し、新しい ID を予約する。'],
+    lost: ['あり','300','k > 300','確定記録とダイジェストが一致したため、第 3 バッチを再送せず、第 4 バッチへ進む。'],
+    drift: ['あり','300','停止','計画のハッシュが異なる。確定済みの 300 件は残し、新しい計画と新しいグラフでやり直す。']
+  };
+  const buttons = document.querySelectorAll('[data-case]');
+  buttons.forEach(button => button.addEventListener('click', () => {
+    const data = cases[button.dataset.case];
+    buttons.forEach(b => b.setAttribute('aria-pressed', String(b === button)));
+    ['committed','rows','cursor','result'].forEach((id,i) => {byId(id).textContent=data[i];});
+  }));
+  byId('lab').hidden = false;
+  const links = Array.from(document.querySelectorAll('nav a'));
+  const sections = links.map(a => byId(a.hash.slice(1)));
+  let scheduled = false;
+  function update() {
+    scheduled = false;
+    let current = 0;
+    sections.forEach((section,i) => {if (section.getBoundingClientRect().top < 110) current=i;});
+    if (window.innerHeight + scrollY >= document.documentElement.scrollHeight - 2) current=sections.length-1;
+    links.forEach((link,i) => {
+      if (current === i) link.setAttribute('aria-current','location');
+      else link.removeAttribute('aria-current');
+    });
+  }
+  function schedule(){if(!scheduled){scheduled=true;requestAnimationFrame(update);}}
+  window.addEventListener('scroll',schedule,{passive:true});
+  window.addEventListener('resize',schedule);
+  update();
+})();
+</script>
+</body>
+</html>

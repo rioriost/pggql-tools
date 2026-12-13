@@ -1,0 +1,36 @@
+pggql-tools licensing
+
+Project-owned Go source code, formal specifications (Lean 4 and TLA+), Azure
+Bicep templates, build scripts, tests, and documentation in this repository are
+licensed under the MIT License in LICENSE unless a file states otherwise.
+
+Third-Party Go Module Dependencies
+----------------------------------
+
+pggql-tools links against the following direct open-source Go module
+dependencies, which retain their respective upstream copyright notices and
+licenses:
+
+- github.com/jackc/pgx/v5
+  License: MIT License
+  Repository: https://github.com/jackc/pgx
+
+- github.com/neo4j/neo4j-go-driver/v5 (and v6)
+  License: Apache License 2.0
+  Repository: https://github.com/neo4j/neo4j-go-driver
+
+- github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos
+  License: MIT License
+  Repository: https://github.com/Azure/azure-sdk-for-go
+
+- github.com/Azure/azure-sdk-for-go/sdk/azidentity
+  License: MIT License
+  Repository: https://github.com/Azure/azure-sdk-for-go
+
+- github.com/spf13/cobra
+  License: Apache License 2.0
+  Repository: https://github.com/spf13/cobra
+
+- gopkg.in/yaml.v3 (go.yaml.in/yaml/v3)
+  License: MIT License and Apache License 2.0
+  Repository: https://github.com/go-yaml/yaml

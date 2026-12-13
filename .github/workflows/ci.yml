@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: MIT
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Go Test & Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      GOTOOLCHAIN: auto
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run tests with race detector
+        run: go test -race -v ./...
+
+      - name: Build bin/pggql-tools
+        run: |
+          make build
+          ./bin/pggql-tools version
+
+  formal:
+    name: Lean 4 Formal Verification (formal/Migration.lean)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Elan and Lean 4 toolchain
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:stable
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Verify formal/Migration.lean (zero sorry check)
+        run: |
+          if grep -rnw 'sorry' formal/Migration.lean; then
+            echo "Error: 'sorry' axiom found in formal/Migration.lean" >&2
+            exit 1
+          fi
+          lean formal/Migration.lean
+
+  docker-smoke:
+    name: Docker Runtime Image Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build production Dockerfile
+        run: |
+          docker build \
+            --build-arg PGGQL_TOOLS_VERSION="1.0.0-rc3" \
+            --build-arg VCS_REF="${{ github.sha }}" \
+            --build-arg BUILD_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+            -f Dockerfile \
+            -t rioriost/pggql-tools:smoke .
+
+      - name: Run runtime image smoke test
+        run: |
+          CONTAINER=docker sh tools/test-runtime-image.sh rioriost/pggql-tools:smoke

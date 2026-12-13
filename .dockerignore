@@ -1,0 +1,15 @@
+.git
+.github
+bin
+dist
+.DS_Store
+.env
+.env.*
+*.deb
+*.rpm
+*.apk
+*.tar.gz
+*.zip
+coverage.out
+tmp
+tools/__pycache__

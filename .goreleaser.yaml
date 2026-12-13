@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: MIT
+version: 2
+
+project_name: pggql-tools
+
+before:
+  hooks:
+    - go mod tidy
+    - go vet ./...
+
+builds:
+  - id: pggql-tools
+    main: ./cmd/pggql-tools
+    binary: pggql-tools
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X main.Version={{ .Version }}
+      - -X main.Commit={{ .Commit }}
+      - -X main.BuildDate={{ .Date }}
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: default
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
+      - README.ja.md
+
+checksum:
+  name_template: "SHA256SUMS"
+  algorithm: sha256
+
+nfpms:
+  - id: packages
+    package_name: pggql-tools
+    vendor: rioriost
+    homepage: https://github.com/rioriost/pggql-tools
+    maintainer: rioriost <https://github.com/rioriost/pggql-tools>
+    description: >-
+      Offline, batch-first, resumable graph migration and verification CLI for PostgreSQL pggql
+    license: MIT
+    section: database
+    priority: optional
+    bindir: /usr/local/bin
+    formats:
+      - deb
+      - rpm
+      - apk
+    contents:
+      - src: ./LICENSE
+        dst: /usr/local/share/doc/pggql-tools/LICENSE
+      - src: ./NOTICE
+        dst: /usr/local/share/doc/pggql-tools/NOTICE
+
+brews:
+  - name: pggql-tools
+    repository:
+      owner: rioriost
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Formula
+    homepage: https://github.com/rioriost/pggql-tools
+    description: "Offline, batch-first, resumable graph migration and verification CLI for PostgreSQL pggql"
+    license: "MIT"
+    install: |
+      bin.install "pggql-tools"
+    test: |
+      assert_match version.to_s, shell_output("#{bin}/pggql-tools version")
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"

@@ -1,0 +1,13 @@
+.DS_Store
+.env
+.env.*
+/bin/
+/dist/
+*.deb
+*.rpm
+*.apk
+*.tar.gz
+*.zip
+coverage.out
+/tmp/
+/tools/__pycache__/
