@@ -72,11 +72,11 @@ EOF
 
 cat > "${WORK_DIR}/job.yaml" <<EOF
 apiVersion: pggql.tools/v1alpha1
-kind: MigrationJob
-metadata:
-  name: ci-pggql-compat
 source:
-  type: csv
+  kind: csv
+  dataset: ci_compat_dataset
+  snapshot: ci_compat_snap_01
+  consistency: immutable
   csv:
     delimiter: ","
     nodes:
@@ -85,14 +85,26 @@ source:
         keyColumn: id
         keyType: int64
         labelsColumn: labels
-        labelSeparator: ";"
-        columns:
-          name: string
-          age: int64
-          external_id: int64
-          balance: decimal
-          score: float64
-          active: bool
+        labelsSeparator: ";"
+        properties:
+          name:
+            column: name
+            type: string
+          age:
+            column: age
+            type: int64
+          external_id:
+            column: external_id
+            type: int64
+          balance:
+            column: balance
+            type: decimal
+          score:
+            column: score
+            type: float64
+          active:
+            column: active
+            type: bool
     edges:
       - scope: KNOWS
         path: ${WORK_DIR}/knows.csv
@@ -100,48 +112,64 @@ source:
         keyType: int64
         fromScope: Person
         fromColumn: src_id
+        fromKeyType: int64
         toScope: Person
         toColumn: dst_id
+        toKeyType: int64
         label: KNOWS
         directed: true
-        columns:
-          since: int64
-          weight: decimal
+        properties:
+          since:
+            column: since
+            type: int64
+          weight:
+            column: weight
+            type: decimal
 target:
-  dsn: "postgres://postgres:postgres@127.0.0.1:${PG_PORT}/postgres?sslmode=disable"
+  dsnEnv: PGGQL_TARGET_DSN
   graph: compat_graph
-  batchNodes: 2
-  batchEdges: 2
-options:
-  deduplicateLabels: true
+  mode: create
+  storage: native-typed-v3
+mapping:
+  unsupported: fail
+  labels: deduplicate
+limits:
+  batchRows: 2
 EOF
 
-echo "==> 1. Running pggql-tools inspect"
-"$BIN_PATH" inspect --config "${WORK_DIR}/job.yaml"
+export PGGQL_TARGET_DSN="postgres://postgres:postgres@127.0.0.1:${PG_PORT}/postgres?sslmode=disable"
 
-echo "==> 2. Running pggql-tools migrate --mode fresh"
-"$BIN_PATH" migrate --config "${WORK_DIR}/job.yaml" --mode fresh
+echo "==> 1. Running pggql-tools plan"
+"$BIN_PATH" plan --config "${WORK_DIR}/job.yaml" --out "${WORK_DIR}/plan.json"
 
-echo "==> 3. Running pggql-tools migrate --mode resume (idempotency check)"
-"$BIN_PATH" migrate --config "${WORK_DIR}/job.yaml" --mode resume
+echo "==> 2. Running pggql-tools load"
+"$BIN_PATH" load --plan "${WORK_DIR}/plan.json" --report "${WORK_DIR}/load.json"
 
-echo "==> 4. Running pggql-tools verify (structural + statistical)"
-"$BIN_PATH" verify --config "${WORK_DIR}/job.yaml" --level structural --level statistical
+echo "==> 3. Running pggql-tools status"
+"$BIN_PATH" status --plan "${WORK_DIR}/plan.json"
 
-echo "==> 5. Executing GQL queries inside pggql"
+echo "==> 4. Running pggql-tools resume (idempotency check)"
+"$BIN_PATH" resume --plan "${WORK_DIR}/plan.json" --report "${WORK_DIR}/resume.json"
+
+echo "==> 5. Running pggql-tools verify (Tier 1 + Tier 2 + Tier 3)"
+"$BIN_PATH" verify --plan "${WORK_DIR}/plan.json" --report "${WORK_DIR}/verify.json"
+
+echo "==> 6. Running pggql-tools publish"
+"$BIN_PATH" publish --plan "${WORK_DIR}/plan.json" --report "${WORK_DIR}/publish.json"
+
+echo "==> 7. Executing GQL queries inside pggql"
 GQL_OUT=$("$CONTAINER_CLI" exec "$CONTAINER_NAME" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c "
-SELECT count(*) FROM gql.execute(\$\$
-  USE compat_graph
-  MATCH (p:Person)-[r:KNOWS]->(q:Person)
-  RETURN p.name, p.external_id, p.balance, r.since, q.name
-\$\$);
+SELECT count(*) FROM gql.query(
+  'compat_graph',
+  'MATCH (p:Person)-[r:KNOWS]->(q:Person) RETURN p, r, q',
+  '{}'::jsonb,
+  1000000,
+  60000
+) AS q(p gql.typed_node_value, r gql.typed_edge_value, q gql.typed_node_value);
 ")
 if [ "$GQL_OUT" != "3" ]; then
     echo "ERROR: expected 3 GQL matched rows, got: ${GQL_OUT}" >&2
     exit 1
 fi
-
-echo "==> 6. Running pggql-tools clean"
-"$BIN_PATH" clean --config "${WORK_DIR}/job.yaml"
 
 echo "==> E2E compatibility check against ${PGGQL_IMAGE} succeeded!"
