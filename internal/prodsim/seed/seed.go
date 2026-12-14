@@ -982,12 +982,12 @@ func SeedCosmos(ctx context.Context, endpoint, key, database, container, mode, f
 		}
 	}
 	if workers <= 0 {
-		workers = max(32, runtime.GOMAXPROCS(0)*8)
+		workers = max(128, runtime.GOMAXPROCS(0)*8)
 	}
 
-	manifest, err := fixture.Verify(fixtureDir)
+	manifest, err := fixture.ReadManifest(fixtureDir)
 	if err != nil {
-		return fmt.Errorf("verify fixture: %w", err)
+		return fmt.Errorf("read fixture manifest: %w", err)
 	}
 	baseDir := fixtureBaseDir(fixtureDir)
 
@@ -1029,11 +1029,14 @@ func SeedCosmos(ctx context.Context, endpoint, key, database, container, mode, f
 		verticesByLabel[spec.Label] = spec
 	}
 
-	type cosmosItem struct {
+	type cosmosBatch struct {
 		pk   string
-		body []byte
+		docs [][]byte
 	}
-	workCh := make(chan cosmosItem, workers*4)
+	const maxBatchDocs = 90
+	const maxBatchBytes = 1500 * 1024
+
+	workCh := make(chan cosmosBatch, workers*4)
 	errCh := make(chan error, 1)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -1043,9 +1046,9 @@ func SeedCosmos(ctx context.Context, endpoint, key, database, container, mode, f
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for item := range workCh {
-				pk := azcosmos.NewPartitionKeyString(item.pk)
-				if err := upsertCosmosWithRetry(ctx, containerClient, pk, item.body); err != nil {
+			for b := range workCh {
+				pk := azcosmos.NewPartitionKeyString(b.pk)
+				if err := upsertCosmosBatchWithRetry(ctx, containerClient, pk, b.docs); err != nil {
 					select {
 					case errCh <- err:
 					default:
@@ -1057,7 +1060,13 @@ func SeedCosmos(ctx context.Context, endpoint, key, database, container, mode, f
 		}()
 	}
 
-	enqueue := func(pk string, body []byte) error {
+	pendingByPK := make(map[string][][]byte, DefaultCosmosPartitionBuckets*2)
+	pendingBytesByPK := make(map[string]int, DefaultCosmosPartitionBuckets*2)
+
+	sendBatch := func(pk string, docs [][]byte) error {
+		if len(docs) == 0 {
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 			select {
@@ -1068,9 +1077,40 @@ func SeedCosmos(ctx context.Context, endpoint, key, database, container, mode, f
 			}
 		case err := <-errCh:
 			return err
-		case workCh <- cosmosItem{pk: pk, body: body}:
+		case workCh <- cosmosBatch{pk: pk, docs: docs}:
 			return nil
 		}
+	}
+
+	enqueue := func(pk string, body []byte) error {
+		cur := pendingByPK[pk]
+		curBytes := pendingBytesByPK[pk]
+		if len(cur) > 0 && (len(cur) >= maxBatchDocs || curBytes+len(body) > maxBatchBytes) {
+			if err := sendBatch(pk, cur); err != nil {
+				return err
+			}
+			cur = nil
+			curBytes = 0
+		}
+		if cur == nil {
+			cur = make([][]byte, 0, maxBatchDocs)
+		}
+		pendingByPK[pk] = append(cur, body)
+		pendingBytesByPK[pk] = curBytes + len(body)
+		return nil
+	}
+
+	flushPending := func() error {
+		for pk, docs := range pendingByPK {
+			if len(docs) > 0 {
+				if err := sendBatch(pk, docs); err != nil {
+					return err
+				}
+			}
+			delete(pendingByPK, pk)
+			delete(pendingBytesByPK, pk)
+		}
+		return nil
 	}
 
 	for _, spec := range manifest.Plan.VertexSpecs {
@@ -1099,6 +1139,11 @@ func SeedCosmos(ctx context.Context, endpoint, key, database, container, mode, f
 				wg.Wait()
 				return err
 			}
+		}
+		if err := flushPending(); err != nil {
+			close(workCh)
+			wg.Wait()
+			return err
 		}
 	}
 
@@ -1129,8 +1174,18 @@ func SeedCosmos(ctx context.Context, endpoint, key, database, container, mode, f
 				return err
 			}
 		}
+		if err := flushPending(); err != nil {
+			close(workCh)
+			wg.Wait()
+			return err
+		}
 	}
 
+	if err := flushPending(); err != nil {
+		close(workCh)
+		wg.Wait()
+		return err
+	}
 	close(workCh)
 	wg.Wait()
 	select {
@@ -1404,20 +1459,23 @@ func ensureFloatLiteral(s string) string {
 }
 
 func newCosmosClient(endpoint, key string) (*azcosmos.Client, error) {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 512
+	tr.MaxIdleConnsPerHost = 512
+	tr.MaxConnsPerHost = 0
+	if isLocalCosmosEmulator(endpoint) {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // local Cosmos emulator uses self-signed cert
+	}
+	httpClient := &http.Client{Transport: tr}
 	clientOpts := &azcosmos.ClientOptions{
 		ClientOptions: policy.ClientOptions{
+			Transport: httpClient,
 			Retry: policy.RetryOptions{
 				MaxRetries:    10,
 				RetryDelay:    200 * time.Millisecond,
 				MaxRetryDelay: 10 * time.Second,
 			},
 		},
-	}
-	if isLocalCosmosEmulator(endpoint) {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // local Cosmos emulator uses self-signed cert
-		httpClient := &http.Client{Transport: tr}
-		clientOpts.ClientOptions.Transport = httpClient
 	}
 	if strings.TrimSpace(key) != "" {
 		cred, err := azcosmos.NewKeyCredential(strings.TrimSpace(key))
@@ -1431,6 +1489,66 @@ func newCosmosClient(endpoint, key string) (*azcosmos.Client, error) {
 		return nil, fmt.Errorf("cosmos default azure credential: %w", err)
 	}
 	return azcosmos.NewClient(endpoint, cred, clientOpts)
+}
+
+func upsertCosmosBatchWithRetry(ctx context.Context, c *azcosmos.ContainerClient, pk azcosmos.PartitionKey, docs [][]byte) error {
+	if len(docs) == 0 {
+		return nil
+	}
+	if len(docs) == 1 {
+		return upsertCosmosWithRetry(ctx, c, pk, docs[0])
+	}
+	backoff := 100 * time.Millisecond
+	for attempt := 0; attempt < 8; attempt++ {
+		batch := c.NewTransactionalBatch(pk)
+		for _, doc := range docs {
+			batch.UpsertItem(doc, nil)
+		}
+		resp, err := c.ExecuteTransactionalBatch(ctx, batch, nil)
+		if err == nil && resp.Success {
+			return nil
+		}
+		throttled := isCosmosTooManyRequests(err)
+		if err == nil && !resp.Success {
+			for _, op := range resp.OperationResults {
+				if op.StatusCode == http.StatusTooManyRequests {
+					throttled = true
+					break
+				}
+			}
+			if !throttled {
+				// Fall back to individual upserts if batch rejected for a non-429 reason (e.g. payload size).
+				for _, doc := range docs {
+					if uErr := upsertCosmosWithRetry(ctx, c, pk, doc); uErr != nil {
+						return uErr
+					}
+				}
+				return nil
+			}
+		}
+		if err != nil && !throttled {
+			for _, doc := range docs {
+				if uErr := upsertCosmosWithRetry(ctx, c, pk, doc); uErr != nil {
+					return uErr
+				}
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(backoff):
+			if backoff < 3*time.Second {
+				backoff *= 2
+			}
+		}
+	}
+	for _, doc := range docs {
+		if err := upsertCosmosWithRetry(ctx, c, pk, doc); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func upsertCosmosWithRetry(ctx context.Context, c *azcosmos.ContainerClient, pk azcosmos.PartitionKey, body []byte) error {
@@ -1456,12 +1574,65 @@ func upsertCosmosWithRetry(ctx context.Context, c *azcosmos.ContainerClient, pk 
 	return err
 }
 
+func deleteCosmosBatchWithRetry(ctx context.Context, c *azcosmos.ContainerClient, pk azcosmos.PartitionKey, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	backoff := 100 * time.Millisecond
+	for attempt := 0; attempt < 6; attempt++ {
+		batch := c.NewTransactionalBatch(pk)
+		for _, id := range ids {
+			batch.DeleteItem(id, nil)
+		}
+		resp, err := c.ExecuteTransactionalBatch(ctx, batch, nil)
+		if err == nil && resp.Success {
+			return nil
+		}
+		throttled := isCosmosTooManyRequests(err)
+		if err == nil && !resp.Success {
+			for _, op := range resp.OperationResults {
+				if op.StatusCode == http.StatusTooManyRequests {
+					throttled = true
+					break
+				}
+			}
+		}
+		if !throttled {
+			for _, id := range ids {
+				if _, dErr := c.DeleteItem(ctx, pk, id, nil); dErr != nil && !isCosmosNotFound(dErr) {
+					return dErr
+				}
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(backoff):
+			if backoff < 3*time.Second {
+				backoff *= 2
+			}
+		}
+	}
+	for _, id := range ids {
+		if _, dErr := c.DeleteItem(ctx, pk, id, nil); dErr != nil && !isCosmosNotFound(dErr) {
+			return dErr
+		}
+	}
+	return nil
+}
+
 func clearCosmosContainer(ctx context.Context, c *azcosmos.ContainerClient, workers int) error {
 	type idPK struct {
 		ID           string `json:"id"`
 		PartitionKey string `json:"partitionKey"`
 	}
-	delCh := make(chan idPK, workers*4)
+	type delBatch struct {
+		pk  string
+		ids []string
+	}
+	const maxDelBatch = 90
+	delCh := make(chan delBatch, workers*4)
 	errCh := make(chan error, 1)
 	delCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -1471,9 +1642,9 @@ func clearCosmosContainer(ctx context.Context, c *azcosmos.ContainerClient, work
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for item := range delCh {
-				pk := azcosmos.NewPartitionKeyString(item.PartitionKey)
-				if _, err := c.DeleteItem(delCtx, pk, item.ID, nil); err != nil && !isCosmosNotFound(err) {
+			for b := range delCh {
+				pk := azcosmos.NewPartitionKeyString(b.pk)
+				if err := deleteCosmosBatchWithRetry(delCtx, c, pk, b.ids); err != nil {
 					select {
 					case errCh <- err:
 					default:
@@ -1483,6 +1654,16 @@ func clearCosmosContainer(ctx context.Context, c *azcosmos.ContainerClient, work
 				}
 			}
 		}()
+	}
+
+	pending := make(map[string][]string, 256)
+	sendDel := func(pk string, ids []string) error {
+		select {
+		case <-delCtx.Done():
+			return delCtx.Err()
+		case delCh <- delBatch{pk: pk, ids: ids}:
+			return nil
+		}
 	}
 
 	pager := c.NewQueryItemsPager("SELECT c.id, c.partitionKey FROM c", azcosmos.NewPartitionKey(), &azcosmos.QueryOptions{
@@ -1501,17 +1682,29 @@ func clearCosmosContainer(ctx context.Context, c *azcosmos.ContainerClient, work
 				pagerErr = err
 				break
 			}
-			select {
-			case <-delCtx.Done():
-				pagerErr = delCtx.Err()
-			case delCh <- doc:
-			}
-			if pagerErr != nil {
-				break
+			ids := append(pending[doc.PartitionKey], doc.ID)
+			if len(ids) >= maxDelBatch {
+				if err := sendDel(doc.PartitionKey, ids); err != nil {
+					pagerErr = err
+					break
+				}
+				delete(pending, doc.PartitionKey)
+			} else {
+				pending[doc.PartitionKey] = ids
 			}
 		}
 		if pagerErr != nil {
 			break
+		}
+	}
+	if pagerErr == nil {
+		for pk, ids := range pending {
+			if len(ids) > 0 {
+				if err := sendDel(pk, ids); err != nil {
+					pagerErr = err
+					break
+				}
+			}
 		}
 	}
 	close(delCh)

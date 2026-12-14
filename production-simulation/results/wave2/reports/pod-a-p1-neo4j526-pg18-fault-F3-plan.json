@@ -1,0 +1,75 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "planHash": "709316ae5c31aa83891ff8b83429693ad4bc96cf1786cb3c876d7252b6998519",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T04:56:55Z",
+  "config": {
+    "apiVersion": "pggql.tools/v1alpha1",
+    "source": {
+      "kind": "neo4j",
+      "uriEnv": "PGGQL_SOURCE_NEO4J_URI",
+      "authEnv": "PGGQL_SOURCE_NEO4J_AUTH",
+      "database": "neo4j",
+      "dataset": "prodsim-neo4j526",
+      "snapshot": "seed-20260829",
+      "consistency": "frozen",
+      "nodeKey": "n.source_key",
+      "edgeKey": "r.source_key",
+      "neo4j": {
+        "fetchRows": 10000,
+        "nodeLabels": [
+          "Supplier",
+          "Facility",
+          "Product",
+          "PurchaseOrder",
+          "Shipment",
+          "Lot",
+          "Location",
+          "Carrier",
+          "Customer"
+        ],
+        "edgeTypes": [
+          "SUPPLIES",
+          "PRODUCED_AT",
+          "PLACED_WITH",
+          "CONTAINS",
+          "FULFILLS",
+          "ORIGINATES_AT",
+          "DESTINED_FOR",
+          "CARRIED_BY",
+          "INCLUDED_IN"
+        ],
+        "seekMode": "label-index",
+        "directedDefault": true
+      }
+    },
+    "target": {
+      "dsnEnv": "PGGQL_TARGET_DSN",
+      "graph": "flt_f3_p1_neo4j526_pg18",
+      "mode": "create",
+      "storage": "native-typed-v3"
+    },
+    "mapping": {
+      "unsupported": "fail",
+      "labels": "deduplicate"
+    },
+    "limits": {
+      "batchRows": 10000,
+      "batchBytes": 20480000,
+      "memoryBytes": 268435456
+    }
+  },
+  "sourceFingerprint": "sha256:7d26b92dd52647e2292d049fca447e0b",
+  "estimatedNodes": 1600000,
+  "estimatedEdges": 4000000,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "flt_f3_p1_neo4j526_pg18",
+    "storageSchema": "",
+    "targetGraph": "flt_f3_p1_neo4j526_pg18",
+    "walLevel": "replica"
+  }
+}

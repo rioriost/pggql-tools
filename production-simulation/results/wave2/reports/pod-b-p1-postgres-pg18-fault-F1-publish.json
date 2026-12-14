@@ -1,0 +1,10 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "publish",
+  "jobId": "56769bfa-0e16-5163-be43-505eb101e23d",
+  "targetGraph": "flt_f1_p1_postgres_pg18",
+  "shadowGraph": "flt_f1_p1_postgres_pg18",
+  "storageSchema": "flt_f1_p1_postgres_pg18",
+  "state": "PUBLISHED",
+  "updatedAt": "2026-12-14T04:06:40Z"
+}

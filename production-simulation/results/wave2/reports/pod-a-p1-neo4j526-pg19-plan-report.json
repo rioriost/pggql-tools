@@ -1,0 +1,25 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "plan",
+  "planHash": "3ef18f6b685060e4cae4b747653b1e0b76762baf5149c50c42e7e6345a6a71b2",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T03:57:12Z",
+  "sourceKind": "neo4j",
+  "dataset": "prodsim-neo4j526",
+  "snapshot": "seed-20260829",
+  "sourceFingerprint": "sha256:7d26b92dd52647e2292d049fca447e0b",
+  "targetGraph": "p1_neo4j526_pg19",
+  "estimatedNodes": 1600000,
+  "estimatedEdges": 4000000,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 190000,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "p1_neo4j526_pg19",
+    "storageSchema": "",
+    "targetGraph": "p1_neo4j526_pg19",
+    "walLevel": "replica"
+  },
+  "planPath": "/home/azureuser/pggql-sim/production-simulation/results/wave2/reports/pod-a-p1-neo4j526-pg19-plan.json"
+}

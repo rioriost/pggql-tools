@@ -95,7 +95,7 @@ func GenerateJobConfig(opts Options) (*config.JobConfig, error) {
 		},
 		Limits: config.LimitsConfig{
 			BatchRows:   batchRows,
-			BatchBytes:  8 * 1024 * 1024,
+			BatchBytes:  max(int64(8*1024*1024), int64(batchRows)*2048),
 			MemoryBytes: 256 * 1024 * 1024,
 		},
 	}
@@ -488,16 +488,15 @@ func buildCosmosNoSQLConfig(dbName, container string, plan fixture.Plan, pageSiz
 		"description": {Pointer: "/description", Type: "string"},
 	}
 
-	nodes := make([]config.CosmosNodeMapping, 0, len(plan.VertexSpecs))
-	for _, spec := range plan.VertexSpecs {
-		nodes = append(nodes, config.CosmosNodeMapping{
-			Container:  container,
-			Query:      fmt.Sprintf("SELECT * FROM c WHERE c.kind = 'node' AND c.label = '%s'", spec.Label),
-			KeyPointer: "/id",
-			KeyType:    "string",
-			Labels:     []string{spec.Label},
-			Properties: vertexProps,
-		})
+	nodes := []config.CosmosNodeMapping{
+		{
+			Container:     container,
+			Query:         "SELECT * FROM c WHERE c.kind = 'node'",
+			KeyPointer:    "/id",
+			KeyType:       "string",
+			LabelsPointer: "/label",
+			Properties:    vertexProps,
+		},
 	}
 
 	edgeProps := map[string]config.CosmosPropertySpec{
@@ -514,21 +513,20 @@ func buildCosmosNoSQLConfig(dbName, container string, plan fixture.Plan, pageSiz
 	}
 
 	directed := true
-	edges := make([]config.CosmosEdgeMapping, 0, len(plan.EdgeSpecs))
-	for _, spec := range plan.EdgeSpecs {
-		edges = append(edges, config.CosmosEdgeMapping{
-			Container:   container,
-			Query:       fmt.Sprintf("SELECT * FROM c WHERE c.kind = 'edge' AND c.label = '%s'", spec.Type),
-			KeyPointer:  "/id",
-			KeyType:     "string",
-			FromPointer: "/from",
-			FromKeyType: "string",
-			ToPointer:   "/to",
-			ToKeyType:   "string",
-			Label:       spec.Type,
-			Directed:    &directed,
-			Properties:  edgeProps,
-		})
+	edges := []config.CosmosEdgeMapping{
+		{
+			Container:    container,
+			Query:        "SELECT * FROM c WHERE c.kind = 'edge'",
+			KeyPointer:   "/id",
+			KeyType:      "string",
+			FromPointer:  "/from",
+			FromKeyType:  "string",
+			ToPointer:    "/to",
+			ToKeyType:    "string",
+			LabelPointer: "/label",
+			Directed:     &directed,
+			Properties:   edgeProps,
+		},
 	}
 
 	return &config.CosmosConfig{

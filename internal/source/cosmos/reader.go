@@ -396,6 +396,19 @@ func (r *Reader) Close() error {
 	return nil
 }
 
+var selectStarFromRe = regexp.MustCompile(`(?i)^\s*SELECT\s+\*\s+FROM\b`)
+
+func toIDProjectionQuery(query string) string {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return "SELECT c.id FROM c"
+	}
+	if selectStarFromRe.MatchString(q) {
+		return selectStarFromRe.ReplaceAllString(q, "SELECT c.id FROM")
+	}
+	return q
+}
+
 // Inspect estimates node and edge counts in Cosmos DB.
 func (r *Reader) Inspect(ctx context.Context) (*source.Inspection, error) {
 	var totalNodes, totalEdges int64
@@ -417,10 +430,7 @@ func (r *Reader) Inspect(ctx context.Context) (*source.Inspection, error) {
 	} else {
 		for _, nm := range r.nodeMappings {
 			containers = append(containers, nm.Container)
-			q := stripOrderBy(nm.Query)
-			if q == "" {
-				q = "SELECT c.id FROM c"
-			}
+			q := toIDProjectionQuery(stripOrderBy(nm.Query))
 			cnt, err := r.queryCountWithParams(ctx, nm.Container, q, nm.Parameters)
 			if err != nil {
 				return nil, fmt.Errorf("inspect cosmos vertex container %q: %w", nm.Container, err)
@@ -429,10 +439,7 @@ func (r *Reader) Inspect(ctx context.Context) (*source.Inspection, error) {
 		}
 		for _, em := range r.edgeMappings {
 			containers = append(containers, em.Container)
-			q := stripOrderBy(em.Query)
-			if q == "" {
-				q = "SELECT c.id FROM c"
-			}
+			q := toIDProjectionQuery(stripOrderBy(em.Query))
 			cnt, err := r.queryCountWithParams(ctx, em.Container, q, em.Parameters)
 			if err != nil {
 				return nil, fmt.Errorf("inspect cosmos edge container %q: %w", em.Container, err)

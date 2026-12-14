@@ -14,7 +14,7 @@ param capacityMode string = 'Provisioned'
 @minValue(1000)
 @maxValue(1000000)
 @description('Max autoscale RU/s per container when capacityMode == Provisioned.')
-param maxAutoscaleThroughput int = 10000
+param maxAutoscaleThroughput int = 40000
 
 @description('Cosmos DB NoSQL database name for Supply-Chain simulation.')
 param databaseName string = 'sim_cosmos_db'
@@ -115,10 +115,16 @@ resource nosqlContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/cont
         automatic: true
         includedPaths: [
           {
-            path: '/*'
+            path: '/kind/?'
+          }
+          {
+            path: '/label/?'
           }
         ]
         excludedPaths: [
+          {
+            path: '/*'
+          }
           {
             path: '/"_etag"/?'
           }
@@ -146,10 +152,13 @@ resource gremlinContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/co
         automatic: true
         includedPaths: [
           {
-            path: '/*'
+            path: '/_isEdge/?'
           }
         ]
         excludedPaths: [
+          {
+            path: '/*'
+          }
           {
             path: '/"_etag"/?'
           }

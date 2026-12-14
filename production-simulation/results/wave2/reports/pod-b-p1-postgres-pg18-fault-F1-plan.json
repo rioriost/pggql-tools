@@ -1,0 +1,331 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "planHash": "c3122bdc31e3f99ba0ddc31d75d9de8480cfd21cddd6cc90a3f00860eb01f553",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T03:42:37Z",
+  "config": {
+    "apiVersion": "pggql.tools/v1alpha1",
+    "source": {
+      "kind": "postgres",
+      "dsnEnv": "PGGQL_SRC_DSN",
+      "dataset": "prodsim-postgres",
+      "snapshot": "seed-20260829",
+      "consistency": "frozen",
+      "postgres": {
+        "readMode": "keyset",
+        "fetchRows": 10000,
+        "nodes": [
+          {
+            "query": "SELECT id, source_key, external_id, name, region, created_at, status, score, active, tier_rank, global_seq, unit_cost, description FROM \"sim_src\".\"Supplier\"",
+            "keyColumn": "id",
+            "labels": [
+              "Supplier"
+            ],
+            "properties": {
+              "active": "bool",
+              "global_seq": "int64",
+              "score": "float64",
+              "source_key": "int64",
+              "tier_rank": "int64",
+              "unit_cost": "decimal"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, external_id, name, region, created_at, status, score, active, tier_rank, global_seq, unit_cost, description FROM \"sim_src\".\"Facility\"",
+            "keyColumn": "id",
+            "labels": [
+              "Facility"
+            ],
+            "properties": {
+              "active": "bool",
+              "global_seq": "int64",
+              "score": "float64",
+              "source_key": "int64",
+              "tier_rank": "int64",
+              "unit_cost": "decimal"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, external_id, name, region, created_at, status, score, active, tier_rank, global_seq, unit_cost, description FROM \"sim_src\".\"Product\"",
+            "keyColumn": "id",
+            "labels": [
+              "Product"
+            ],
+            "properties": {
+              "active": "bool",
+              "global_seq": "int64",
+              "score": "float64",
+              "source_key": "int64",
+              "tier_rank": "int64",
+              "unit_cost": "decimal"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, external_id, name, region, created_at, status, score, active, tier_rank, global_seq, unit_cost, description FROM \"sim_src\".\"PurchaseOrder\"",
+            "keyColumn": "id",
+            "labels": [
+              "PurchaseOrder"
+            ],
+            "properties": {
+              "active": "bool",
+              "global_seq": "int64",
+              "score": "float64",
+              "source_key": "int64",
+              "tier_rank": "int64",
+              "unit_cost": "decimal"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, external_id, name, region, created_at, status, score, active, tier_rank, global_seq, unit_cost, description FROM \"sim_src\".\"Shipment\"",
+            "keyColumn": "id",
+            "labels": [
+              "Shipment"
+            ],
+            "properties": {
+              "active": "bool",
+              "global_seq": "int64",
+              "score": "float64",
+              "source_key": "int64",
+              "tier_rank": "int64",
+              "unit_cost": "decimal"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, external_id, name, region, created_at, status, score, active, tier_rank, global_seq, unit_cost, description FROM \"sim_src\".\"Lot\"",
+            "keyColumn": "id",
+            "labels": [
+              "Lot"
+            ],
+            "properties": {
+              "active": "bool",
+              "global_seq": "int64",
+              "score": "float64",
+              "source_key": "int64",
+              "tier_rank": "int64",
+              "unit_cost": "decimal"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, external_id, name, region, created_at, status, score, active, tier_rank, global_seq, unit_cost, description FROM \"sim_src\".\"Location\"",
+            "keyColumn": "id",
+            "labels": [
+              "Location"
+            ],
+            "properties": {
+              "active": "bool",
+              "global_seq": "int64",
+              "score": "float64",
+              "source_key": "int64",
+              "tier_rank": "int64",
+              "unit_cost": "decimal"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, external_id, name, region, created_at, status, score, active, tier_rank, global_seq, unit_cost, description FROM \"sim_src\".\"Carrier\"",
+            "keyColumn": "id",
+            "labels": [
+              "Carrier"
+            ],
+            "properties": {
+              "active": "bool",
+              "global_seq": "int64",
+              "score": "float64",
+              "source_key": "int64",
+              "tier_rank": "int64",
+              "unit_cost": "decimal"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, external_id, name, region, created_at, status, score, active, tier_rank, global_seq, unit_cost, description FROM \"sim_src\".\"Customer\"",
+            "keyColumn": "id",
+            "labels": [
+              "Customer"
+            ],
+            "properties": {
+              "active": "bool",
+              "global_seq": "int64",
+              "score": "float64",
+              "source_key": "int64",
+              "tier_rank": "int64",
+              "unit_cost": "decimal"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "query": "SELECT id, source_key, relationship_id, start_key, end_key, occurred_at, quantity, batch_epoch, status, distance_km, expedited, freight_cost, notes FROM \"sim_src\".\"SUPPLIES\"",
+            "keyColumn": "id",
+            "fromColumn": "start_key",
+            "toColumn": "end_key",
+            "label": "SUPPLIES",
+            "directed": true,
+            "properties": {
+              "batch_epoch": "int64",
+              "distance_km": "float64",
+              "expedited": "bool",
+              "freight_cost": "decimal",
+              "quantity": "int64",
+              "source_key": "int64"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, relationship_id, start_key, end_key, occurred_at, quantity, batch_epoch, status, distance_km, expedited, freight_cost, notes FROM \"sim_src\".\"PRODUCED_AT\"",
+            "keyColumn": "id",
+            "fromColumn": "start_key",
+            "toColumn": "end_key",
+            "label": "PRODUCED_AT",
+            "directed": true,
+            "properties": {
+              "batch_epoch": "int64",
+              "distance_km": "float64",
+              "expedited": "bool",
+              "freight_cost": "decimal",
+              "quantity": "int64",
+              "source_key": "int64"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, relationship_id, start_key, end_key, occurred_at, quantity, batch_epoch, status, distance_km, expedited, freight_cost, notes FROM \"sim_src\".\"PLACED_WITH\"",
+            "keyColumn": "id",
+            "fromColumn": "start_key",
+            "toColumn": "end_key",
+            "label": "PLACED_WITH",
+            "directed": true,
+            "properties": {
+              "batch_epoch": "int64",
+              "distance_km": "float64",
+              "expedited": "bool",
+              "freight_cost": "decimal",
+              "quantity": "int64",
+              "source_key": "int64"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, relationship_id, start_key, end_key, occurred_at, quantity, batch_epoch, status, distance_km, expedited, freight_cost, notes FROM \"sim_src\".\"CONTAINS\"",
+            "keyColumn": "id",
+            "fromColumn": "start_key",
+            "toColumn": "end_key",
+            "label": "CONTAINS",
+            "directed": true,
+            "properties": {
+              "batch_epoch": "int64",
+              "distance_km": "float64",
+              "expedited": "bool",
+              "freight_cost": "decimal",
+              "quantity": "int64",
+              "source_key": "int64"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, relationship_id, start_key, end_key, occurred_at, quantity, batch_epoch, status, distance_km, expedited, freight_cost, notes FROM \"sim_src\".\"FULFILLS\"",
+            "keyColumn": "id",
+            "fromColumn": "start_key",
+            "toColumn": "end_key",
+            "label": "FULFILLS",
+            "directed": true,
+            "properties": {
+              "batch_epoch": "int64",
+              "distance_km": "float64",
+              "expedited": "bool",
+              "freight_cost": "decimal",
+              "quantity": "int64",
+              "source_key": "int64"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, relationship_id, start_key, end_key, occurred_at, quantity, batch_epoch, status, distance_km, expedited, freight_cost, notes FROM \"sim_src\".\"ORIGINATES_AT\"",
+            "keyColumn": "id",
+            "fromColumn": "start_key",
+            "toColumn": "end_key",
+            "label": "ORIGINATES_AT",
+            "directed": true,
+            "properties": {
+              "batch_epoch": "int64",
+              "distance_km": "float64",
+              "expedited": "bool",
+              "freight_cost": "decimal",
+              "quantity": "int64",
+              "source_key": "int64"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, relationship_id, start_key, end_key, occurred_at, quantity, batch_epoch, status, distance_km, expedited, freight_cost, notes FROM \"sim_src\".\"DESTINED_FOR\"",
+            "keyColumn": "id",
+            "fromColumn": "start_key",
+            "toColumn": "end_key",
+            "label": "DESTINED_FOR",
+            "directed": true,
+            "properties": {
+              "batch_epoch": "int64",
+              "distance_km": "float64",
+              "expedited": "bool",
+              "freight_cost": "decimal",
+              "quantity": "int64",
+              "source_key": "int64"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, relationship_id, start_key, end_key, occurred_at, quantity, batch_epoch, status, distance_km, expedited, freight_cost, notes FROM \"sim_src\".\"CARRIED_BY\"",
+            "keyColumn": "id",
+            "fromColumn": "start_key",
+            "toColumn": "end_key",
+            "label": "CARRIED_BY",
+            "directed": true,
+            "properties": {
+              "batch_epoch": "int64",
+              "distance_km": "float64",
+              "expedited": "bool",
+              "freight_cost": "decimal",
+              "quantity": "int64",
+              "source_key": "int64"
+            }
+          },
+          {
+            "query": "SELECT id, source_key, relationship_id, start_key, end_key, occurred_at, quantity, batch_epoch, status, distance_km, expedited, freight_cost, notes FROM \"sim_src\".\"INCLUDED_IN\"",
+            "keyColumn": "id",
+            "fromColumn": "start_key",
+            "toColumn": "end_key",
+            "label": "INCLUDED_IN",
+            "directed": true,
+            "properties": {
+              "batch_epoch": "int64",
+              "distance_km": "float64",
+              "expedited": "bool",
+              "freight_cost": "decimal",
+              "quantity": "int64",
+              "source_key": "int64"
+            }
+          }
+        ]
+      }
+    },
+    "target": {
+      "dsnEnv": "PGGQL_TARGET_DSN",
+      "graph": "flt_f1_p1_postgres_pg18",
+      "mode": "create",
+      "storage": "native-typed-v3"
+    },
+    "mapping": {
+      "unsupported": "fail",
+      "labels": "deduplicate"
+    },
+    "limits": {
+      "batchRows": 10000,
+      "batchBytes": 20480000,
+      "memoryBytes": 268435456
+    }
+  },
+  "sourceFingerprint": "894ab5a848e495199d9a04b013391729456ff1e1170574c25c90eae8f739cad2",
+  "estimatedNodes": 1600000,
+  "estimatedEdges": 4000000,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "flt_f1_p1_postgres_pg18",
+    "storageSchema": "",
+    "targetGraph": "flt_f1_p1_postgres_pg18",
+    "walLevel": "replica"
+  }
+}

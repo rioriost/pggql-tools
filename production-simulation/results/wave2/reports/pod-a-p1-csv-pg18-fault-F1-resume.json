@@ -1,0 +1,18 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "load",
+  "jobId": "4cda1664-0536-563c-b8f4-88020d85955b",
+  "planHash": "991cf2813fe8aff26ac41dde5034841b146559ad185ea5f75b702b263f345e30",
+  "targetGraph": "flt_f1_p1_csv_pg18",
+  "shadowGraph": "flt_f1_p1_csv_pg18",
+  "storageSchema": "flt_f1_p1_csv_pg18",
+  "state": "FINALIZE_GRAPH",
+  "nodeBatches": 0,
+  "nodeRows": 0,
+  "skippedNodeBatches": 0,
+  "edgeBatches": 0,
+  "edgeRows": 0,
+  "skippedEdgeBatches": 0,
+  "compactedAdjacencyRows": 0,
+  "durationMs": 3088
+}

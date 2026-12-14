@@ -131,8 +131,10 @@ export PGGQL_SOURCE_COSMOS_KEY="${PGGQL_COSMOS_KEY:-}"
 
 # Use small batch size so multiple batches commit before/around 40% progress
 BATCH_SIZE=16
-if [ "$TOTAL_RECORDS" -gt 10000 ]; then
-    BATCH_SIZE=1000
+if [ "$TOTAL_RECORDS" -gt 1000000 ]; then
+    BATCH_SIZE=10000
+elif [ "$TOTAL_RECORDS" -gt 10000 ]; then
+    BATCH_SIZE=2500
 fi
 
 pggql_sim_jobconfig "$SOURCE_KIND" "$FIXTURE_DIR" "$GRAPH_NAME" "$CFG_FILE" "$BATCH_SIZE"

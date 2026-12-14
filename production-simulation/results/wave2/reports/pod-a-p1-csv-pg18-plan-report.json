@@ -1,0 +1,25 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "plan",
+  "planHash": "70bd3face5f17c85c6588f05aca11c31ed2d9df90f57998476b6cc42197d75d6",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T02:49:16Z",
+  "sourceKind": "csv",
+  "dataset": "prodsim-csv",
+  "snapshot": "seed-20260829",
+  "sourceFingerprint": "03b9eda8f29fa9c619718406028786ff276114e39f63647d996894944fa08b17",
+  "targetGraph": "p1_csv_pg18",
+  "estimatedNodes": 1600000,
+  "estimatedEdges": 4000000,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "p1_csv_pg18",
+    "storageSchema": "",
+    "targetGraph": "p1_csv_pg18",
+    "walLevel": "replica"
+  },
+  "planPath": "/home/azureuser/pggql-sim/production-simulation/results/wave2/reports/pod-a-p1-csv-pg18-plan.json"
+}

@@ -1,0 +1,25 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "plan",
+  "planHash": "08743dc0592806b13f3517bfe64668e0a0f7a64ead0059c07c5bd69de9004de5",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T03:06:01Z",
+  "sourceKind": "cosmos",
+  "dataset": "prodsim-cosmos",
+  "snapshot": "seed-20260829",
+  "sourceFingerprint": "seed-20260829",
+  "targetGraph": "p1_cosmos_pg19",
+  "estimatedNodes": 1600000,
+  "estimatedEdges": 4000000,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 190000,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "p1_cosmos_pg19",
+    "storageSchema": "",
+    "targetGraph": "p1_cosmos_pg19",
+    "walLevel": "replica"
+  },
+  "planPath": "/home/azureuser/pggql-sim/production-simulation/results/wave2/reports/pod-c-p1-cosmos-pg19-plan.json"
+}

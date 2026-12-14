@@ -1,0 +1,18 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "load",
+  "jobId": "5dfbd71a-818b-57c3-9e9c-840bbe929c95",
+  "planHash": "3aeb5a8b3e0637fe6bd52ee07a056bab4762fdbd03aa8ea1b15f8f3d6685aac0",
+  "targetGraph": "p1_neo4j44_pg18",
+  "shadowGraph": "p1_neo4j44_pg18",
+  "storageSchema": "p1_neo4j44_pg18",
+  "state": "FINALIZE_GRAPH",
+  "nodeBatches": 160,
+  "nodeRows": 1600000,
+  "skippedNodeBatches": 0,
+  "edgeBatches": 400,
+  "edgeRows": 4000000,
+  "skippedEdgeBatches": 0,
+  "compactedAdjacencyRows": 1879077,
+  "durationMs": 1609968
+}

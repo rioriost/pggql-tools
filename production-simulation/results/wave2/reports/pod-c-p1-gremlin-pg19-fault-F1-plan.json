@@ -1,0 +1,69 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "planHash": "df84d9a16235b9b02017d862e93ae59517992bb8539124bcd40e48f7b2df66e4",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T04:54:40Z",
+  "config": {
+    "apiVersion": "pggql.tools/v1alpha1",
+    "source": {
+      "kind": "cosmos",
+      "uriEnv": "PGGQL_SOURCE_COSMOS_ENDPOINT",
+      "authEnv": "PGGQL_SOURCE_COSMOS_KEY",
+      "database": "sim_cosmos_db",
+      "dataset": "prodsim-gremlin",
+      "snapshot": "seed-20260829",
+      "consistency": "frozen",
+      "cosmos": {
+        "endpointEnv": "PGGQL_SOURCE_COSMOS_ENDPOINT",
+        "database": "sim_cosmos_db",
+        "pageSize": 1000,
+        "mode": "gremlin",
+        "gremlin": {
+          "container": "gremlin_graph",
+          "partitionKeyProperty": "partitionKey",
+          "propertyTypes": {
+            "active": "bool",
+            "batch_epoch": "int64",
+            "distance_km": "float64",
+            "expedited": "bool",
+            "freight_cost": "decimal",
+            "global_seq": "int64",
+            "quantity": "int64",
+            "score": "float64",
+            "source_key": "int64",
+            "tier_rank": "int64",
+            "unit_cost": "decimal"
+          }
+        }
+      }
+    },
+    "target": {
+      "dsnEnv": "PGGQL_TARGET_DSN",
+      "graph": "flt_f1_p1_gremlin_pg19",
+      "mode": "create",
+      "storage": "native-typed-v3"
+    },
+    "mapping": {
+      "unsupported": "fail",
+      "labels": "deduplicate"
+    },
+    "limits": {
+      "batchRows": 10000,
+      "batchBytes": 20480000,
+      "memoryBytes": 268435456
+    }
+  },
+  "sourceFingerprint": "seed-20260829",
+  "estimatedNodes": 1600000,
+  "estimatedEdges": 4000000,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 190000,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "flt_f1_p1_gremlin_pg19",
+    "storageSchema": "",
+    "targetGraph": "flt_f1_p1_gremlin_pg19",
+    "walLevel": "replica"
+  }
+}

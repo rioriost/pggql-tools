@@ -1047,47 +1047,78 @@ LEFT JOIN LATERAL (
 ) p ON TRUE
 `
 
-func decodeUnpackedScalar(
-	schemaIdent, tableName string,
-	entityID int64,
-	propKey string,
-	tag int,
-	boolVal *bool,
-	i64Val *int64,
-	f64Bytes []byte,
-	utf8Bytes []byte,
-	exactText *string,
-	exactScale *int32,
-) (canonicalScalar, error) {
-	var cs canonicalScalar
-	cs.Tag = tag
-	switch tag {
-	case 0:
-	case 17:
-		if boolVal != nil {
-			cs.Bool = *boolVal
-		}
-	case 18:
-		if i64Val != nil {
-			cs.Int64 = *i64Val
-		}
-	case 19:
-		if len(f64Bytes) == 8 {
-			cs.FloatBits = binary.BigEndian.Uint64(f64Bytes)
-		}
-	case 20:
-		cs.UTF8Bytes = append([]byte(nil), utf8Bytes...)
-	case 21:
-		if exactText != nil {
-			cs.ExactText = *exactText
-		}
-		if exactScale != nil {
-			cs.ExactScale = *exactScale
-		}
-	default:
-		return canonicalScalar{}, fmt.Errorf("unexpected property scalar tag %d on %s.%s id=%d key=%q", tag, schemaIdent, tableName, entityID, propKey)
+func unpackPropertyMapSendBytes(schemaIdent, tableName string, entityID int64, raw []byte) (map[string]canonicalScalar, error) {
+	if len(raw) == 0 {
+		return map[string]canonicalScalar{}, nil
 	}
-	return cs, nil
+	if len(raw) < 5 {
+		return nil, fmt.Errorf("corrupt property_map header on %s.%s id=%d (len=%d)", schemaIdent, tableName, entityID, len(raw))
+	}
+	count := int(binary.BigEndian.Uint32(raw[1:5]))
+	if count == 0 {
+		return map[string]canonicalScalar{}, nil
+	}
+	offsetsEnd := 5 + 4*count
+	if len(raw) < offsetsEnd {
+		return nil, fmt.Errorf("corrupt property_map offset table on %s.%s id=%d (count=%d len=%d)", schemaIdent, tableName, entityID, count, len(raw))
+	}
+	props := make(map[string]canonicalScalar, count)
+	for i := 0; i < count; i++ {
+		startOff := int(binary.BigEndian.Uint32(raw[5+4*i : 9+4*i]))
+		endOff := len(raw)
+		if i+1 < count {
+			endOff = int(binary.BigEndian.Uint32(raw[5+4*(i+1) : 9+4*(i+1)]))
+		}
+		if startOff < offsetsEnd || endOff < startOff || endOff > len(raw) || endOff-startOff < 4 {
+			return nil, fmt.Errorf("corrupt property_map entry[%d] bounds [%d:%d] on %s.%s id=%d", i, startOff, endOff, schemaIdent, tableName, entityID)
+		}
+		entry := raw[startOff:endOff]
+		nameLen := int(binary.BigEndian.Uint32(entry[0:4]))
+		if nameLen < 0 || 4+nameLen > len(entry) {
+			return nil, fmt.Errorf("corrupt property_map entry[%d] nameLen=%d on %s.%s id=%d", i, nameLen, schemaIdent, tableName, entityID)
+		}
+		propKey := string(entry[4 : 4+nameLen])
+		scalarBytes := entry[4+nameLen:]
+		if len(scalarBytes) == 0 || scalarBytes[0] == 0 {
+			props[propKey] = canonicalScalar{Tag: 0}
+			continue
+		}
+		tag := int(scalarBytes[0])
+		payload := scalarBytes[1:]
+		var cs canonicalScalar
+		cs.Tag = tag
+		switch tag {
+		case 17:
+			if len(payload) < 1 {
+				return nil, fmt.Errorf("short bool property %q on %s.%s id=%d", propKey, schemaIdent, tableName, entityID)
+			}
+			cs.Bool = payload[0] != 0
+		case 18:
+			if len(payload) < 4 {
+				return nil, fmt.Errorf("short int32 property %q on %s.%s id=%d", propKey, schemaIdent, tableName, entityID)
+			}
+			cs.Int64 = int64(int32(binary.BigEndian.Uint32(payload[:4])))
+		case 19:
+			if len(payload) < 8 {
+				return nil, fmt.Errorf("short float64 property %q on %s.%s id=%d", propKey, schemaIdent, tableName, entityID)
+			}
+			cs.FloatBits = binary.BigEndian.Uint64(payload[:8])
+		case 20:
+			cs.UTF8Bytes = append([]byte(nil), payload...)
+		case 21:
+			txt := string(payload)
+			var scale int32
+			if dot := strings.IndexByte(txt, '.'); dot >= 0 {
+				scale = int32(len(txt) - dot - 1)
+			}
+			cs.ExactText = txt
+			cs.ExactScale = scale
+		default:
+			return nil, fmt.Errorf("unexpected property scalar tag %d on %s.%s id=%d key=%q", tag, schemaIdent, tableName, entityID, propKey)
+		}
+		props[propKey] = cs
+	}
+	return props, nil
 }
 
 func streamTargetNodes(
@@ -1101,147 +1132,60 @@ func streamTargetNodes(
 	sampledTargetNodes map[string]sampledTargetNode,
 ) (int64, error) {
 	query := fmt.Sprintf(`
-WITH page AS (
-    SELECT n.id::bigint AS dst_id,
-           m.src_namespace,
-           m.src_key,
-           COALESCE(n.labels, ARRAY[]::text[]) AS labels,
-           n.properties
-    FROM %s.nodes n
-    JOIN pgt_meta.id_map m ON m.job_id = $1::uuid AND m.dst_node_id = n.id::bigint
-    WHERE n.id::bigint > $2
-    ORDER BY n.id::bigint ASC
-    LIMIT %d
-)
 SELECT
-    page.dst_id,
-    page.src_namespace,
-    page.src_key,
-    page.labels,
-    p.prop_key,
-    p.tag,
-    p.bool_val,
-    p.i64_val,
-    p.f64_bytes,
-    p.utf8_bytes,
-    p.exact_text,
-    p.exact_scale
-FROM page
-%s
-ORDER BY page.dst_id ASC, p.prop_key COLLATE "C" ASC
-`, schemaIdent, targetPageSize, lateralUnpackPropsSQL)
+    n.id::bigint AS dst_id,
+    m.src_namespace,
+    m.src_key,
+    COALESCE(n.labels, ARRAY[]::text[]) AS labels,
+    gql.property_map_send(n.properties) AS raw_props
+FROM %s.nodes n
+JOIN pgt_meta.id_map m ON m.job_id = $1::uuid AND m.dst_node_id = n.id::bigint
+`, schemaIdent)
 
-	var lastDstID int64
+	rows, err := pool.Query(ctx, query, jobID)
+	if err != nil {
+		return 0, fmt.Errorf("stream target nodes from %s.nodes: %w", schemaIdent, err)
+	}
+	defer rows.Close()
+
 	var totalNodes int64
+	for rows.Next() {
+		var dstID int64
+		var srcNS int16
+		var srcKey []byte
+		var labels []string
+		var rawProps []byte
 
-	for {
-		rows, err := pool.Query(ctx, query, jobID, lastDstID)
+		if err := rows.Scan(&dstID, &srcNS, &srcKey, &labels, &rawProps); err != nil {
+			return totalNodes, fmt.Errorf("scan streamed target node from %s.nodes: %w", schemaIdent, err)
+		}
+
+		curProps, err := unpackPropertyMapSendBytes(schemaIdent, "nodes", dstID, rawProps)
 		if err != nil {
-			return totalNodes, fmt.Errorf("stream target nodes from %s.nodes: %w", schemaIdent, err)
+			return totalNodes, err
 		}
-
-		var pageNodes int64
-		var hasCur bool
-		var curDstID int64
-		var curSrcKey []byte
 		var curLabels []string
-		var curProps map[string]canonicalScalar
+		if labels == nil {
+			curLabels = []string{}
+		} else {
+			curLabels = append([]string(nil), labels...)
+		}
+		curSrcKey := append([]byte(nil), srcKey...)
 
-		flushNode := func() {
-			if !hasCur {
-				return
-			}
-			pageNodes++
-			totalNodes++
-			lastDstID = curDstID
-			tier1.TargetNodeProps += int64(len(curProps))
-			tier1.TargetNodeLabelsHist[formatLabelsHistKey(curLabels)]++
-			dstNodeHasher.Add(canonicalNodeSignature(curSrcKey, curLabels, curProps))
-			kStr := string(curSrcKey)
-			if _, ok := sampledSourceNodes[kStr]; ok {
-				sampledTargetNodes[kStr] = sampledTargetNode{
-					Labels:     curLabels,
-					Properties: curProps,
-				}
+		totalNodes++
+		tier1.TargetNodeProps += int64(len(curProps))
+		tier1.TargetNodeLabelsHist[formatLabelsHistKey(curLabels)]++
+		dstNodeHasher.Add(canonicalNodeSignature(curSrcKey, curLabels, curProps))
+		kStr := string(curSrcKey)
+		if _, ok := sampledSourceNodes[kStr]; ok {
+			sampledTargetNodes[kStr] = sampledTargetNode{
+				Labels:     curLabels,
+				Properties: curProps,
 			}
 		}
-
-		for rows.Next() {
-			var dstID int64
-			var srcNS int16
-			var srcKey []byte
-			var labels []string
-			var propKey *string
-			var tag *int
-			var boolVal *bool
-			var i64Val *int64
-			var f64Bytes []byte
-			var utf8Bytes []byte
-			var exactText *string
-			var exactScale *int32
-
-			if err := rows.Scan(
-				&dstID,
-				&srcNS,
-				&srcKey,
-				&labels,
-				&propKey,
-				&tag,
-				&boolVal,
-				&i64Val,
-				&f64Bytes,
-				&utf8Bytes,
-				&exactText,
-				&exactScale,
-			); err != nil {
-				rows.Close()
-				return totalNodes, fmt.Errorf("scan streamed target node from %s.nodes: %w", schemaIdent, err)
-			}
-
-			if !hasCur || dstID != curDstID {
-				flushNode()
-				hasCur = true
-				curDstID = dstID
-				curSrcKey = append([]byte(nil), srcKey...)
-				if labels == nil {
-					curLabels = []string{}
-				} else {
-					curLabels = append([]string(nil), labels...)
-				}
-				curProps = make(map[string]canonicalScalar)
-			}
-
-			if propKey != nil && tag != nil {
-				cs, err := decodeUnpackedScalar(
-					schemaIdent,
-					"nodes",
-					dstID,
-					*propKey,
-					*tag,
-					boolVal,
-					i64Val,
-					f64Bytes,
-					utf8Bytes,
-					exactText,
-					exactScale,
-				)
-				if err != nil {
-					rows.Close()
-					return totalNodes, err
-				}
-				curProps[*propKey] = cs
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return totalNodes, fmt.Errorf("iterate streamed target nodes from %s.nodes: %w", schemaIdent, err)
-		}
-		rows.Close()
-		flushNode()
-
-		if pageNodes < targetPageSize {
-			break
-		}
+	}
+	if err := rows.Err(); err != nil {
+		return totalNodes, fmt.Errorf("iterate streamed target nodes from %s.nodes: %w", schemaIdent, err)
 	}
 
 	return totalNodes, nil
@@ -1260,176 +1204,85 @@ func streamTargetEdges(
 	sampledTargetEdgeCandidates map[sampledEdgeKey][]map[string]canonicalScalar,
 ) (int64, error) {
 	query := fmt.Sprintf(`
-WITH page AS (
-    SELECT e.id::bigint AS dst_id,
-           e.source::bigint AS src_dst_id,
-           e.target::bigint AS tgt_dst_id,
-           ms.src_namespace AS from_ns,
-           ms.src_key AS from_key,
-           mt.src_namespace AS to_ns,
-           mt.src_key AS to_key,
-           e.label,
-           e.directed,
-           e.properties
-    FROM %s.edges e
-    JOIN pgt_meta.id_map ms ON ms.job_id = $1::uuid AND ms.dst_node_id = e.source::bigint
-    JOIN pgt_meta.id_map mt ON mt.job_id = $1::uuid AND mt.dst_node_id = e.target::bigint
-    WHERE e.id::bigint > $2
-    ORDER BY e.id::bigint ASC
-    LIMIT %d
-)
 SELECT
-    page.dst_id,
-    page.src_dst_id,
-    page.tgt_dst_id,
-    page.from_ns,
-    page.from_key,
-    page.to_ns,
-    page.to_key,
-    page.label,
-    page.directed,
-    p.prop_key,
-    p.tag,
-    p.bool_val,
-    p.i64_val,
-    p.f64_bytes,
-    p.utf8_bytes,
-    p.exact_text,
-    p.exact_scale
-FROM page
-%s
-ORDER BY page.dst_id ASC, p.prop_key COLLATE "C" ASC
-`, schemaIdent, targetPageSize, lateralUnpackPropsSQL)
+    e.id::bigint AS dst_id,
+    e.source::bigint AS src_dst_id,
+    e.target::bigint AS tgt_dst_id,
+    ms.src_namespace AS from_ns,
+    ms.src_key AS from_key,
+    mt.src_namespace AS to_ns,
+    mt.src_key AS to_key,
+    e.label,
+    e.directed,
+    gql.property_map_send(e.properties) AS raw_props
+FROM %s.edges e
+JOIN pgt_meta.id_map ms ON ms.job_id = $1::uuid AND ms.dst_node_id = e.source::bigint
+JOIN pgt_meta.id_map mt ON mt.job_id = $1::uuid AND mt.dst_node_id = e.target::bigint
+`, schemaIdent)
 
-	var lastDstID int64
+	rows, err := pool.Query(ctx, query, jobID)
+	if err != nil {
+		return 0, fmt.Errorf("stream target edges from %s.edges: %w", schemaIdent, err)
+	}
+	defer rows.Close()
+
 	var totalEdges int64
+	for rows.Next() {
+		var dstID, srcDstID, tgtDstID int64
+		var fromNS, toNS int16
+		var fromKey, toKey []byte
+		var label string
+		var directed bool
+		var rawProps []byte
 
-	for {
-		rows, err := pool.Query(ctx, query, jobID, lastDstID)
+		if err := rows.Scan(
+			&dstID,
+			&srcDstID,
+			&tgtDstID,
+			&fromNS,
+			&fromKey,
+			&toNS,
+			&toKey,
+			&label,
+			&directed,
+			&rawProps,
+		); err != nil {
+			return totalEdges, fmt.Errorf("scan streamed target edge from %s.edges: %w", schemaIdent, err)
+		}
+
+		curProps, err := unpackPropertyMapSendBytes(schemaIdent, "edges", dstID, rawProps)
 		if err != nil {
-			return totalEdges, fmt.Errorf("stream target edges from %s.edges: %w", schemaIdent, err)
+			return totalEdges, err
+		}
+		curFromKey := append([]byte(nil), fromKey...)
+		curToKey := append([]byte(nil), toKey...)
+
+		totalEdges++
+		tier1.TargetEdgeProps += int64(len(curProps))
+		tier1.TargetEdgeLabelsHist[label]++
+		dstEdgeHasher.Add(canonicalEdgeSignature(curFromKey, curToKey, label, directed, curProps))
+
+		fromStr := string(curFromKey)
+		toStr := string(curToKey)
+		if _, ok := degreeSampleIDs[fromStr]; ok {
+			dstSampleDegrees[fromStr]++
+		}
+		if _, ok := degreeSampleIDs[toStr]; ok {
+			dstSampleDegrees[toStr]++
 		}
 
-		var pageEdges int64
-		var hasCur bool
-		var curDstID int64
-		var curFromKey []byte
-		var curToKey []byte
-		var curLabel string
-		var curDirected bool
-		var curProps map[string]canonicalScalar
-
-		flushEdge := func() {
-			if !hasCur {
-				return
-			}
-			pageEdges++
-			totalEdges++
-			lastDstID = curDstID
-			tier1.TargetEdgeProps += int64(len(curProps))
-			tier1.TargetEdgeLabelsHist[curLabel]++
-			dstEdgeHasher.Add(canonicalEdgeSignature(curFromKey, curToKey, curLabel, curDirected, curProps))
-
-			fromStr := string(curFromKey)
-			toStr := string(curToKey)
-			if _, ok := degreeSampleIDs[fromStr]; ok {
-				dstSampleDegrees[fromStr]++
-			}
-			if _, ok := degreeSampleIDs[toStr]; ok {
-				dstSampleDegrees[toStr]++
-			}
-
-			ek := sampledEdgeKey{
-				FromKeyStr: fromStr,
-				ToKeyStr:   toStr,
-				Label:      curLabel,
-				Directed:   curDirected,
-			}
-			if sampledEdgeLookup[ek] {
-				sampledTargetEdgeCandidates[ek] = append(sampledTargetEdgeCandidates[ek], curProps)
-			}
+		ek := sampledEdgeKey{
+			FromKeyStr: fromStr,
+			ToKeyStr:   toStr,
+			Label:      label,
+			Directed:   directed,
 		}
-
-		for rows.Next() {
-			var dstID, srcDstID, tgtDstID int64
-			var fromNS, toNS int16
-			var fromKey, toKey []byte
-			var label string
-			var directed bool
-			var propKey *string
-			var tag *int
-			var boolVal *bool
-			var i64Val *int64
-			var f64Bytes []byte
-			var utf8Bytes []byte
-			var exactText *string
-			var exactScale *int32
-
-			if err := rows.Scan(
-				&dstID,
-				&srcDstID,
-				&tgtDstID,
-				&fromNS,
-				&fromKey,
-				&toNS,
-				&toKey,
-				&label,
-				&directed,
-				&propKey,
-				&tag,
-				&boolVal,
-				&i64Val,
-				&f64Bytes,
-				&utf8Bytes,
-				&exactText,
-				&exactScale,
-			); err != nil {
-				rows.Close()
-				return totalEdges, fmt.Errorf("scan streamed target edge from %s.edges: %w", schemaIdent, err)
-			}
-
-			if !hasCur || dstID != curDstID {
-				flushEdge()
-				hasCur = true
-				curDstID = dstID
-				curFromKey = append([]byte(nil), fromKey...)
-				curToKey = append([]byte(nil), toKey...)
-				curLabel = label
-				curDirected = directed
-				curProps = make(map[string]canonicalScalar)
-			}
-
-			if propKey != nil && tag != nil {
-				cs, err := decodeUnpackedScalar(
-					schemaIdent,
-					"edges",
-					dstID,
-					*propKey,
-					*tag,
-					boolVal,
-					i64Val,
-					f64Bytes,
-					utf8Bytes,
-					exactText,
-					exactScale,
-				)
-				if err != nil {
-					rows.Close()
-					return totalEdges, err
-				}
-				curProps[*propKey] = cs
-			}
+		if sampledEdgeLookup[ek] {
+			sampledTargetEdgeCandidates[ek] = append(sampledTargetEdgeCandidates[ek], curProps)
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return totalEdges, fmt.Errorf("iterate streamed target edges from %s.edges: %w", schemaIdent, err)
-		}
-		rows.Close()
-		flushEdge()
-
-		if pageEdges < targetPageSize {
-			break
-		}
+	}
+	if err := rows.Err(); err != nil {
+		return totalEdges, fmt.Errorf("iterate streamed target edges from %s.edges: %w", schemaIdent, err)
 	}
 
 	return totalEdges, nil

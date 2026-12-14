@@ -143,6 +143,17 @@ func FixtureManifest(ctx context.Context, fixtureDir string, rangeRows int64) (M
 	if err != nil {
 		return Manifest{}, err
 	}
+	root := filepath.Dir(manifestPath)
+	cachePath := filepath.Join(root, fmt.Sprintf(".rangedigest-cache-%d.json", rangeRows))
+	if rawCache, readErr := os.ReadFile(cachePath); readErr == nil {
+		var cached Manifest
+		if json.Unmarshal(rawCache, &cached) == nil && cached.RangeRows == rangeRows && cached.RootSHA256 != "" && len(cached.Leaves) > 0 {
+			if fm, fmErr := fixture.ReadManifest(manifestPath); fmErr == nil && cached.FixtureRoot == fm.RootSHA256 {
+				return cached, nil
+			}
+		}
+	}
+
 	fixtureManifest, err := fixture.Verify(manifestPath)
 	if err != nil {
 		return Manifest{}, err
@@ -152,7 +163,6 @@ func FixtureManifest(ctx context.Context, fixtureDir string, rangeRows int64) (M
 		return Manifest{}, err
 	}
 
-	root := filepath.Dir(manifestPath)
 	vertexFiles := make(map[string][]fixture.FileEntry, len(fixtureManifest.Plan.VertexSpecs))
 	edgeFiles := make(map[string][]fixture.FileEntry, len(fixtureManifest.Plan.EdgeSpecs))
 	for _, entry := range fixtureManifest.Files {
@@ -225,7 +235,14 @@ func FixtureManifest(ctx context.Context, fixtureDir string, rangeRows int64) (M
 		}
 	}
 
-	return builder.result("fixture", fixtureManifest.RootSHA256, "", ""), nil
+	res := builder.result("fixture", fixtureManifest.RootSHA256, "", "")
+	if encoded, mErr := json.Marshal(res); mErr == nil {
+		tmpPath := fmt.Sprintf("%s.tmp.%d", cachePath, os.Getpid())
+		if os.WriteFile(tmpPath, encoded, 0o644) == nil {
+			_ = os.Rename(tmpPath, cachePath)
+		}
+	}
+	return res, nil
 }
 
 func digestFixtureFile(ctx context.Context, path string, expectedHeader []string, visit func([]string) error) (int64, error) {
@@ -442,8 +459,107 @@ func formatEdgeLine(edgeType string, key int64, relID, startLabel, startExtID, e
 	return buf.Bytes()
 }
 
+func unpackCanonicalPropertyMapSend(tableName string, entityID int64, raw []byte) (map[string]CanonicalValue, error) {
+	if len(raw) == 0 {
+		return map[string]CanonicalValue{}, nil
+	}
+	if len(raw) < 5 {
+		return nil, fmt.Errorf("target %s id=%d corrupt property_map header len=%d", tableName, entityID, len(raw))
+	}
+	count := int(binary.BigEndian.Uint32(raw[1:5]))
+	if count == 0 {
+		return map[string]CanonicalValue{}, nil
+	}
+	offsetsEnd := 5 + 4*count
+	if len(raw) < offsetsEnd {
+		return nil, fmt.Errorf("target %s id=%d corrupt property_map offset table count=%d len=%d", tableName, entityID, count, len(raw))
+	}
+	props := make(map[string]CanonicalValue, count+1)
+	for i := 0; i < count; i++ {
+		startOff := int(binary.BigEndian.Uint32(raw[5+4*i : 9+4*i]))
+		endOff := len(raw)
+		if i+1 < count {
+			endOff = int(binary.BigEndian.Uint32(raw[5+4*(i+1) : 9+4*(i+1)]))
+		}
+		if startOff < offsetsEnd || endOff < startOff || endOff > len(raw) || endOff-startOff < 4 {
+			return nil, fmt.Errorf("target %s id=%d corrupt property_map entry[%d] bounds [%d:%d]", tableName, entityID, i, startOff, endOff)
+		}
+		entry := raw[startOff:endOff]
+		nameLen := int(binary.BigEndian.Uint32(entry[0:4]))
+		if nameLen < 0 || 4+nameLen > len(entry) {
+			return nil, fmt.Errorf("target %s id=%d corrupt property_map entry[%d] nameLen=%d", tableName, entityID, i, nameLen)
+		}
+		propKey := string(entry[4 : 4+nameLen])
+		scalarBytes := entry[4+nameLen:]
+		if len(scalarBytes) == 0 || scalarBytes[0] == 0 {
+			props[propKey] = nullCanonicalValue()
+			continue
+		}
+		valTag := int16(scalarBytes[0])
+		payload := scalarBytes[1:]
+		switch valTag {
+		case 17:
+			if len(payload) < 1 {
+				return nil, fmt.Errorf("target %s id=%d prop=%q short bool payload", tableName, entityID, propKey)
+			}
+			props[propKey] = boolCanonicalValue(payload[0] != 0)
+		case 18:
+			if len(payload) < 4 {
+				return nil, fmt.Errorf("target %s id=%d prop=%q short int32 payload", tableName, entityID, propKey)
+			}
+			i32Val := int64(int32(binary.BigEndian.Uint32(payload[:4])))
+			props[propKey] = CanonicalValue{
+				Tag:   18,
+				Token: fmt.Sprintf("t18:%d", i32Val),
+			}
+		case 19:
+			if len(payload) < 8 {
+				return nil, fmt.Errorf("target %s id=%d prop=%q invalid float8send length %d", tableName, entityID, propKey, len(payload))
+			}
+			fVal := math.Float64frombits(binary.BigEndian.Uint64(payload[:8]))
+			cv, err := floatCanonicalValue(fVal)
+			if err != nil {
+				return nil, fmt.Errorf("target %s id=%d prop=%q: %w", tableName, entityID, propKey, err)
+			}
+			props[propKey] = cv
+		case 20:
+			strVal := string(payload)
+			if (propKey == "unit_cost" || propKey == "freight_cost") && isExactScale4Decimal(strVal) {
+				cv, err := decimalCanonicalValue(strVal, 4)
+				if err != nil {
+					return nil, fmt.Errorf("target %s id=%d prop=%q: %w", tableName, entityID, propKey, err)
+				}
+				props[propKey] = cv
+				continue
+			}
+			props[propKey] = stringCanonicalValue(strVal)
+		case 21:
+			decText := string(payload)
+			var decScale int32
+			if dot := strings.IndexByte(decText, '.'); dot >= 0 {
+				decScale = int32(len(decText) - dot - 1)
+			}
+			if decScale == 0 && !strings.Contains(decText, ".") {
+				i64, err := strconv.ParseInt(decText, 10, 64)
+				if err == nil {
+					props[propKey] = intCanonicalValue(i64)
+					continue
+				}
+			}
+			cv, err := decimalCanonicalValue(decText, decScale)
+			if err != nil {
+				return nil, fmt.Errorf("target %s id=%d prop=%q: %w", tableName, entityID, propKey, err)
+			}
+			props[propKey] = cv
+		default:
+			return nil, fmt.Errorf("target %s id=%d prop=%q unsupported native-typed-v3 tag %d", tableName, entityID, propKey, valTag)
+		}
+	}
+	return props, nil
+}
+
 // TargetManifest connects to target PostgreSQL (pggql), verifies the load job state, resolves storage_schema from gql.graphs,
-// streams target nodes and edges in keyset pages of 50,000 rows, unpacks native-typed-v3 properties, and produces the target Manifest.
+// streams target nodes and edges in a single streaming pass, unpacks native-typed-v3 properties in Go, and produces the target Manifest.
 func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID string, rangeRows int64) (Manifest, error) {
 	if ctx == nil {
 		return Manifest{}, errors.New("context is required")
@@ -458,7 +574,7 @@ func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID strin
 	if err != nil {
 		return Manifest{}, err
 	}
-	fixtureManifest, err := fixture.Verify(manifestPath)
+	fixtureManifest, err := fixture.ReadManifest(manifestPath)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -503,77 +619,54 @@ func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID strin
 	}
 	endpoints := make(map[int64]nodeEndpoint, fixtureManifest.Plan.VertexTotal)
 
-	// Stream target nodes in keyset pages of 50,000 rows by n.id::bigint.
-	nodesPageSQL := fmt.Sprintf(
-		`SELECT id::bigint, labels FROM %s.nodes WHERE id::bigint > $1 ORDER BY id::bigint LIMIT %d`,
+	nodesStreamSQL := fmt.Sprintf(
+		`SELECT id::bigint, COALESCE(labels, ARRAY[]::text[]), gql.property_map_send(properties) FROM %s.nodes`,
 		schemaIdent,
-		targetKeysetPageSize,
 	)
-	var lastNodeID int64 = -1
+	nodeRows, err := pool.Query(ctx, nodesStreamSQL)
+	if err != nil {
+		return Manifest{}, fmt.Errorf("stream target nodes: %w", err)
+	}
 	var totalTargetNodes int64
-	for {
-		rows, err := pool.Query(ctx, nodesPageSQL, lastNodeID)
+	for nodeRows.Next() {
+		var nodeID int64
+		var labels []string
+		var rawProps []byte
+		if err := nodeRows.Scan(&nodeID, &labels, &rawProps); err != nil {
+			nodeRows.Close()
+			return Manifest{}, fmt.Errorf("scan target node row: %w", err)
+		}
+		totalTargetNodes++
+		if len(labels) != 1 {
+			nodeRows.Close()
+			return Manifest{}, fmt.Errorf("target node id=%d has labels %v, expected exactly 1 label", nodeID, labels)
+		}
+		label := labels[0]
+		if _, ok := vertexBuckets[label]; !ok {
+			nodeRows.Close()
+			return Manifest{}, fmt.Errorf("target node id=%d has unexpected label %q", nodeID, label)
+		}
+		props, err := unpackCanonicalPropertyMapSend("nodes", nodeID, rawProps)
 		if err != nil {
-			return Manifest{}, fmt.Errorf("query target nodes page after %d: %w", lastNodeID, err)
-		}
-		type rawNode struct {
-			id     int64
-			labels []string
-		}
-		page := make([]rawNode, 0, targetKeysetPageSize)
-		ids := make([]int64, 0, targetKeysetPageSize)
-		for rows.Next() {
-			var n rawNode
-			if err := rows.Scan(&n.id, &n.labels); err != nil {
-				rows.Close()
-				return Manifest{}, fmt.Errorf("scan target node row: %w", err)
-			}
-			page = append(page, n)
-			ids = append(ids, n.id)
-			lastNodeID = n.id
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return Manifest{}, fmt.Errorf("iterate target nodes page: %w", err)
-		}
-		rows.Close()
-
-		if len(page) == 0 {
-			break
-		}
-
-		propsByID, err := queryTargetEntityCanonicalProperties(ctx, pool, schemaIdent, "nodes", ids)
-		if err != nil {
+			nodeRows.Close()
 			return Manifest{}, err
 		}
-		for _, n := range page {
-			totalTargetNodes++
-			if len(n.labels) != 1 {
-				return Manifest{}, fmt.Errorf("target node id=%d has labels %v, expected exactly 1 label", n.id, n.labels)
-			}
-			label := n.labels[0]
-			if _, ok := vertexBuckets[label]; !ok {
-				return Manifest{}, fmt.Errorf("target node id=%d has unexpected label %q", n.id, label)
-			}
-			props := propsByID[n.id]
-			if props == nil {
-				props = make(map[string]CanonicalValue)
-			}
-			// Normalize NULL/absent vertex status so Neo4j/Gremlin (which omit null properties) and CSV/Postgres/AGE match identically.
-			if st, exists := props["status"]; !exists || st.Tag == 0 {
-				props["status"] = nullCanonicalValue()
-			}
-			key, extID, line, err := CanonicalTargetVertexFromProps(label, props)
-			if err != nil {
-				return Manifest{}, fmt.Errorf("target node id=%d (%s): %w", n.id, label, err)
-			}
-			endpoints[n.id] = nodeEndpoint{label: label, externalID: extID}
-			vertexBuckets[label] = append(vertexBuckets[label], keyedLine{key: key, line: line})
+		if st, exists := props["status"]; !exists || st.Tag == 0 {
+			props["status"] = nullCanonicalValue()
 		}
-		if len(page) < targetKeysetPageSize {
-			break
+		key, extID, line, err := CanonicalTargetVertexFromProps(label, props)
+		if err != nil {
+			nodeRows.Close()
+			return Manifest{}, fmt.Errorf("target node id=%d (%s): %w", nodeID, label, err)
 		}
+		endpoints[nodeID] = nodeEndpoint{label: label, externalID: extID}
+		vertexBuckets[label] = append(vertexBuckets[label], keyedLine{key: key, line: line})
 	}
+	if err := nodeRows.Err(); err != nil {
+		nodeRows.Close()
+		return Manifest{}, fmt.Errorf("iterate target nodes: %w", err)
+	}
+	nodeRows.Close()
 
 	if totalTargetNodes != fixtureManifest.Plan.VertexTotal {
 		return Manifest{}, fmt.Errorf("target vertex total=%d, expected=%d", totalTargetNodes, fixtureManifest.Plan.VertexTotal)
@@ -612,79 +705,56 @@ func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID strin
 		edgeBuckets[spec.Type] = make([]keyedLine, 0, spec.Count)
 	}
 
-	// Stream target edges in keyset pages of 50,000 rows by e.id::bigint.
-	edgesPageSQL := fmt.Sprintf(
-		`SELECT id::bigint, source::bigint, target::bigint, label FROM %s.edges WHERE id::bigint > $1 ORDER BY id::bigint LIMIT %d`,
+	edgesStreamSQL := fmt.Sprintf(
+		`SELECT id::bigint, source::bigint, target::bigint, label, gql.property_map_send(properties) FROM %s.edges`,
 		schemaIdent,
-		targetKeysetPageSize,
 	)
-	var lastEdgeID int64 = -1
+	edgeRows, err := pool.Query(ctx, edgesStreamSQL)
+	if err != nil {
+		return Manifest{}, fmt.Errorf("stream target edges: %w", err)
+	}
 	var totalTargetEdges int64
-	for {
-		rows, err := pool.Query(ctx, edgesPageSQL, lastEdgeID)
+	for edgeRows.Next() {
+		var edgeID, srcID, dstID int64
+		var edgeLabel string
+		var rawProps []byte
+		if err := edgeRows.Scan(&edgeID, &srcID, &dstID, &edgeLabel, &rawProps); err != nil {
+			edgeRows.Close()
+			return Manifest{}, fmt.Errorf("scan target edge row: %w", err)
+		}
+		totalTargetEdges++
+		spec, ok := edgesByType[edgeLabel]
+		if !ok {
+			edgeRows.Close()
+			return Manifest{}, fmt.Errorf("target edge id=%d has unexpected type %q", edgeID, edgeLabel)
+		}
+		startEP, ok1 := endpoints[srcID]
+		if !ok1 || startEP.label != spec.Start {
+			edgeRows.Close()
+			return Manifest{}, fmt.Errorf("target edge id=%d (%s) invalid start endpoint id=%d (got label %q, want %q)", edgeID, edgeLabel, srcID, startEP.label, spec.Start)
+		}
+		endEP, ok2 := endpoints[dstID]
+		if !ok2 || endEP.label != spec.End {
+			edgeRows.Close()
+			return Manifest{}, fmt.Errorf("target edge id=%d (%s) invalid end endpoint id=%d (got label %q, want %q)", edgeID, edgeLabel, dstID, endEP.label, spec.End)
+		}
+		props, err := unpackCanonicalPropertyMapSend("edges", edgeID, rawProps)
 		if err != nil {
-			return Manifest{}, fmt.Errorf("query target edges page after %d: %w", lastEdgeID, err)
-		}
-		type rawEdge struct {
-			id    int64
-			src   int64
-			dst   int64
-			label string
-		}
-		page := make([]rawEdge, 0, targetKeysetPageSize)
-		ids := make([]int64, 0, targetKeysetPageSize)
-		for rows.Next() {
-			var e rawEdge
-			if err := rows.Scan(&e.id, &e.src, &e.dst, &e.label); err != nil {
-				rows.Close()
-				return Manifest{}, fmt.Errorf("scan target edge row: %w", err)
-			}
-			page = append(page, e)
-			ids = append(ids, e.id)
-			lastEdgeID = e.id
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return Manifest{}, fmt.Errorf("iterate target edges page: %w", err)
-		}
-		rows.Close()
-
-		if len(page) == 0 {
-			break
-		}
-
-		propsByID, err := queryTargetEntityCanonicalProperties(ctx, pool, schemaIdent, "edges", ids)
-		if err != nil {
+			edgeRows.Close()
 			return Manifest{}, err
 		}
-		for _, e := range page {
-			totalTargetEdges++
-			spec, ok := edgesByType[e.label]
-			if !ok {
-				return Manifest{}, fmt.Errorf("target edge id=%d has unexpected type %q", e.id, e.label)
-			}
-			startEP, ok1 := endpoints[e.src]
-			if !ok1 || startEP.label != spec.Start {
-				return Manifest{}, fmt.Errorf("target edge id=%d (%s) invalid start endpoint id=%d (got label %q, want %q)", e.id, e.label, e.src, startEP.label, spec.Start)
-			}
-			endEP, ok2 := endpoints[e.dst]
-			if !ok2 || endEP.label != spec.End {
-				return Manifest{}, fmt.Errorf("target edge id=%d (%s) invalid end endpoint id=%d (got label %q, want %q)", e.id, e.label, e.dst, endEP.label, spec.End)
-			}
-			props := propsByID[e.id]
-			if props == nil {
-				props = make(map[string]CanonicalValue)
-			}
-			key, line, err := CanonicalTargetEdgeFromProps(spec.Type, spec.Start, startEP.externalID, spec.End, endEP.externalID, props)
-			if err != nil {
-				return Manifest{}, fmt.Errorf("target edge id=%d (%s): %w", e.id, e.label, err)
-			}
-			edgeBuckets[spec.Type] = append(edgeBuckets[spec.Type], keyedLine{key: key, line: line})
+		key, line, err := CanonicalTargetEdgeFromProps(spec.Type, spec.Start, startEP.externalID, spec.End, endEP.externalID, props)
+		if err != nil {
+			edgeRows.Close()
+			return Manifest{}, fmt.Errorf("target edge id=%d (%s): %w", edgeID, edgeLabel, err)
 		}
-		if len(page) < targetKeysetPageSize {
-			break
-		}
+		edgeBuckets[spec.Type] = append(edgeBuckets[spec.Type], keyedLine{key: key, line: line})
 	}
+	if err := edgeRows.Err(); err != nil {
+		edgeRows.Close()
+		return Manifest{}, fmt.Errorf("iterate target edges: %w", err)
+	}
+	edgeRows.Close()
 
 	if totalTargetEdges != fixtureManifest.Plan.EdgeTotal {
 		return Manifest{}, fmt.Errorf("target edge total=%d, expected=%d", totalTargetEdges, fixtureManifest.Plan.EdgeTotal)

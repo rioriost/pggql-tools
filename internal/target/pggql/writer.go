@@ -220,7 +220,7 @@ func CommitNodeBatchWithLabelsMode(ctx context.Context, pool *pgxpool.Pool, jobI
 	if len(batch.Nodes) > 0 {
 		const stageDDL = `
 CREATE TEMP TABLE IF NOT EXISTS _pgt_stage_nodes (
-    ord integer NOT NULL,
+    ord integer PRIMARY KEY,
     src_namespace smallint NOT NULL,
     src_key bytea NOT NULL,
     labels text[] NOT NULL
@@ -237,10 +237,11 @@ CREATE TEMP TABLE IF NOT EXISTS _pgt_stage_node_props (
     str_val bytea,
     dec_val text
 ) ON COMMIT DROP;
+CREATE INDEX IF NOT EXISTS _pgt_stage_node_props_ord_idx ON _pgt_stage_node_props (ord);
 TRUNCATE _pgt_stage_node_props;
 
 CREATE TEMP TABLE IF NOT EXISTS _pgt_alloc_nodes (
-    ord integer NOT NULL,
+    ord integer PRIMARY KEY,
     src_namespace smallint NOT NULL,
     src_key bytea NOT NULL,
     labels text[] NOT NULL,
@@ -297,6 +298,10 @@ TRUNCATE _pgt_alloc_nodes;
 			}
 		}
 
+		if _, err := tx.Exec(ctx, `ANALYZE _pgt_stage_nodes; ANALYZE _pgt_stage_node_props;`); err != nil {
+			return false, fmt.Errorf("analyze node staging tables (batch %d): %w", batch.Seq, err)
+		}
+
 		schemaIdent := pgx.Identifier{storageSchema}.Sanitize()
 
 		// Step 1: Reserve fresh node IDs in <storageSchema>._ids so BEFORE INSERT trigger gql._fresh_id('n')
@@ -322,6 +327,10 @@ JOIN numbered_ids i USING (rn)
 `, schemaIdent)
 		if _, err := tx.Exec(ctx, reserveSQL); err != nil {
 			return false, fmt.Errorf("reserve node IDs in %s._ids (batch %d): %w", storageSchema, batch.Seq, err)
+		}
+
+		if _, err := tx.Exec(ctx, `ANALYZE _pgt_alloc_nodes;`); err != nil {
+			return false, fmt.Errorf("analyze _pgt_alloc_nodes (batch %d): %w", batch.Seq, err)
 		}
 
 		if batch.Seq == 1 {
@@ -422,7 +431,7 @@ func CommitEdgeBatch(ctx context.Context, pool *pgxpool.Pool, jobID string, stor
 	if len(batch.Edges) > 0 {
 		const stageDDL = `
 CREATE TEMP TABLE IF NOT EXISTS _pgt_stage_edges (
-    ord integer NOT NULL,
+    ord integer PRIMARY KEY,
     src_namespace smallint NOT NULL,
     src_edge_key bytea NOT NULL,
     src_from_ns smallint NOT NULL,
@@ -444,10 +453,11 @@ CREATE TEMP TABLE IF NOT EXISTS _pgt_stage_edge_props (
     str_val bytea,
     dec_val text
 ) ON COMMIT DROP;
+CREATE INDEX IF NOT EXISTS _pgt_stage_edge_props_ord_idx ON _pgt_stage_edge_props (ord);
 TRUNCATE _pgt_stage_edge_props;
 
 CREATE TEMP TABLE IF NOT EXISTS _pgt_alloc_edges (
-    ord integer NOT NULL,
+    ord integer PRIMARY KEY,
     dst_edge_id bigint NOT NULL
 ) ON COMMIT DROP;
 TRUNCATE _pgt_alloc_edges;
@@ -503,6 +513,10 @@ TRUNCATE _pgt_alloc_edges;
 			); err != nil {
 				return false, fmt.Errorf("copy _pgt_stage_edge_props (batch %d): %w", batch.Seq, err)
 			}
+		}
+
+		if _, err := tx.Exec(ctx, `ANALYZE _pgt_stage_edges; ANALYZE _pgt_stage_edge_props;`); err != nil {
+			return false, fmt.Errorf("analyze edge staging tables (batch %d): %w", batch.Seq, err)
 		}
 
 		// Verify all edge endpoints resolve in pgt_meta.id_map for this job.
@@ -567,6 +581,10 @@ JOIN numbered_ids i USING (rn)
 `, schemaIdent)
 		if _, err := tx.Exec(ctx, reserveSQL); err != nil {
 			return false, fmt.Errorf("reserve edge IDs in %s._ids (batch %d): %w", storageSchema, batch.Seq, err)
+		}
+
+		if _, err := tx.Exec(ctx, `ANALYZE _pgt_alloc_edges;`); err != nil {
+			return false, fmt.Errorf("analyze _pgt_alloc_edges (batch %d): %w", batch.Seq, err)
 		}
 
 		// Step 2: Insert edges into <storageSchema>.edges ordered by s.ord.

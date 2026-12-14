@@ -1,0 +1,25 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "plan",
+  "planHash": "a26f769e91de4046736707b99a8feac8457eb377652c6fd9a5d8829845c1e8fa",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T04:20:27Z",
+  "sourceKind": "cosmos",
+  "dataset": "prodsim-cosmos",
+  "snapshot": "seed-20260829",
+  "sourceFingerprint": "seed-20260829",
+  "targetGraph": "flt_f4_p1_cosmos_pg18",
+  "estimatedNodes": 1600000,
+  "estimatedEdges": 4000000,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "flt_f4_p1_cosmos_pg18",
+    "storageSchema": "",
+    "targetGraph": "flt_f4_p1_cosmos_pg18",
+    "walLevel": "replica"
+  },
+  "planPath": "/home/azureuser/pggql-sim/production-simulation/results/wave2/reports/pod-c-p1-cosmos-pg18-fault-F4-plan.json"
+}
