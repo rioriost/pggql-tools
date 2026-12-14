@@ -1,0 +1,59 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "resourceGroup": "rg-pggql-sim-pod-b-eus2",
+    "region": "eastus2",
+    "assignedSources": ["postgres", "age"],
+    "assignedTargets": ["pg18", "pg19"],
+    "regionalVcpuQuotaLimit": 100,
+    "podTotalVcpus": 48
+  },
+  "parameters": {
+    "podName": {
+      "value": "pod-b"
+    },
+    "location": {
+      "value": "eastus2"
+    },
+    "wave": {
+      "value": "wave1"
+    },
+    "adminUsername": {
+      "value": "azureuser"
+    },
+    "sshPublicKey": {
+      "value": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOverrideWithOperatorPublicKeyAtDeployTime pggql-sim-pod-b"
+    },
+    "allowedAdminCidr": {
+      "value": "203.0.113.10/32"
+    },
+    "deployCosmos": {
+      "value": false
+    },
+    "cosmosCapacityMode": {
+      "value": "Serverless"
+    },
+    "cosmosMaxAutoscaleThroughput": {
+      "value": 10000
+    },
+    "sourceVmSku": {
+      "value": "Standard_E16ds_v5"
+    },
+    "targetPg18VmSku": {
+      "value": "Standard_E16ds_v5"
+    },
+    "targetPg19VmSku": {
+      "value": "Standard_E16ds_v5"
+    },
+    "dataDiskSizeGiB": {
+      "value": 512
+    },
+    "dataDiskIops": {
+      "value": 10000
+    },
+    "dataDiskMbps": {
+      "value": 500
+    }
+  }
+}

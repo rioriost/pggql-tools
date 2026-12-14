@@ -1,0 +1,52 @@
+{
+  "apiVersion": "pggql.tools/sim-v1",
+  "kind": "PodDeploymentReceipt",
+  "mode": "azure",
+  "pod": "pod-a",
+  "wave": "wave1",
+  "resourceGroup": "rg-pggql-sim-pod-a-jpe",
+  "location": "japaneast",
+  "deploymentId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-a-jpe/providers/Microsoft.Resources/deployments/pod-a-wave1-deploy",
+  "deploymentName": "pod-a-wave1-deploy",
+  "provisioningState": "Succeeded",
+  "startedAt": "2026-12-14T00:48:04Z",
+  "completedAt": "2026-12-14T00:49:17Z",
+  "durationMs": 72336,
+  "network": {
+    "vnetId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-a-jpe/providers/Microsoft.Network/virtualNetworks/vnet-pod-a-wave1",
+    "subnetId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-a-jpe/providers/Microsoft.Network/virtualNetworks/vnet-pod-a-wave1/subnets/snet-pod-a",
+    "nsgId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-a-jpe/providers/Microsoft.Network/networkSecurityGroups/nsg-pod-a-wave1"
+  },
+  "sourceVm": {
+    "dataDiskId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-a-jpe/providers/Microsoft.Compute/disks/source-vm-data-pv2",
+    "privateIp": "10.42.1.5",
+    "publicIp": "135.149.9.162",
+    "vmId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-a-jpe/providers/Microsoft.Compute/virtualMachines/source-vm",
+    "vmName": "source-vm"
+  },
+  "targetPg18Vm": {
+    "dataDiskId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-a-jpe/providers/Microsoft.Compute/disks/target-pg18-vm-data-pv2",
+    "privateIp": "10.42.1.6",
+    "publicIp": "20.243.186.142",
+    "vmId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-a-jpe/providers/Microsoft.Compute/virtualMachines/target-pg18-vm",
+    "vmName": "target-pg18-vm"
+  },
+  "targetPg19Vm": {
+    "dataDiskId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-a-jpe/providers/Microsoft.Compute/disks/target-pg19-vm-data-pv2",
+    "privateIp": "10.42.1.4",
+    "publicIp": "20.222.90.144",
+    "vmId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-a-jpe/providers/Microsoft.Compute/virtualMachines/target-pg19-vm",
+    "vmName": "target-pg19-vm"
+  },
+  "cosmos": {
+    "deployed": false,
+    "accountId": "",
+    "accountName": "",
+    "endpoint": "",
+    "databaseName": "",
+    "verticesContainer": "",
+    "edgesContainer": "",
+    "gremlinContainer": ""
+  },
+  "receiptSHA256": "39d29422665b68d56f4567e072c003f06e1dd80adcb9309a71381e4b00af4218"
+}

@@ -1,0 +1,18 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "load",
+  "jobId": "f01bf42c-5c1c-526d-a265-26e54dadaad5",
+  "planHash": "28765fda1aed4c784ce690ca6b92734aff4261369cfca19c0b66249029067d18",
+  "targetGraph": "flt_f1_tiny_postgres_pg18",
+  "shadowGraph": "flt_f1_tiny_postgres_pg18",
+  "storageSchema": "flt_f1_tiny_postgres_pg18",
+  "state": "FINALIZE_GRAPH",
+  "nodeBatches": 0,
+  "nodeRows": 0,
+  "skippedNodeBatches": 0,
+  "edgeBatches": 0,
+  "edgeRows": 0,
+  "skippedEdgeBatches": 0,
+  "compactedAdjacencyRows": 0,
+  "durationMs": 47
+}

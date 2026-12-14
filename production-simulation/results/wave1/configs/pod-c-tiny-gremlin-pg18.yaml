@@ -1,0 +1,41 @@
+apiVersion: pggql.tools/v1alpha1
+source:
+    kind: cosmos
+    uriEnv: PGGQL_SOURCE_COSMOS_ENDPOINT
+    authEnv: PGGQL_SOURCE_COSMOS_KEY
+    database: sim_cosmos_db
+    dataset: prodsim-gremlin
+    snapshot: seed-20260829
+    consistency: frozen
+    cosmos:
+        endpointEnv: PGGQL_SOURCE_COSMOS_ENDPOINT
+        database: sim_cosmos_db
+        pageSize: 1000
+        mode: gremlin
+        gremlin:
+            container: gremlin_graph
+            partitionKeyProperty: partitionKey
+            propertyTypes:
+                active: bool
+                batch_epoch: int64
+                distance_km: float64
+                expedited: bool
+                freight_cost: decimal
+                global_seq: int64
+                quantity: int64
+                score: float64
+                source_key: int64
+                tier_rank: int64
+                unit_cost: decimal
+target:
+    dsnEnv: PGGQL_TARGET_DSN
+    graph: tiny_gremlin_pg18
+    mode: create
+    storage: native-typed-v3
+mapping:
+    unsupported: fail
+    labels: deduplicate
+limits:
+    batchRows: 5000
+    batchBytes: 8388608
+    memoryBytes: 268435456

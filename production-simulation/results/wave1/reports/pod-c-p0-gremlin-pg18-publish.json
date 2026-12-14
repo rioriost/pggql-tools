@@ -1,0 +1,10 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "publish",
+  "jobId": "9bd82e65-2fb0-5b81-bf9d-ce625fdfad86",
+  "targetGraph": "p0_gremlin_pg18",
+  "shadowGraph": "p0_gremlin_pg18",
+  "storageSchema": "p0_gremlin_pg18",
+  "state": "PUBLISHED",
+  "updatedAt": "2026-12-14T01:47:48Z"
+}

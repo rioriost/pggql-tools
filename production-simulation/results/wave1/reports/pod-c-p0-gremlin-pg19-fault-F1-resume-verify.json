@@ -1,0 +1,311 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "verify",
+  "jobId": "24d5fb94-ff7f-56b3-9093-a1092a46ea5d",
+  "targetGraph": "flt_f1_p0_gremlin_pg19",
+  "shadowGraph": "flt_f1_p0_gremlin_pg19",
+  "storageSchema": "flt_f1_p0_gremlin_pg19",
+  "status": "PASS",
+  "passed": true,
+  "tier1": {
+    "passed": true,
+    "sourceNodes": 100000,
+    "targetNodes": 100000,
+    "mappedNodes": 100000,
+    "sourceEdges": 358000,
+    "targetEdges": 358000,
+    "sourceNodeProps": 1199005,
+    "targetNodeProps": 1199005,
+    "sourceEdgeProps": 3580000,
+    "targetEdgeProps": 3580000,
+    "uncompactedDeltaRows": 0,
+    "sourceNodeLabelsHist": {
+      "Carrier": 313,
+      "Customer": 18437,
+      "Facility": 625,
+      "Location": 3125,
+      "Lot": 18750,
+      "Product": 7500,
+      "PurchaseOrder": 21875,
+      "Shipment": 28125,
+      "Supplier": 1250
+    },
+    "targetNodeLabelsHist": {
+      "Carrier": 313,
+      "Customer": 18437,
+      "Facility": 625,
+      "Location": 3125,
+      "Lot": 18750,
+      "Product": 7500,
+      "PurchaseOrder": 21875,
+      "Shipment": 28125,
+      "Supplier": 1250
+    },
+    "sourceEdgeLabelsHist": {
+      "CARRIED_BY": 26850,
+      "CONTAINS": 76075,
+      "DESTINED_FOR": 40275,
+      "FULFILLS": 49225,
+      "INCLUDED_IN": 35800,
+      "ORIGINATES_AT": 40275,
+      "PLACED_WITH": 40275,
+      "PRODUCED_AT": 22375,
+      "SUPPLIES": 26850
+    },
+    "targetEdgeLabelsHist": {
+      "CARRIED_BY": 26850,
+      "CONTAINS": 76075,
+      "DESTINED_FOR": 40275,
+      "FULFILLS": 49225,
+      "INCLUDED_IN": 35800,
+      "ORIGINATES_AT": 40275,
+      "PLACED_WITH": 40275,
+      "PRODUCED_AT": 22375,
+      "SUPPLIES": 26850
+    },
+    "degreeMismatches": 0
+  },
+  "tier2": {
+    "passed": true,
+    "sourceNodeDigest": "d9932045a107028922c7916491a65b124bb0f15e954f0a96685a803ce67f8df9",
+    "targetNodeDigest": "d9932045a107028922c7916491a65b124bb0f15e954f0a96685a803ce67f8df9",
+    "sourceEdgeDigest": "446afcda576020a346aad6ed9e1e5a5c75465c3f6f56067d8e704519f0d05190",
+    "targetEdgeDigest": "446afcda576020a346aad6ed9e1e5a5c75465c3f6f56067d8e704519f0d05190",
+    "nodeMismatches": 0,
+    "edgeMismatches": 0,
+    "sampleChecks": [
+      {
+        "kind": "node",
+        "key": "n::str:v-000000023403",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000045280",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000076723",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000077686",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000021366",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000092874",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000093812",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000000019",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000056207",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000047827",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000036184",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000088961",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000019875",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000082758",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000071591",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000049232",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000041308",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000019764",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000096759",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::str:v-000000085389",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000256813",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000149414",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000320727",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000188848",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000199516",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000348570",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000326619",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000243749",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000231718",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000158571",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000124818",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000204930",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000313683",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000145924",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000104513",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000234720",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000251583",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000118248",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000048059",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::str:e-000000000141237",
+        "passed": true
+      }
+    ]
+  },
+  "tier3": {
+    "passed": true,
+    "gqlNodeCount": 100000,
+    "gqlEdgeCount": 358000,
+    "gqlChecks": [
+      {
+        "name": "gql_node_count",
+        "expected": 100000,
+        "actual": 100000,
+        "passed": true
+      },
+      {
+        "name": "gql_edge_count",
+        "expected": 358000,
+        "actual": 358000,
+        "passed": true
+      },
+      {
+        "name": "gql_node_sample_materialize",
+        "expected": 100,
+        "actual": 100,
+        "passed": true
+      },
+      {
+        "name": "gql_edge_sample_materialize",
+        "expected": 100,
+        "actual": 100,
+        "passed": true
+      }
+    ]
+  },
+  "durationMs": 137341
+}

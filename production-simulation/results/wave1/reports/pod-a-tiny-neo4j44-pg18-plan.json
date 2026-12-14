@@ -1,0 +1,75 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "planHash": "3cf1e841409ce288ebd8f9f1980f5e71f26236c24492e092f2ff1d57598a3de8",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T01:04:04Z",
+  "config": {
+    "apiVersion": "pggql.tools/v1alpha1",
+    "source": {
+      "kind": "neo4j",
+      "uriEnv": "PGGQL_SOURCE_NEO4J_URI",
+      "authEnv": "PGGQL_SOURCE_NEO4J_AUTH",
+      "database": "neo4j",
+      "dataset": "prodsim-neo4j44",
+      "snapshot": "seed-20260829",
+      "consistency": "frozen",
+      "nodeKey": "n.source_key",
+      "edgeKey": "r.source_key",
+      "neo4j": {
+        "fetchRows": 10000,
+        "nodeLabels": [
+          "Supplier",
+          "Facility",
+          "Product",
+          "PurchaseOrder",
+          "Shipment",
+          "Lot",
+          "Location",
+          "Carrier",
+          "Customer"
+        ],
+        "edgeTypes": [
+          "SUPPLIES",
+          "PRODUCED_AT",
+          "PLACED_WITH",
+          "CONTAINS",
+          "FULFILLS",
+          "ORIGINATES_AT",
+          "DESTINED_FOR",
+          "CARRIED_BY",
+          "INCLUDED_IN"
+        ],
+        "seekMode": "label-index",
+        "directedDefault": true
+      }
+    },
+    "target": {
+      "dsnEnv": "PGGQL_TARGET_DSN",
+      "graph": "tiny_neo4j44_pg18",
+      "mode": "create",
+      "storage": "native-typed-v3"
+    },
+    "mapping": {
+      "unsupported": "fail",
+      "labels": "deduplicate"
+    },
+    "limits": {
+      "batchRows": 5000,
+      "batchBytes": 8388608,
+      "memoryBytes": 268435456
+    }
+  },
+  "sourceFingerprint": "sha256:0bc1d156dd7828a1b12995cbee5910f8",
+  "estimatedNodes": 160,
+  "estimatedEdges": 400,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "tiny_neo4j44_pg18",
+    "storageSchema": "",
+    "targetGraph": "tiny_neo4j44_pg18",
+    "walLevel": "replica"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "load",
+  "jobId": "fec81ef5-637f-5721-b20d-fcce0778b270",
+  "planHash": "d2946df12968f2393a8597dda429805c965d11e32383df32769d139c2f2d1e13",
+  "targetGraph": "tiny_gremlin_pg18",
+  "shadowGraph": "tiny_gremlin_pg18",
+  "storageSchema": "tiny_gremlin_pg18",
+  "state": "FINALIZE_GRAPH",
+  "nodeBatches": 1,
+  "nodeRows": 160,
+  "skippedNodeBatches": 0,
+  "edgeBatches": 1,
+  "edgeRows": 400,
+  "skippedEdgeBatches": 0,
+  "compactedAdjacencyRows": 193,
+  "durationMs": 382
+}

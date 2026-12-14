@@ -1,0 +1,10 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "publish",
+  "jobId": "1c197a25-b576-507f-9a5d-67566d8ce842",
+  "targetGraph": "p0_postgres_pg19",
+  "shadowGraph": "p0_postgres_pg19",
+  "storageSchema": "p0_postgres_pg19",
+  "state": "PUBLISHED",
+  "updatedAt": "2026-12-14T01:09:17Z"
+}

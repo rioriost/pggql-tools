@@ -1,0 +1,784 @@
+apiVersion: pggql.tools/v1alpha1
+source:
+    kind: cosmos
+    uriEnv: PGGQL_SOURCE_COSMOS_ENDPOINT
+    authEnv: PGGQL_SOURCE_COSMOS_KEY
+    database: sim_cosmos_db
+    dataset: prodsim-cosmos
+    snapshot: seed-20260829
+    consistency: frozen
+    cosmos:
+        endpointEnv: PGGQL_SOURCE_COSMOS_ENDPOINT
+        database: sim_cosmos_db
+        pageSize: 1000
+        mode: nosql
+        nodes:
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'node' AND c.label = 'Supplier'
+              keyPointer: /id
+              keyType: string
+              labels:
+                - Supplier
+              properties:
+                active:
+                    pointer: /active
+                    type: bool
+                created_at:
+                    pointer: /created_at
+                    type: string
+                description:
+                    pointer: /description
+                    type: string
+                external_id:
+                    pointer: /external_id
+                    type: string
+                global_seq:
+                    pointer: /global_seq
+                    type: int64
+                name:
+                    pointer: /name
+                    type: string
+                region:
+                    pointer: /region
+                    type: string
+                score:
+                    pointer: /score
+                    type: float64
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+                tier_rank:
+                    pointer: /tier_rank
+                    type: int64
+                unit_cost:
+                    pointer: /unit_cost
+                    type: decimal
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'node' AND c.label = 'Facility'
+              keyPointer: /id
+              keyType: string
+              labels:
+                - Facility
+              properties:
+                active:
+                    pointer: /active
+                    type: bool
+                created_at:
+                    pointer: /created_at
+                    type: string
+                description:
+                    pointer: /description
+                    type: string
+                external_id:
+                    pointer: /external_id
+                    type: string
+                global_seq:
+                    pointer: /global_seq
+                    type: int64
+                name:
+                    pointer: /name
+                    type: string
+                region:
+                    pointer: /region
+                    type: string
+                score:
+                    pointer: /score
+                    type: float64
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+                tier_rank:
+                    pointer: /tier_rank
+                    type: int64
+                unit_cost:
+                    pointer: /unit_cost
+                    type: decimal
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'node' AND c.label = 'Product'
+              keyPointer: /id
+              keyType: string
+              labels:
+                - Product
+              properties:
+                active:
+                    pointer: /active
+                    type: bool
+                created_at:
+                    pointer: /created_at
+                    type: string
+                description:
+                    pointer: /description
+                    type: string
+                external_id:
+                    pointer: /external_id
+                    type: string
+                global_seq:
+                    pointer: /global_seq
+                    type: int64
+                name:
+                    pointer: /name
+                    type: string
+                region:
+                    pointer: /region
+                    type: string
+                score:
+                    pointer: /score
+                    type: float64
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+                tier_rank:
+                    pointer: /tier_rank
+                    type: int64
+                unit_cost:
+                    pointer: /unit_cost
+                    type: decimal
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'node' AND c.label = 'PurchaseOrder'
+              keyPointer: /id
+              keyType: string
+              labels:
+                - PurchaseOrder
+              properties:
+                active:
+                    pointer: /active
+                    type: bool
+                created_at:
+                    pointer: /created_at
+                    type: string
+                description:
+                    pointer: /description
+                    type: string
+                external_id:
+                    pointer: /external_id
+                    type: string
+                global_seq:
+                    pointer: /global_seq
+                    type: int64
+                name:
+                    pointer: /name
+                    type: string
+                region:
+                    pointer: /region
+                    type: string
+                score:
+                    pointer: /score
+                    type: float64
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+                tier_rank:
+                    pointer: /tier_rank
+                    type: int64
+                unit_cost:
+                    pointer: /unit_cost
+                    type: decimal
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'node' AND c.label = 'Shipment'
+              keyPointer: /id
+              keyType: string
+              labels:
+                - Shipment
+              properties:
+                active:
+                    pointer: /active
+                    type: bool
+                created_at:
+                    pointer: /created_at
+                    type: string
+                description:
+                    pointer: /description
+                    type: string
+                external_id:
+                    pointer: /external_id
+                    type: string
+                global_seq:
+                    pointer: /global_seq
+                    type: int64
+                name:
+                    pointer: /name
+                    type: string
+                region:
+                    pointer: /region
+                    type: string
+                score:
+                    pointer: /score
+                    type: float64
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+                tier_rank:
+                    pointer: /tier_rank
+                    type: int64
+                unit_cost:
+                    pointer: /unit_cost
+                    type: decimal
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'node' AND c.label = 'Lot'
+              keyPointer: /id
+              keyType: string
+              labels:
+                - Lot
+              properties:
+                active:
+                    pointer: /active
+                    type: bool
+                created_at:
+                    pointer: /created_at
+                    type: string
+                description:
+                    pointer: /description
+                    type: string
+                external_id:
+                    pointer: /external_id
+                    type: string
+                global_seq:
+                    pointer: /global_seq
+                    type: int64
+                name:
+                    pointer: /name
+                    type: string
+                region:
+                    pointer: /region
+                    type: string
+                score:
+                    pointer: /score
+                    type: float64
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+                tier_rank:
+                    pointer: /tier_rank
+                    type: int64
+                unit_cost:
+                    pointer: /unit_cost
+                    type: decimal
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'node' AND c.label = 'Location'
+              keyPointer: /id
+              keyType: string
+              labels:
+                - Location
+              properties:
+                active:
+                    pointer: /active
+                    type: bool
+                created_at:
+                    pointer: /created_at
+                    type: string
+                description:
+                    pointer: /description
+                    type: string
+                external_id:
+                    pointer: /external_id
+                    type: string
+                global_seq:
+                    pointer: /global_seq
+                    type: int64
+                name:
+                    pointer: /name
+                    type: string
+                region:
+                    pointer: /region
+                    type: string
+                score:
+                    pointer: /score
+                    type: float64
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+                tier_rank:
+                    pointer: /tier_rank
+                    type: int64
+                unit_cost:
+                    pointer: /unit_cost
+                    type: decimal
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'node' AND c.label = 'Carrier'
+              keyPointer: /id
+              keyType: string
+              labels:
+                - Carrier
+              properties:
+                active:
+                    pointer: /active
+                    type: bool
+                created_at:
+                    pointer: /created_at
+                    type: string
+                description:
+                    pointer: /description
+                    type: string
+                external_id:
+                    pointer: /external_id
+                    type: string
+                global_seq:
+                    pointer: /global_seq
+                    type: int64
+                name:
+                    pointer: /name
+                    type: string
+                region:
+                    pointer: /region
+                    type: string
+                score:
+                    pointer: /score
+                    type: float64
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+                tier_rank:
+                    pointer: /tier_rank
+                    type: int64
+                unit_cost:
+                    pointer: /unit_cost
+                    type: decimal
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'node' AND c.label = 'Customer'
+              keyPointer: /id
+              keyType: string
+              labels:
+                - Customer
+              properties:
+                active:
+                    pointer: /active
+                    type: bool
+                created_at:
+                    pointer: /created_at
+                    type: string
+                description:
+                    pointer: /description
+                    type: string
+                external_id:
+                    pointer: /external_id
+                    type: string
+                global_seq:
+                    pointer: /global_seq
+                    type: int64
+                name:
+                    pointer: /name
+                    type: string
+                region:
+                    pointer: /region
+                    type: string
+                score:
+                    pointer: /score
+                    type: float64
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+                tier_rank:
+                    pointer: /tier_rank
+                    type: int64
+                unit_cost:
+                    pointer: /unit_cost
+                    type: decimal
+        edges:
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'edge' AND c.label = 'SUPPLIES'
+              keyPointer: /id
+              keyType: string
+              fromPointer: /from
+              fromKeyType: string
+              toPointer: /to
+              toKeyType: string
+              label: SUPPLIES
+              directed: true
+              properties:
+                batch_epoch:
+                    pointer: /batch_epoch
+                    type: int64
+                distance_km:
+                    pointer: /distance_km
+                    type: float64
+                expedited:
+                    pointer: /expedited
+                    type: bool
+                freight_cost:
+                    pointer: /freight_cost
+                    type: decimal
+                notes:
+                    pointer: /notes
+                    type: string
+                occurred_at:
+                    pointer: /occurred_at
+                    type: string
+                quantity:
+                    pointer: /quantity
+                    type: int64
+                relationship_id:
+                    pointer: /relationship_id
+                    type: string
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'edge' AND c.label = 'PRODUCED_AT'
+              keyPointer: /id
+              keyType: string
+              fromPointer: /from
+              fromKeyType: string
+              toPointer: /to
+              toKeyType: string
+              label: PRODUCED_AT
+              directed: true
+              properties:
+                batch_epoch:
+                    pointer: /batch_epoch
+                    type: int64
+                distance_km:
+                    pointer: /distance_km
+                    type: float64
+                expedited:
+                    pointer: /expedited
+                    type: bool
+                freight_cost:
+                    pointer: /freight_cost
+                    type: decimal
+                notes:
+                    pointer: /notes
+                    type: string
+                occurred_at:
+                    pointer: /occurred_at
+                    type: string
+                quantity:
+                    pointer: /quantity
+                    type: int64
+                relationship_id:
+                    pointer: /relationship_id
+                    type: string
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'edge' AND c.label = 'PLACED_WITH'
+              keyPointer: /id
+              keyType: string
+              fromPointer: /from
+              fromKeyType: string
+              toPointer: /to
+              toKeyType: string
+              label: PLACED_WITH
+              directed: true
+              properties:
+                batch_epoch:
+                    pointer: /batch_epoch
+                    type: int64
+                distance_km:
+                    pointer: /distance_km
+                    type: float64
+                expedited:
+                    pointer: /expedited
+                    type: bool
+                freight_cost:
+                    pointer: /freight_cost
+                    type: decimal
+                notes:
+                    pointer: /notes
+                    type: string
+                occurred_at:
+                    pointer: /occurred_at
+                    type: string
+                quantity:
+                    pointer: /quantity
+                    type: int64
+                relationship_id:
+                    pointer: /relationship_id
+                    type: string
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'edge' AND c.label = 'CONTAINS'
+              keyPointer: /id
+              keyType: string
+              fromPointer: /from
+              fromKeyType: string
+              toPointer: /to
+              toKeyType: string
+              label: CONTAINS
+              directed: true
+              properties:
+                batch_epoch:
+                    pointer: /batch_epoch
+                    type: int64
+                distance_km:
+                    pointer: /distance_km
+                    type: float64
+                expedited:
+                    pointer: /expedited
+                    type: bool
+                freight_cost:
+                    pointer: /freight_cost
+                    type: decimal
+                notes:
+                    pointer: /notes
+                    type: string
+                occurred_at:
+                    pointer: /occurred_at
+                    type: string
+                quantity:
+                    pointer: /quantity
+                    type: int64
+                relationship_id:
+                    pointer: /relationship_id
+                    type: string
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'edge' AND c.label = 'FULFILLS'
+              keyPointer: /id
+              keyType: string
+              fromPointer: /from
+              fromKeyType: string
+              toPointer: /to
+              toKeyType: string
+              label: FULFILLS
+              directed: true
+              properties:
+                batch_epoch:
+                    pointer: /batch_epoch
+                    type: int64
+                distance_km:
+                    pointer: /distance_km
+                    type: float64
+                expedited:
+                    pointer: /expedited
+                    type: bool
+                freight_cost:
+                    pointer: /freight_cost
+                    type: decimal
+                notes:
+                    pointer: /notes
+                    type: string
+                occurred_at:
+                    pointer: /occurred_at
+                    type: string
+                quantity:
+                    pointer: /quantity
+                    type: int64
+                relationship_id:
+                    pointer: /relationship_id
+                    type: string
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'edge' AND c.label = 'ORIGINATES_AT'
+              keyPointer: /id
+              keyType: string
+              fromPointer: /from
+              fromKeyType: string
+              toPointer: /to
+              toKeyType: string
+              label: ORIGINATES_AT
+              directed: true
+              properties:
+                batch_epoch:
+                    pointer: /batch_epoch
+                    type: int64
+                distance_km:
+                    pointer: /distance_km
+                    type: float64
+                expedited:
+                    pointer: /expedited
+                    type: bool
+                freight_cost:
+                    pointer: /freight_cost
+                    type: decimal
+                notes:
+                    pointer: /notes
+                    type: string
+                occurred_at:
+                    pointer: /occurred_at
+                    type: string
+                quantity:
+                    pointer: /quantity
+                    type: int64
+                relationship_id:
+                    pointer: /relationship_id
+                    type: string
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'edge' AND c.label = 'DESTINED_FOR'
+              keyPointer: /id
+              keyType: string
+              fromPointer: /from
+              fromKeyType: string
+              toPointer: /to
+              toKeyType: string
+              label: DESTINED_FOR
+              directed: true
+              properties:
+                batch_epoch:
+                    pointer: /batch_epoch
+                    type: int64
+                distance_km:
+                    pointer: /distance_km
+                    type: float64
+                expedited:
+                    pointer: /expedited
+                    type: bool
+                freight_cost:
+                    pointer: /freight_cost
+                    type: decimal
+                notes:
+                    pointer: /notes
+                    type: string
+                occurred_at:
+                    pointer: /occurred_at
+                    type: string
+                quantity:
+                    pointer: /quantity
+                    type: int64
+                relationship_id:
+                    pointer: /relationship_id
+                    type: string
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'edge' AND c.label = 'CARRIED_BY'
+              keyPointer: /id
+              keyType: string
+              fromPointer: /from
+              fromKeyType: string
+              toPointer: /to
+              toKeyType: string
+              label: CARRIED_BY
+              directed: true
+              properties:
+                batch_epoch:
+                    pointer: /batch_epoch
+                    type: int64
+                distance_km:
+                    pointer: /distance_km
+                    type: float64
+                expedited:
+                    pointer: /expedited
+                    type: bool
+                freight_cost:
+                    pointer: /freight_cost
+                    type: decimal
+                notes:
+                    pointer: /notes
+                    type: string
+                occurred_at:
+                    pointer: /occurred_at
+                    type: string
+                quantity:
+                    pointer: /quantity
+                    type: int64
+                relationship_id:
+                    pointer: /relationship_id
+                    type: string
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+            - container: nosql_graph
+              query: SELECT * FROM c WHERE c.kind = 'edge' AND c.label = 'INCLUDED_IN'
+              keyPointer: /id
+              keyType: string
+              fromPointer: /from
+              fromKeyType: string
+              toPointer: /to
+              toKeyType: string
+              label: INCLUDED_IN
+              directed: true
+              properties:
+                batch_epoch:
+                    pointer: /batch_epoch
+                    type: int64
+                distance_km:
+                    pointer: /distance_km
+                    type: float64
+                expedited:
+                    pointer: /expedited
+                    type: bool
+                freight_cost:
+                    pointer: /freight_cost
+                    type: decimal
+                notes:
+                    pointer: /notes
+                    type: string
+                occurred_at:
+                    pointer: /occurred_at
+                    type: string
+                quantity:
+                    pointer: /quantity
+                    type: int64
+                relationship_id:
+                    pointer: /relationship_id
+                    type: string
+                source_key:
+                    pointer: /source_key
+                    type: int64
+                status:
+                    pointer: /status
+                    type: string
+target:
+    dsnEnv: PGGQL_TARGET_DSN
+    graph: flt_f4_p0_cosmos_pg18
+    mode: create
+    storage: native-typed-v3
+mapping:
+    unsupported: fail
+    labels: deduplicate
+limits:
+    batchRows: 1000
+    batchBytes: 8388608
+    memoryBytes: 268435456

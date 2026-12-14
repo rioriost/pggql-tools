@@ -1,0 +1,25 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "plan",
+  "planHash": "7ba65c28024bfaeb6d7d9fe2f6cb3887fd0c5839af3d49be835b900634527960",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T00:18:31Z",
+  "sourceKind": "postgres",
+  "dataset": "prodsim-postgres",
+  "snapshot": "seed-20260829",
+  "sourceFingerprint": "a1fc9a791e5457e3cebc452d8a70bac4ebf1104b35dc312c9cc2809170a79427",
+  "targetGraph": "w0_postgres_pg18",
+  "estimatedNodes": 160,
+  "estimatedEdges": 400,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "w0_postgres_pg18",
+    "storageSchema": "",
+    "targetGraph": "w0_postgres_pg18",
+    "walLevel": "replica"
+  },
+  "planPath": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/reports/wave0-tiny-postgres-pg18-plan.json"
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -284,14 +285,42 @@ func (r *Reader) Inspect(ctx context.Context) (*source.Inspection, error) {
 	})
 	defer session.Close(ctx)
 
-	nodeCount, err := r.queryCount(ctx, session, "MATCH (n) RETURN count(n) AS cnt")
-	if err != nil {
-		return nil, fmt.Errorf("inspect neo4j node count: %w", err)
+	var nodeCount int64
+	var labelCountParts []string
+	if strings.TrimSpace(r.cfg.NodeQuery) == "" && len(r.cfg.NodeLabels) > 0 {
+		for _, lbl := range r.cfg.NodeLabels {
+			cnt, err := r.queryCount(ctx, session, "MATCH (n:"+cypherBacktickIdent(lbl)+") RETURN count(n) AS cnt")
+			if err != nil {
+				return nil, fmt.Errorf("inspect neo4j node count for label %q: %w", lbl, err)
+			}
+			nodeCount += cnt
+			labelCountParts = append(labelCountParts, fmt.Sprintf("%s=%d", lbl, cnt))
+		}
+	} else {
+		var err error
+		nodeCount, err = r.queryCount(ctx, session, "MATCH (n) RETURN count(n) AS cnt")
+		if err != nil {
+			return nil, fmt.Errorf("inspect neo4j node count: %w", err)
+		}
 	}
 
-	edgeCount, err := r.queryCount(ctx, session, "MATCH ()-[rel]->() RETURN count(rel) AS cnt")
-	if err != nil {
-		return nil, fmt.Errorf("inspect neo4j edge count: %w", err)
+	var edgeCount int64
+	var typeCountParts []string
+	if strings.TrimSpace(r.cfg.EdgeQuery) == "" && len(r.cfg.EdgeTypes) > 0 {
+		for _, et := range r.cfg.EdgeTypes {
+			cnt, err := r.queryCount(ctx, session, "MATCH ()-[r:"+cypherBacktickIdent(et)+"]->() RETURN count(r) AS cnt")
+			if err != nil {
+				return nil, fmt.Errorf("inspect neo4j edge count for type %q: %w", et, err)
+			}
+			edgeCount += cnt
+			typeCountParts = append(typeCountParts, fmt.Sprintf("%s=%d", et, cnt))
+		}
+	} else {
+		var err error
+		edgeCount, err = r.queryCount(ctx, session, "MATCH ()-[rel]->() RETURN count(rel) AS cnt")
+		if err != nil {
+			return nil, fmt.Errorf("inspect neo4j edge count: %w", err)
+		}
 	}
 
 	labels, err := r.queryStringColumn(
@@ -302,7 +331,11 @@ func (r *Reader) Inspect(ctx context.Context) (*source.Inspection, error) {
 		"label",
 	)
 	if err != nil {
-		return nil, fmt.Errorf("inspect neo4j labels: %w", err)
+		if len(r.cfg.NodeLabels) > 0 {
+			labels = append([]string(nil), r.cfg.NodeLabels...)
+		} else {
+			return nil, fmt.Errorf("inspect neo4j labels: %w", err)
+		}
 	}
 
 	relTypes, err := r.queryStringColumn(
@@ -313,19 +346,30 @@ func (r *Reader) Inspect(ctx context.Context) (*source.Inspection, error) {
 		"relationshipType",
 	)
 	if err != nil {
-		return nil, fmt.Errorf("inspect neo4j relationship types: %w", err)
+		if len(r.cfg.EdgeTypes) > 0 {
+			relTypes = append([]string(nil), r.cfg.EdgeTypes...)
+		} else {
+			return nil, fmt.Errorf("inspect neo4j relationship types: %w", err)
+		}
 	}
 
 	fingerprint := r.snapshot
-	if fingerprint == "" {
-		sum := sha256.Sum256([]byte(fmt.Sprintf(
+	if fingerprint == "" || len(labelCountParts) > 0 || len(typeCountParts) > 0 {
+		fpInput := fmt.Sprintf(
 			"neo4j:%s:nodes=%d:edges=%d:labels=%s:types=%s",
 			r.database,
 			nodeCount,
 			edgeCount,
 			strings.Join(labels, ","),
 			strings.Join(relTypes, ","),
-		)))
+		)
+		if len(labelCountParts) > 0 || len(typeCountParts) > 0 {
+			fpInput += fmt.Sprintf(":labelCounts=%s:typeCounts=%s",
+				strings.Join(labelCountParts, ","),
+				strings.Join(typeCountParts, ","),
+			)
+		}
+		sum := sha256.Sum256([]byte(fpInput))
 		fingerprint = "sha256:" + hex.EncodeToString(sum[:16])
 	}
 
@@ -407,20 +451,44 @@ func (r *Reader) OpenNodes(ctx context.Context, cursor *model.Cursor) (source.No
 		it.batchRows = defaultFetchRows
 	}
 	if cursor != nil {
+		it.labelIndex = cursor.MappingIndex
 		if cursor.HasLastKey {
 			it.hasLastInt = true
 			it.lastInt = cursor.LastKey
+			if !r.usePropertyNodeKey() {
+				it.lastID = cursor.LastKey
+			}
 		}
 		if cursor.Token != nil {
+			if rawIdx, ok := cursor.Token["labelIndex"]; ok && rawIdx != nil {
+				if idx, ok := asInt(rawIdx); ok {
+					it.labelIndex = idx
+				}
+			}
 			if rawID, ok := cursor.Token["lastId"]; ok && rawID != nil {
-				it.lastPropVal = rawID
-				if i, ok := asInt64(rawID); ok && !it.hasLastInt {
-					it.hasLastInt = true
-					it.lastInt = i
+				if i, ok := asInt64(rawID); ok {
+					it.lastPropVal = i
+					it.lastID = i
+					if !it.hasLastInt {
+						it.hasLastInt = true
+						it.lastInt = i
+					}
+				} else {
+					it.lastPropVal = rawID
+					it.lastID = rawID
 				}
 			} else if rawKey, ok := cursor.Token["lastKey"]; ok && rawKey != nil {
-				it.lastPropVal = rawKey
+				if i, ok := asInt64(rawKey); ok {
+					it.lastPropVal = i
+					it.lastID = i
+				} else {
+					it.lastPropVal = rawKey
+					it.lastID = rawKey
+				}
 			}
+		}
+		if it.lastID == nil && cursor.HasLastKey {
+			it.lastID = cursor.LastKey
 		}
 	}
 	return it, nil
@@ -438,26 +506,56 @@ func (r *Reader) OpenEdges(ctx context.Context, cursor *model.Cursor) (source.Ed
 		it.batchRows = defaultFetchRows
 	}
 	if cursor != nil {
+		it.typeIndex = cursor.MappingIndex
 		if cursor.HasLastKey {
 			it.hasLastInt = true
 			it.lastInt = cursor.LastKey
+			if r.edgeKeyProperty == "" {
+				it.lastID = cursor.LastKey
+			}
 		}
 		if cursor.Token != nil {
-			if rawID, ok := cursor.Token["lastId"]; ok && rawID != nil {
-				it.lastPropVal = rawID
-				if i, ok := asInt64(rawID); ok && !it.hasLastInt {
-					it.hasLastInt = true
-					it.lastInt = i
+			if rawIdx, ok := cursor.Token["typeIndex"]; ok && rawIdx != nil {
+				if idx, ok := asInt(rawIdx); ok {
+					it.typeIndex = idx
 				}
 			}
+			if rawID, ok := cursor.Token["lastId"]; ok && rawID != nil {
+				if i, ok := asInt64(rawID); ok {
+					it.lastPropVal = i
+					it.lastID = i
+					if !it.hasLastInt {
+						it.hasLastInt = true
+						it.lastInt = i
+					}
+				} else {
+					it.lastPropVal = rawID
+					it.lastID = rawID
+				}
+			} else if rawKey, ok := cursor.Token["lastKey"]; ok && rawKey != nil {
+				if i, ok := asInt64(rawKey); ok {
+					it.lastPropVal = i
+					it.lastID = i
+				} else {
+					it.lastPropVal = rawKey
+					it.lastID = rawKey
+				}
+			}
+		}
+		if it.lastID == nil && cursor.HasLastKey {
+			it.lastID = cursor.LastKey
 		}
 	}
 	return it, nil
 }
 
+type neo4jNodeIterator = nodeIterator
+
 type nodeIterator struct {
 	reader      *Reader
 	batchRows   int
+	labelIndex  int
+	lastID      any
 	hasLastInt  bool
 	lastInt     int64
 	lastPropVal any
@@ -495,6 +593,61 @@ func (it *nodeIterator) fetchNextBatch(ctx context.Context) error {
 	it.buffer = nil
 	it.index = 0
 
+	if strings.TrimSpace(it.reader.cfg.NodeQuery) == "" && len(it.reader.cfg.NodeLabels) > 0 {
+		for it.labelIndex < len(it.reader.cfg.NodeLabels) {
+			label := it.reader.cfg.NodeLabels[it.labelIndex]
+			cypher, params := it.reader.buildNodeLabelQuery(label, it.lastID, it.batchRows)
+
+			session := it.reader.driver.NewSession(ctx, neo4j.SessionConfig{
+				DatabaseName: it.reader.database,
+				AccessMode:   neo4j.AccessModeRead,
+			})
+			res, err := session.Run(ctx, cypher, params)
+			if err != nil {
+				_ = session.Close(ctx)
+				return fmt.Errorf("neo4j node query for label %q failed: %w", label, err)
+			}
+
+			batch := make([]model.NodeRecord, 0, it.batchRows)
+			for res.Next(ctx) {
+				rec := res.Record()
+				nodeRec, rawCursorVal, rawIntID, hasIntID, err := it.reader.parseNodeRecordWithLabelIndex(rec, it.labelIndex, true)
+				if err != nil {
+					_ = session.Close(ctx)
+					return err
+				}
+				if hasIntID {
+					it.hasLastInt = true
+					it.lastInt = rawIntID
+				}
+				if rawCursorVal != nil {
+					it.lastPropVal = rawCursorVal
+					it.lastID = rawCursorVal
+				}
+				batch = append(batch, nodeRec)
+			}
+			if err := res.Err(); err != nil {
+				_ = session.Close(ctx)
+				return fmt.Errorf("neo4j node stream error for label %q: %w", label, err)
+			}
+			_ = session.Close(ctx)
+
+			if len(batch) == 0 {
+				it.labelIndex++
+				it.lastID = nil
+				it.hasLastInt = false
+				it.lastInt = -1
+				it.lastPropVal = nil
+				continue
+			}
+
+			it.buffer = batch
+			return nil
+		}
+		it.exhausted = true
+		return nil
+	}
+
 	cypher, params, singleShot := it.reader.buildNodeBatchQuery(it.hasLastInt, it.lastInt, it.lastPropVal, it.batchRows)
 	if singleShot && it.customRan {
 		it.exhausted = true
@@ -515,7 +668,7 @@ func (it *nodeIterator) fetchNextBatch(ctx context.Context) error {
 	batch := make([]model.NodeRecord, 0, it.batchRows)
 	for res.Next(ctx) {
 		rec := res.Record()
-		nodeRec, rawCursorVal, rawIntID, hasIntID, err := it.reader.parseNodeRecord(rec)
+		nodeRec, rawCursorVal, rawIntID, hasIntID, err := it.reader.parseNodeRecordWithLabelIndex(rec, 0, false)
 		if err != nil {
 			return err
 		}
@@ -525,6 +678,7 @@ func (it *nodeIterator) fetchNextBatch(ctx context.Context) error {
 		}
 		if rawCursorVal != nil {
 			it.lastPropVal = rawCursorVal
+			it.lastID = rawCursorVal
 		}
 		batch = append(batch, nodeRec)
 	}
@@ -538,6 +692,30 @@ func (it *nodeIterator) fetchNextBatch(ctx context.Context) error {
 	}
 	it.buffer = batch
 	return nil
+}
+
+func (r *Reader) buildNodeLabelQuery(label string, lastID any, batchRows int) (string, map[string]any) {
+	params := map[string]any{
+		"batch_rows": int64(batchRows),
+	}
+	lblIdent := cypherBacktickIdent(label)
+	if r.usePropertyNodeKey() {
+		keyExpr := "n." + cypherBacktickIdent(r.nodeKeyProperty)
+		if lastID == nil {
+			cypher := "MATCH (n:" + lblIdent + ") WHERE " + keyExpr + " IS NOT NULL RETURN id(n) AS _internal_id, labels(n) AS labels, properties(n) AS props, " + keyExpr + " AS _key ORDER BY _key ASC LIMIT $batch_rows"
+			return cypher, params
+		}
+		params["last_id"] = lastID
+		cypher := "MATCH (n:" + lblIdent + ") WHERE " + keyExpr + " > $last_id RETURN id(n) AS _internal_id, labels(n) AS labels, properties(n) AS props, " + keyExpr + " AS _key ORDER BY _key ASC LIMIT $batch_rows"
+		return cypher, params
+	}
+	if lastID == nil {
+		cypher := "MATCH (n:" + lblIdent + ") RETURN id(n) AS _internal_id, labels(n) AS labels, properties(n) AS props, id(n) AS _key ORDER BY _key ASC LIMIT $batch_rows"
+		return cypher, params
+	}
+	params["last_id"] = lastID
+	cypher := "MATCH (n:" + lblIdent + ") WHERE id(n) > $last_id RETURN id(n) AS _internal_id, labels(n) AS labels, properties(n) AS props, id(n) AS _key ORDER BY _key ASC LIMIT $batch_rows"
+	return cypher, params
 }
 
 func (r *Reader) buildNodeBatchQuery(hasLastInt bool, lastInt int64, lastPropVal any, batchRows int) (string, map[string]any, bool) {
@@ -581,7 +759,11 @@ func (r *Reader) buildNodeBatchQuery(hasLastInt bool, lastInt int64, lastPropVal
 }
 
 func (r *Reader) parseNodeRecord(rec *neo4j.Record) (model.NodeRecord, any, int64, bool, error) {
-	rawKey, ok := getRecordField(rec, "key", "id")
+	return r.parseNodeRecordWithLabelIndex(rec, 0, false)
+}
+
+func (r *Reader) parseNodeRecordWithLabelIndex(rec *neo4j.Record, labelIndex int, hasLabels bool) (model.NodeRecord, any, int64, bool, error) {
+	rawKey, ok := getRecordField(rec, "_key", "key", "id")
 	if !ok || rawKey == nil {
 		return model.NodeRecord{}, nil, 0, false, fmt.Errorf("neo4j node record missing key column")
 	}
@@ -612,8 +794,9 @@ func (r *Reader) parseNodeRecord(rec *neo4j.Record) (model.NodeRecord, any, int6
 	}
 
 	cur := model.Cursor{
-		Snapshot: r.snapshot,
-		Phase:    model.PhaseNodes,
+		Snapshot:     r.snapshot,
+		Phase:        model.PhaseNodes,
+		MappingIndex: labelIndex,
 	}
 	var intID int64
 	var hasIntID bool
@@ -624,8 +807,14 @@ func (r *Reader) parseNodeRecord(rec *neo4j.Record) (model.NodeRecord, any, int6
 			cur.HasLastKey = true
 			cur.LastKey = idVal
 		}
+		if hasLabels {
+			cur.Token = map[string]any{
+				"labelIndex": labelIndex,
+				"lastId":     rawKey,
+			}
+		}
 	} else {
-		if iVal, ok := getRecordField(rec, "internal_id"); ok {
+		if iVal, ok := getRecordField(rec, "_internal_id", "internal_id"); ok {
 			if idVal, ok := asInt64(iVal); ok {
 				intID = idVal
 				hasIntID = true
@@ -633,7 +822,16 @@ func (r *Reader) parseNodeRecord(rec *neo4j.Record) (model.NodeRecord, any, int6
 				cur.LastKey = idVal
 			}
 		}
+		if idVal, ok := asInt64(rawKey); ok && !hasIntID {
+			intID = idVal
+			hasIntID = true
+			cur.HasLastKey = true
+			cur.LastKey = idVal
+		}
 		cur.Token = map[string]any{"lastId": rawKey}
+		if hasLabels {
+			cur.Token["labelIndex"] = labelIndex
+		}
 	}
 
 	return model.NodeRecord{
@@ -644,9 +842,13 @@ func (r *Reader) parseNodeRecord(rec *neo4j.Record) (model.NodeRecord, any, int6
 	}, rawKey, intID, hasIntID, nil
 }
 
+type neo4jEdgeIterator = edgeIterator
+
 type edgeIterator struct {
 	reader      *Reader
 	batchRows   int
+	typeIndex   int
+	lastID      any
 	hasLastInt  bool
 	lastInt     int64
 	lastPropVal any
@@ -684,6 +886,61 @@ func (it *edgeIterator) fetchNextBatch(ctx context.Context) error {
 	it.buffer = nil
 	it.index = 0
 
+	if strings.TrimSpace(it.reader.cfg.EdgeQuery) == "" && len(it.reader.cfg.EdgeTypes) > 0 {
+		for it.typeIndex < len(it.reader.cfg.EdgeTypes) {
+			edgeType := it.reader.cfg.EdgeTypes[it.typeIndex]
+			cypher, params := it.reader.buildEdgeTypeQuery(edgeType, it.lastID, it.batchRows)
+
+			session := it.reader.driver.NewSession(ctx, neo4j.SessionConfig{
+				DatabaseName: it.reader.database,
+				AccessMode:   neo4j.AccessModeRead,
+			})
+			res, err := session.Run(ctx, cypher, params)
+			if err != nil {
+				_ = session.Close(ctx)
+				return fmt.Errorf("neo4j edge query for type %q failed: %w", edgeType, err)
+			}
+
+			batch := make([]model.EdgeRecord, 0, it.batchRows)
+			for res.Next(ctx) {
+				rec := res.Record()
+				edgeRec, rawCursorVal, rawIntID, hasIntID, err := it.reader.parseEdgeRecordWithTypeIndex(rec, it.typeIndex, true)
+				if err != nil {
+					_ = session.Close(ctx)
+					return err
+				}
+				if hasIntID {
+					it.hasLastInt = true
+					it.lastInt = rawIntID
+				}
+				if rawCursorVal != nil {
+					it.lastPropVal = rawCursorVal
+					it.lastID = rawCursorVal
+				}
+				batch = append(batch, edgeRec)
+			}
+			if err := res.Err(); err != nil {
+				_ = session.Close(ctx)
+				return fmt.Errorf("neo4j edge stream error for type %q: %w", edgeType, err)
+			}
+			_ = session.Close(ctx)
+
+			if len(batch) == 0 {
+				it.typeIndex++
+				it.lastID = nil
+				it.hasLastInt = false
+				it.lastInt = -1
+				it.lastPropVal = nil
+				continue
+			}
+
+			it.buffer = batch
+			return nil
+		}
+		it.exhausted = true
+		return nil
+	}
+
 	cypher, params, singleShot := it.reader.buildEdgeBatchQuery(it.hasLastInt, it.lastInt, it.lastPropVal, it.batchRows)
 	if singleShot && it.customRan {
 		it.exhausted = true
@@ -704,7 +961,7 @@ func (it *edgeIterator) fetchNextBatch(ctx context.Context) error {
 	batch := make([]model.EdgeRecord, 0, it.batchRows)
 	for res.Next(ctx) {
 		rec := res.Record()
-		edgeRec, rawCursorVal, rawIntID, hasIntID, err := it.reader.parseEdgeRecord(rec)
+		edgeRec, rawCursorVal, rawIntID, hasIntID, err := it.reader.parseEdgeRecordWithTypeIndex(rec, 0, false)
 		if err != nil {
 			return err
 		}
@@ -714,6 +971,7 @@ func (it *edgeIterator) fetchNextBatch(ctx context.Context) error {
 		}
 		if rawCursorVal != nil {
 			it.lastPropVal = rawCursorVal
+			it.lastID = rawCursorVal
 		}
 		batch = append(batch, edgeRec)
 	}
@@ -727,6 +985,37 @@ func (it *edgeIterator) fetchNextBatch(ctx context.Context) error {
 	}
 	it.buffer = batch
 	return nil
+}
+
+func (r *Reader) buildEdgeTypeQuery(edgeType string, lastID any, batchRows int) (string, map[string]any) {
+	params := map[string]any{
+		"batch_rows": int64(batchRows),
+	}
+	etIdent := cypherBacktickIdent(edgeType)
+	fromKeyExpr := "id(a)"
+	toKeyExpr := "id(b)"
+	if r.usePropertyNodeKey() {
+		propIdent := cypherBacktickIdent(r.nodeKeyProperty)
+		fromKeyExpr = "a." + propIdent
+		toKeyExpr = "b." + propIdent
+	}
+	if r.edgeKeyProperty != "" {
+		edgeKeyExpr := "r." + cypherBacktickIdent(r.edgeKeyProperty)
+		if lastID == nil {
+			cypher := "MATCH (a)-[r:" + etIdent + "]->(b) WHERE " + edgeKeyExpr + " IS NOT NULL RETURN id(r) AS _internal_id, type(r) AS label, properties(r) AS props, " + edgeKeyExpr + " AS _key, " + fromKeyExpr + " AS _from_key, " + toKeyExpr + " AS _to_key ORDER BY _key ASC LIMIT $batch_rows"
+			return cypher, params
+		}
+		params["last_id"] = lastID
+		cypher := "MATCH (a)-[r:" + etIdent + "]->(b) WHERE " + edgeKeyExpr + " > $last_id RETURN id(r) AS _internal_id, type(r) AS label, properties(r) AS props, " + edgeKeyExpr + " AS _key, " + fromKeyExpr + " AS _from_key, " + toKeyExpr + " AS _to_key ORDER BY _key ASC LIMIT $batch_rows"
+		return cypher, params
+	}
+	if lastID == nil {
+		cypher := "MATCH (a)-[r:" + etIdent + "]->(b) RETURN id(r) AS _internal_id, type(r) AS label, properties(r) AS props, id(r) AS _key, " + fromKeyExpr + " AS _from_key, " + toKeyExpr + " AS _to_key ORDER BY _key ASC LIMIT $batch_rows"
+		return cypher, params
+	}
+	params["last_id"] = lastID
+	cypher := "MATCH (a)-[r:" + etIdent + "]->(b) WHERE id(r) > $last_id RETURN id(r) AS _internal_id, type(r) AS label, properties(r) AS props, id(r) AS _key, " + fromKeyExpr + " AS _from_key, " + toKeyExpr + " AS _to_key ORDER BY _key ASC LIMIT $batch_rows"
+	return cypher, params
 }
 
 func (r *Reader) buildEdgeBatchQuery(hasLastInt bool, lastInt int64, lastPropVal any, batchRows int) (string, map[string]any, bool) {
@@ -767,7 +1056,11 @@ func (r *Reader) buildEdgeBatchQuery(hasLastInt bool, lastInt int64, lastPropVal
 }
 
 func (r *Reader) parseEdgeRecord(rec *neo4j.Record) (model.EdgeRecord, any, int64, bool, error) {
-	rawKey, ok := getRecordField(rec, "key", "id")
+	return r.parseEdgeRecordWithTypeIndex(rec, 0, false)
+}
+
+func (r *Reader) parseEdgeRecordWithTypeIndex(rec *neo4j.Record, typeIndex int, hasTypes bool) (model.EdgeRecord, any, int64, bool, error) {
+	rawKey, ok := getRecordField(rec, "_key", "key", "id")
 	if !ok || rawKey == nil {
 		return model.EdgeRecord{}, nil, 0, false, fmt.Errorf("neo4j edge record missing key column")
 	}
@@ -776,7 +1069,7 @@ func (r *Reader) parseEdgeRecord(rec *neo4j.Record) (model.EdgeRecord, any, int6
 		return model.EdgeRecord{}, nil, 0, false, fmt.Errorf("encode neo4j edge key: %w", err)
 	}
 
-	rawFrom, ok := getRecordField(rec, "from_key", "from", "source")
+	rawFrom, ok := getRecordField(rec, "_from_key", "from_key", "from", "source")
 	if !ok || rawFrom == nil {
 		return model.EdgeRecord{}, nil, 0, false, fmt.Errorf("neo4j edge record missing from_key column")
 	}
@@ -785,7 +1078,7 @@ func (r *Reader) parseEdgeRecord(rec *neo4j.Record) (model.EdgeRecord, any, int6
 		return model.EdgeRecord{}, nil, 0, false, fmt.Errorf("encode neo4j edge from_key: %w", err)
 	}
 
-	rawTo, ok := getRecordField(rec, "to_key", "to", "target")
+	rawTo, ok := getRecordField(rec, "_to_key", "to_key", "to", "target")
 	if !ok || rawTo == nil {
 		return model.EdgeRecord{}, nil, 0, false, fmt.Errorf("neo4j edge record missing to_key column")
 	}
@@ -822,27 +1115,54 @@ func (r *Reader) parseEdgeRecord(rec *neo4j.Record) (model.EdgeRecord, any, int6
 	}
 
 	cur := model.Cursor{
-		Snapshot: r.snapshot,
-		Phase:    model.PhaseEdges,
+		Snapshot:     r.snapshot,
+		Phase:        model.PhaseEdges,
+		MappingIndex: typeIndex,
 	}
 	var intID int64
 	var hasIntID bool
-	if rawInternal, ok := getRecordField(rec, "internal_id"); ok {
-		if idVal, ok := asInt64(rawInternal); ok {
-			intID = idVal
-			hasIntID = true
-			cur.HasLastKey = true
-			cur.LastKey = idVal
+	if r.edgeKeyProperty == "" {
+		if rawInternal, ok := getRecordField(rec, "_internal_id", "internal_id"); ok {
+			if idVal, ok := asInt64(rawInternal); ok {
+				intID = idVal
+				hasIntID = true
+				cur.HasLastKey = true
+				cur.LastKey = idVal
+			}
 		}
-	}
-	if !hasIntID {
+		if !hasIntID {
+			if idVal, ok := asInt64(rawKey); ok {
+				intID = idVal
+				hasIntID = true
+				cur.HasLastKey = true
+				cur.LastKey = idVal
+			}
+		}
+		if hasTypes {
+			cur.Token = map[string]any{
+				"typeIndex": typeIndex,
+				"lastId":    rawKey,
+			}
+		} else if !hasIntID {
+			cur.Token = map[string]any{"lastId": rawKey}
+		}
+	} else {
 		if idVal, ok := asInt64(rawKey); ok {
 			intID = idVal
 			hasIntID = true
 			cur.HasLastKey = true
 			cur.LastKey = idVal
-		} else {
-			cur.Token = map[string]any{"lastId": rawKey}
+		} else if rawInternal, ok := getRecordField(rec, "_internal_id", "internal_id"); ok {
+			if idVal, ok := asInt64(rawInternal); ok {
+				intID = idVal
+				hasIntID = true
+				cur.HasLastKey = true
+				cur.LastKey = idVal
+			}
+		}
+		cur.Token = map[string]any{"lastId": rawKey}
+		if hasTypes {
+			cur.Token["typeIndex"] = typeIndex
 		}
 	}
 
@@ -1021,13 +1341,33 @@ func asInt64(raw any) (int64, bool) {
 		return int64(v), true
 	case int32:
 		return int64(v), true
+	case float64:
+		if float64(int64(v)) == v {
+			return int64(v), true
+		}
+		return 0, false
+	case json.Number:
+		i, err := v.Int64()
+		return i, err == nil
 	default:
 		return 0, false
 	}
 }
 
-func escapeCypherIdent(ident string) string {
+func asInt(raw any) (int, bool) {
+	i, ok := asInt64(raw)
+	if !ok {
+		return 0, false
+	}
+	return int(i), true
+}
+
+func cypherBacktickIdent(ident string) string {
 	return "`" + strings.ReplaceAll(ident, "`", "``") + "`"
+}
+
+func escapeCypherIdent(ident string) string {
+	return cypherBacktickIdent(ident)
 }
 
 func parseNeo4jAuthString(s string) (string, string, bool) {

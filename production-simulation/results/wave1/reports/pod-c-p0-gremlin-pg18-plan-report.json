@@ -1,0 +1,25 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "plan",
+  "planHash": "2062a30cb0e5eaab6c20f201a759f565b1c0c51851ed7d7584d558eb66ff088c",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T01:41:16Z",
+  "sourceKind": "cosmos",
+  "dataset": "prodsim-gremlin",
+  "snapshot": "seed-20260829",
+  "sourceFingerprint": "seed-20260829",
+  "targetGraph": "p0_gremlin_pg18",
+  "estimatedNodes": 100000,
+  "estimatedEdges": 358000,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "p0_gremlin_pg18",
+    "storageSchema": "",
+    "targetGraph": "p0_gremlin_pg18",
+    "walLevel": "replica"
+  },
+  "planPath": "/home/azureuser/pggql-sim/production-simulation/results/wave1/reports/pod-c-p0-gremlin-pg18-plan.json"
+}

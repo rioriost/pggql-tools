@@ -1,0 +1,25 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "plan",
+  "planHash": "48f1fb49372521d5e18b0a0f029d792d359cad1ea6f30fa8f28e2e6e483cbf5a",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T01:04:24Z",
+  "sourceKind": "age",
+  "dataset": "prodsim-age",
+  "snapshot": "seed-20260829",
+  "sourceFingerprint": "3f06748b4236984a7db442a8bcbaff1e213dcef641977ed3f9bbec6127578de7",
+  "targetGraph": "tiny_age_pg19",
+  "estimatedNodes": 160,
+  "estimatedEdges": 400,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 190000,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "tiny_age_pg19",
+    "storageSchema": "",
+    "targetGraph": "tiny_age_pg19",
+    "walLevel": "replica"
+  },
+  "planPath": "/home/azureuser/pggql-sim/production-simulation/results/wave1/reports/pod-b-tiny-age-pg19-plan.json"
+}

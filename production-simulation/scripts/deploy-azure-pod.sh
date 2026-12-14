@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Deploys an execution Pod (pod-a, pod-b, or pod-c) to Azure using
+# `az group create` and `az deployment group create --template-file production-simulation/infra/main.bicep`,
+# recording resource IDs and private/public IPs to:
+#   production-simulation/results/<wave>/<pod>-deployment.json
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=production-simulation/scripts/common.sh
+source "${SCRIPT_DIR}/common.sh"
+
+usage() {
+    cat <<'EOF'
+Usage:
+  deploy-azure-pod.sh --pod <pod-a|pod-b|pod-c> [options]
+
+Options:
+  --pod <pod-a|pod-b|pod-c>               Pod identifier (required)
+  --wave <wave1|wave2|wave3|wave4>        Wave identifier (default: wave1)
+  --resource-group <name>                 Override target resource group name
+  --location <region>                     Override Azure region
+  --ssh-public-key <key-or-path>          SSH public key string or path to .pub file
+  --allowed-admin-cidr <cidr>             Allowed CIDR for SSH port 22 (default: auto-detect <ip>/32)
+  --source-vm-sku <sku>                   Override source VM SKU
+  --target-pg18-vm-sku <sku>              Override target PG18 VM SKU
+  --target-pg19-vm-sku <sku>              Override target PG19 VM SKU
+  --data-disk-size-gib <int>              Override Premium SSD v2 size in GiB
+  --data-disk-iops <int>                  Override Premium SSD v2 IOPS
+  --data-disk-mbps <int>                  Override Premium SSD v2 MB/s
+  --deploy-cosmos <true|false>            Override whether Cosmos DB is deployed
+  --cosmos-capacity-mode <Serverless|Provisioned>
+  --cosmos-max-autoscale-throughput <int>
+  --output <path>                         Override deployment receipt JSON path
+  --dry-run                               Validate Bicep template without creating live resources
+EOF
+}
+
+POD=""
+WAVE="wave1"
+RG_NAME=""
+LOCATION=""
+SSH_PUBLIC_KEY_INPUT="${SSH_PUBLIC_KEY:-}"
+ALLOWED_ADMIN_CIDR="${ALLOWED_ADMIN_CIDR:-}"
+SOURCE_VM_SKU=""
+TARGET_PG18_VM_SKU=""
+TARGET_PG19_VM_SKU=""
+DATA_DISK_SIZE_GIB=""
+DATA_DISK_IOPS=""
+DATA_DISK_MBPS=""
+DEPLOY_COSMOS=""
+COSMOS_CAPACITY_MODE=""
+COSMOS_MAX_THROUGHPUT=""
+OUTPUT_PATH=""
+DRY_RUN="false"
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --pod) POD="$2"; shift 2 ;;
+        --wave) WAVE="$2"; shift 2 ;;
+        --resource-group) RG_NAME="$2"; shift 2 ;;
+        --location) LOCATION="$2"; shift 2 ;;
+        --ssh-public-key) SSH_PUBLIC_KEY_INPUT="$2"; shift 2 ;;
+        --allowed-admin-cidr) ALLOWED_ADMIN_CIDR="$2"; shift 2 ;;
+        --source-vm-sku) SOURCE_VM_SKU="$2"; shift 2 ;;
+        --target-pg18-vm-sku) TARGET_PG18_VM_SKU="$2"; shift 2 ;;
+        --target-pg19-vm-sku) TARGET_PG19_VM_SKU="$2"; shift 2 ;;
+        --data-disk-size-gib) DATA_DISK_SIZE_GIB="$2"; shift 2 ;;
+        --data-disk-iops) DATA_DISK_IOPS="$2"; shift 2 ;;
+        --data-disk-mbps) DATA_DISK_MBPS="$2"; shift 2 ;;
+        --deploy-cosmos) DEPLOY_COSMOS="$2"; shift 2 ;;
+        --cosmos-capacity-mode) COSMOS_CAPACITY_MODE="$2"; shift 2 ;;
+        --cosmos-max-autoscale-throughput) COSMOS_MAX_THROUGHPUT="$2"; shift 2 ;;
+        --output) OUTPUT_PATH="$2"; shift 2 ;;
+        --dry-run) DRY_RUN="true"; shift 1 ;;
+        -h|--help) usage; exit 0 ;;
+        *)
+            if [ -z "$POD" ]; then
+                POD="$1"
+                shift 1
+            else
+                die "Unknown argument: $1"
+            fi
+            ;;
+    esac
+done
+
+[ -n "$POD" ] || die "--pod <pod-a|pod-b|pod-c> is required"
+
+if [ -z "$RG_NAME" ]; then
+    RG_NAME="$(pod_resource_group "$POD")"
+fi
+if [ -z "$LOCATION" ]; then
+    LOCATION="$(pod_location "$POD")"
+fi
+PARAM_FILE="$(pod_param_file "$POD")"
+TEMPLATE_FILE="${PRODSIM_DIR}/infra/main.bicep"
+
+if [ -z "$OUTPUT_PATH" ]; then
+    OUTPUT_PATH="${RESULTS_ROOT}/${WAVE}/${POD}-deployment.json"
+fi
+
+# Resolve SSH public key from input, file, or ~/.ssh/*.pub
+if [ -n "$SSH_PUBLIC_KEY_INPUT" ] && [ -f "$SSH_PUBLIC_KEY_INPUT" ]; then
+    SSH_PUB_KEY="$(cat "$SSH_PUBLIC_KEY_INPUT")"
+elif [ -n "$SSH_PUBLIC_KEY_INPUT" ]; then
+    SSH_PUB_KEY="$SSH_PUBLIC_KEY_INPUT"
+elif [ -f "${HOME}/.ssh/id_ed25519.pub" ]; then
+    SSH_PUB_KEY="$(cat "${HOME}/.ssh/id_ed25519.pub")"
+elif [ -f "${HOME}/.ssh/id_rsa.pub" ]; then
+    SSH_PUB_KEY="$(cat "${HOME}/.ssh/id_rsa.pub")"
+else
+    SSH_PUB_KEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOverrideWithOperatorPublicKeyAtDeployTime pggql-sim"
+fi
+
+# Resolve allowedAdminCidr if not explicitly provided
+if [ -z "$ALLOWED_ADMIN_CIDR" ]; then
+    if MY_IP="$(curl -fsSL --max-time 5 https://ifconfig.me 2>/dev/null)" && [ -n "$MY_IP" ]; then
+        ALLOWED_ADMIN_CIDR="${MY_IP}/32"
+    else
+        ALLOWED_ADMIN_CIDR="203.0.113.10/32"
+    fi
+fi
+
+STARTED_AT="$(utc_now)"
+START_MS="$(epoch_ms)"
+
+log_step "Validating Bicep template ${TEMPLATE_FILE}"
+az bicep build --file "$TEMPLATE_FILE" --stdout >/dev/null
+
+if [ "$DRY_RUN" = "true" ]; then
+    log_info "Dry-run mode enabled; writing validated deployment plan receipt to ${OUTPUT_PATH}"
+    COMPLETED_AT="$(utc_now)"
+    END_MS="$(epoch_ms)"
+    DURATION_MS=$((END_MS - START_MS))
+    DRY_JSON="$(python3 - "$POD" "$WAVE" "$RG_NAME" "$LOCATION" "$PARAM_FILE" "$STARTED_AT" "$COMPLETED_AT" "$DURATION_MS" <<'PY'
+import json
+import sys
+
+pod, wave, rg, loc, param_file, started, completed, dur = sys.argv[1:9]
+with open(param_file, "r", encoding="utf-8") as fh:
+    params = json.load(fh).get("parameters", {})
+
+payload = {
+    "apiVersion": "pggql.tools/sim-v1",
+    "kind": "PodDeploymentReceipt",
+    "mode": "dry-run",
+    "pod": pod,
+    "wave": wave,
+    "resourceGroup": rg,
+    "location": loc,
+    "startedAt": started,
+    "completedAt": completed,
+    "durationMs": int(dur),
+    "parameters": {k: v.get("value") for k, v in params.items()},
+    "sourceVm": {"vmId": "", "vmName": "source-vm", "privateIp": "10.42.1.4", "publicIp": ""},
+    "targetPg18Vm": {"vmId": "", "vmName": "target-pg18-vm", "privateIp": "10.42.1.5", "publicIp": ""},
+    "targetPg19Vm": {"vmId": "", "vmName": "target-pg19-vm", "privateIp": "10.42.1.6", "publicIp": ""}
+}
+print(json.dumps(payload))
+PY
+)"
+    write_json_receipt "$OUTPUT_PATH" "$DRY_JSON"
+    log_info "Dry-run deployment receipt written to ${OUTPUT_PATH}"
+    exit 0
+fi
+
+log_step "Creating Azure Resource Group ${RG_NAME} in ${LOCATION}"
+az group create \
+    --name "$RG_NAME" \
+    --location "$LOCATION" \
+    --tags \
+        project=pggql-tools \
+        purpose=production-simulation \
+        pod="$POD" \
+        wave="$WAVE" \
+        autoDelete=true \
+    --output none
+
+BICEP_OVERRIDES=(
+    "podName=${POD}"
+    "location=${LOCATION}"
+    "wave=${WAVE}"
+    "sshPublicKey=${SSH_PUB_KEY}"
+    "allowedAdminCidr=${ALLOWED_ADMIN_CIDR}"
+)
+OPERATOR_PRINCIPAL_ID="$(az ad signed-in-user show --query id -o tsv 2>/dev/null || true)"
+[ -n "$OPERATOR_PRINCIPAL_ID" ] && BICEP_OVERRIDES+=("operatorPrincipalId=${OPERATOR_PRINCIPAL_ID}")
+[ -n "$SOURCE_VM_SKU" ] && BICEP_OVERRIDES+=("sourceVmSku=${SOURCE_VM_SKU}")
+[ -n "$TARGET_PG18_VM_SKU" ] && BICEP_OVERRIDES+=("targetPg18VmSku=${TARGET_PG18_VM_SKU}")
+[ -n "$TARGET_PG19_VM_SKU" ] && BICEP_OVERRIDES+=("targetPg19VmSku=${TARGET_PG19_VM_SKU}")
+[ -n "$DATA_DISK_SIZE_GIB" ] && BICEP_OVERRIDES+=("dataDiskSizeGiB=${DATA_DISK_SIZE_GIB}")
+[ -n "$DATA_DISK_IOPS" ] && BICEP_OVERRIDES+=("dataDiskIops=${DATA_DISK_IOPS}")
+[ -n "$DATA_DISK_MBPS" ] && BICEP_OVERRIDES+=("dataDiskMbps=${DATA_DISK_MBPS}")
+[ -n "$DEPLOY_COSMOS" ] && BICEP_OVERRIDES+=("deployCosmos=${DEPLOY_COSMOS}")
+[ -n "$COSMOS_CAPACITY_MODE" ] && BICEP_OVERRIDES+=("cosmosCapacityMode=${COSMOS_CAPACITY_MODE}")
+[ -n "$COSMOS_MAX_THROUGHPUT" ] && BICEP_OVERRIDES+=("cosmosMaxAutoscaleThroughput=${COSMOS_MAX_THROUGHPUT}")
+
+DEPLOY_NAME="${POD}-${WAVE}-deploy"
+log_step "Deploying Bicep template production-simulation/infra/main.bicep to ${RG_NAME} (${DEPLOY_NAME})"
+RAW_DEPLOY_JSON="$(
+    az deployment group create \
+        --resource-group "$RG_NAME" \
+        --name "$DEPLOY_NAME" \
+        --template-file "${PRODSIM_DIR}/infra/main.bicep" \
+        --parameters "@${PARAM_FILE}" "${BICEP_OVERRIDES[@]}" \
+        --output json
+)"
+
+COMPLETED_AT="$(utc_now)"
+END_MS="$(epoch_ms)"
+DURATION_MS=$((END_MS - START_MS))
+
+RECEIPT_JSON="$(python3 - "$RAW_DEPLOY_JSON" "$POD" "$WAVE" "$RG_NAME" "$LOCATION" "$STARTED_AT" "$COMPLETED_AT" "$DURATION_MS" <<'PY'
+import json
+import sys
+
+raw_str, pod, wave, rg, loc, started, completed, dur = sys.argv[1:9]
+deploy_doc = json.loads(raw_str)
+props = deploy_doc.get("properties", {})
+outputs = props.get("outputs", {})
+
+def out_val(key, default=None):
+    entry = outputs.get(key)
+    if isinstance(entry, dict) and "value" in entry:
+        return entry["value"]
+    return default
+
+receipt = {
+    "apiVersion": "pggql.tools/sim-v1",
+    "kind": "PodDeploymentReceipt",
+    "mode": "azure",
+    "pod": pod,
+    "wave": wave,
+    "resourceGroup": rg,
+    "location": loc,
+    "deploymentId": deploy_doc.get("id", ""),
+    "deploymentName": deploy_doc.get("name", ""),
+    "provisioningState": props.get("provisioningState", "Succeeded"),
+    "startedAt": started,
+    "completedAt": completed,
+    "durationMs": int(dur),
+    "network": {
+        "vnetId": out_val("vnetId", ""),
+        "subnetId": out_val("subnetId", ""),
+        "nsgId": out_val("nsgId", "")
+    },
+    "sourceVm": out_val("sourceVm", {}),
+    "targetPg18Vm": out_val("targetPg18Vm", {}),
+    "targetPg19Vm": out_val("targetPg19Vm", {}),
+    "cosmos": {
+        "deployed": out_val("cosmosDeployed", False),
+        "accountId": out_val("cosmosAccountId", ""),
+        "accountName": out_val("cosmosAccountName", ""),
+        "endpoint": out_val("cosmosEndpoint", ""),
+        "databaseName": out_val("cosmosDatabaseName", ""),
+        "verticesContainer": out_val("cosmosVerticesContainer", ""),
+        "edgesContainer": out_val("cosmosEdgesContainer", ""),
+        "gremlinContainer": out_val("cosmosGremlinContainer", "")
+    }
+}
+print(json.dumps(receipt))
+PY
+)"
+
+write_json_receipt "$OUTPUT_PATH" "$RECEIPT_JSON"
+log_info "Recorded Azure Pod deployment receipt to ${OUTPUT_PATH}"

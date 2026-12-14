@@ -1,0 +1,3583 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "planHash": "b43bfb55e95a7a32f6b3d06d02a44d080b43a3604664cc8c4a21728e5abd6b8a",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T00:18:30Z",
+  "config": {
+    "apiVersion": "pggql.tools/v1alpha1",
+    "source": {
+      "kind": "csv",
+      "dataset": "prodsim-csv",
+      "snapshot": "seed-20260829",
+      "consistency": "frozen",
+      "csv": {
+        "delimiter": ",",
+        "hasNull": true,
+        "nodes": [
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Carrier/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Carrier"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Customer/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Customer"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Customer/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Customer"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Customer/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Customer"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Customer/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Customer"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Facility/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Facility"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Location/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Location"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Location/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Location"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Location/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Location"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Location/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Location"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Lot/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Lot"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Lot/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Lot"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Lot/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Lot"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Lot/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Lot"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Product/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Product"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Product/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Product"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Product/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Product"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Product/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Product"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/PurchaseOrder/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "PurchaseOrder"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/PurchaseOrder/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "PurchaseOrder"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/PurchaseOrder/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "PurchaseOrder"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/PurchaseOrder/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "PurchaseOrder"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Shipment/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Shipment"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Shipment/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Shipment"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Shipment/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Shipment"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Shipment/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Shipment"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Supplier/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Supplier"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/nodes/Supplier/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "labels": [
+              "Supplier"
+            ],
+            "properties": {
+              "active": {
+                "column": "active",
+                "type": "bool"
+              },
+              "created_at": {
+                "column": "created_at",
+                "type": "string"
+              },
+              "description": {
+                "column": "description",
+                "type": "string"
+              },
+              "external_id": {
+                "column": "external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "column": "global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "column": "name",
+                "type": "string"
+              },
+              "region": {
+                "column": "region",
+                "type": "string"
+              },
+              "score": {
+                "column": "score",
+                "type": "float64"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "column": "tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "column": "unit_cost",
+                "type": "decimal"
+              }
+            }
+          }
+        ],
+        "edges": [
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/CARRIED_BY/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "CARRIED_BY",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/CARRIED_BY/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "CARRIED_BY",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/CARRIED_BY/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "CARRIED_BY",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/CARRIED_BY/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "CARRIED_BY",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/CONTAINS/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "CONTAINS",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/CONTAINS/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "CONTAINS",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/CONTAINS/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "CONTAINS",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/CONTAINS/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "CONTAINS",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/DESTINED_FOR/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "DESTINED_FOR",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/DESTINED_FOR/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "DESTINED_FOR",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/DESTINED_FOR/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "DESTINED_FOR",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/DESTINED_FOR/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "DESTINED_FOR",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/FULFILLS/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "FULFILLS",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/FULFILLS/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "FULFILLS",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/FULFILLS/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "FULFILLS",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/FULFILLS/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "FULFILLS",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/INCLUDED_IN/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "INCLUDED_IN",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/INCLUDED_IN/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "INCLUDED_IN",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/INCLUDED_IN/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "INCLUDED_IN",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/INCLUDED_IN/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "INCLUDED_IN",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/ORIGINATES_AT/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "ORIGINATES_AT",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/ORIGINATES_AT/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "ORIGINATES_AT",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/ORIGINATES_AT/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "ORIGINATES_AT",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/ORIGINATES_AT/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "ORIGINATES_AT",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/PLACED_WITH/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "PLACED_WITH",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/PLACED_WITH/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "PLACED_WITH",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/PLACED_WITH/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "PLACED_WITH",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/PLACED_WITH/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "PLACED_WITH",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/PRODUCED_AT/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "PRODUCED_AT",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/PRODUCED_AT/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "PRODUCED_AT",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/PRODUCED_AT/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "PRODUCED_AT",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/PRODUCED_AT/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "PRODUCED_AT",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/SUPPLIES/part-00000.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "SUPPLIES",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/SUPPLIES/part-00001.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "SUPPLIES",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/SUPPLIES/part-00002.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "SUPPLIES",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          },
+          {
+            "path": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/fixtures/tiny/edges/SUPPLIES/part-00003.csv",
+            "keyColumn": "source_key",
+            "keyType": "int64",
+            "fromColumn": "start_key",
+            "fromKeyType": "int64",
+            "toColumn": "end_key",
+            "toKeyType": "int64",
+            "label": "SUPPLIES",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "column": "batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "column": "distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "column": "expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "column": "freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "column": "notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "column": "occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "column": "quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "column": "relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "column": "source_key",
+                "type": "int64"
+              },
+              "status": {
+                "column": "status",
+                "type": "string"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "target": {
+      "dsnEnv": "PGGQL_TARGET_DSN",
+      "graph": "w0_csv_pg19",
+      "mode": "create",
+      "storage": "native-typed-v3"
+    },
+    "mapping": {
+      "unsupported": "fail",
+      "labels": "deduplicate"
+    },
+    "limits": {
+      "batchRows": 64,
+      "batchBytes": 8388608,
+      "memoryBytes": 268435456
+    }
+  },
+  "sourceFingerprint": "db124be7d1bec0f61ab70024e3f96afa92eae374c1a016b778319886dbb6add0",
+  "estimatedNodes": 160,
+  "estimatedEdges": 400,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 190000,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "w0_csv_pg19",
+    "storageSchema": "",
+    "targetGraph": "w0_csv_pg19",
+    "walLevel": "replica"
+  }
+}

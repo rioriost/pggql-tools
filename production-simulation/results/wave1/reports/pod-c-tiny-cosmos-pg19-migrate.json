@@ -1,0 +1,18 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "load",
+  "jobId": "f3c7cb49-3a7f-55f2-a42b-6da883c2f89d",
+  "planHash": "a3c618ed41ce566931ac6c713ea33af6c596d7fcb8e7d783994f9d4d19674b4e",
+  "targetGraph": "tiny_cosmos_pg19",
+  "shadowGraph": "tiny_cosmos_pg19",
+  "storageSchema": "tiny_cosmos_pg19",
+  "state": "FINALIZE_GRAPH",
+  "nodeBatches": 1,
+  "nodeRows": 160,
+  "skippedNodeBatches": 0,
+  "edgeBatches": 1,
+  "edgeRows": 400,
+  "skippedEdgeBatches": 0,
+  "compactedAdjacencyRows": 193,
+  "durationMs": 585
+}

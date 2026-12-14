@@ -1,0 +1,69 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "planHash": "cd6d1df871ccac8d2bf6893dc062fdaf6d2d83b26570401d9c27ec0c629947f9",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T01:13:48Z",
+  "config": {
+    "apiVersion": "pggql.tools/v1alpha1",
+    "source": {
+      "kind": "cosmos",
+      "uriEnv": "PGGQL_SOURCE_COSMOS_ENDPOINT",
+      "authEnv": "PGGQL_SOURCE_COSMOS_KEY",
+      "database": "sim_cosmos_db",
+      "dataset": "prodsim-gremlin",
+      "snapshot": "seed-20260829",
+      "consistency": "frozen",
+      "cosmos": {
+        "endpointEnv": "PGGQL_SOURCE_COSMOS_ENDPOINT",
+        "database": "sim_cosmos_db",
+        "pageSize": 1000,
+        "mode": "gremlin",
+        "gremlin": {
+          "container": "gremlin_graph",
+          "partitionKeyProperty": "partitionKey",
+          "propertyTypes": {
+            "active": "bool",
+            "batch_epoch": "int64",
+            "distance_km": "float64",
+            "expedited": "bool",
+            "freight_cost": "decimal",
+            "global_seq": "int64",
+            "quantity": "int64",
+            "score": "float64",
+            "source_key": "int64",
+            "tier_rank": "int64",
+            "unit_cost": "decimal"
+          }
+        }
+      }
+    },
+    "target": {
+      "dsnEnv": "PGGQL_TARGET_DSN",
+      "graph": "tiny_gremlin_pg19",
+      "mode": "create",
+      "storage": "native-typed-v3"
+    },
+    "mapping": {
+      "unsupported": "fail",
+      "labels": "deduplicate"
+    },
+    "limits": {
+      "batchRows": 5000,
+      "batchBytes": 8388608,
+      "memoryBytes": 268435456
+    }
+  },
+  "sourceFingerprint": "seed-20260829",
+  "estimatedNodes": 160,
+  "estimatedEdges": 400,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 190000,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "tiny_gremlin_pg19",
+    "storageSchema": "",
+    "targetGraph": "tiny_gremlin_pg19",
+    "walLevel": "replica"
+  }
+}

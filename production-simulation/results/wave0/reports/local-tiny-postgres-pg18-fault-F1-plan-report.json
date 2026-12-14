@@ -1,0 +1,25 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "plan",
+  "planHash": "28765fda1aed4c784ce690ca6b92734aff4261369cfca19c0b66249029067d18",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T00:19:08Z",
+  "sourceKind": "postgres",
+  "dataset": "prodsim-postgres",
+  "snapshot": "seed-20260829",
+  "sourceFingerprint": "a1fc9a791e5457e3cebc452d8a70bac4ebf1104b35dc312c9cc2809170a79427",
+  "targetGraph": "flt_f1_tiny_postgres_pg18",
+  "estimatedNodes": 160,
+  "estimatedEdges": 400,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "flt_f1_tiny_postgres_pg18",
+    "storageSchema": "",
+    "targetGraph": "flt_f1_tiny_postgres_pg18",
+    "walLevel": "replica"
+  },
+  "planPath": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/reports/local-tiny-postgres-pg18-fault-F1-plan.json"
+}

@@ -1,0 +1,22 @@
+apiVersion: pggql.tools/v1alpha1
+source:
+    kind: age
+    dsnEnv: PGGQL_SOURCE_AGE_DSN
+    dataset: prodsim-age
+    snapshot: seed-20260829
+    consistency: frozen
+    age:
+        graphName: sim_age_graph
+        fetchRows: 5000
+target:
+    dsnEnv: PGGQL_TARGET_DSN
+    graph: p0_age_pg19
+    mode: create
+    storage: native-typed-v3
+mapping:
+    unsupported: fail
+    labels: deduplicate
+limits:
+    batchRows: 5000
+    batchBytes: 8388608
+    memoryBytes: 268435456

@@ -58,10 +58,13 @@ type SourceConfig struct {
 }
 
 type Neo4jConfig struct {
-	FetchRows    int    `json:"fetchRows,omitempty" yaml:"fetchRows,omitempty"`
-	NodeQuery    string `json:"nodeQuery,omitempty" yaml:"nodeQuery,omitempty"`
-	EdgeQuery    string `json:"edgeQuery,omitempty" yaml:"edgeQuery,omitempty"`
-	DirectedDefault *bool `json:"directedDefault,omitempty" yaml:"directedDefault,omitempty"`
+	FetchRows       int      `json:"fetchRows,omitempty" yaml:"fetchRows,omitempty"`
+	NodeQuery       string   `json:"nodeQuery,omitempty" yaml:"nodeQuery,omitempty"`
+	EdgeQuery       string   `json:"edgeQuery,omitempty" yaml:"edgeQuery,omitempty"`
+	NodeLabels      []string `json:"nodeLabels,omitempty" yaml:"nodeLabels,omitempty"`
+	EdgeTypes       []string `json:"edgeTypes,omitempty" yaml:"edgeTypes,omitempty"`
+	SeekMode        string   `json:"seekMode,omitempty" yaml:"seekMode,omitempty"`
+	DirectedDefault *bool    `json:"directedDefault,omitempty" yaml:"directedDefault,omitempty"`
 }
 
 type CSVConfig struct {
@@ -296,6 +299,13 @@ func (c *JobConfig) Validate() error {
 	case "neo4j", "csv", "postgres", "age", "cosmos":
 	default:
 		return fmt.Errorf("unsupported source.kind %q", c.Source.Kind)
+	}
+	if c.Source.Neo4j != nil {
+		switch c.Source.Neo4j.SeekMode {
+		case "", "auto", "label-index", "id-range":
+		default:
+			return fmt.Errorf("unsupported source.neo4j.seekMode %q", c.Source.Neo4j.SeekMode)
+		}
 	}
 	if strings.TrimSpace(c.Source.Dataset) == "" {
 		return fmt.Errorf("source.dataset is required")

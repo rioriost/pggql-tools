@@ -1,0 +1,25 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "plan",
+  "planHash": "2c1e8d8d1fc4c894f31a0b5a4c62864b70f26455cbeec3c857697c091dc02546",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T00:18:43Z",
+  "sourceKind": "age",
+  "dataset": "prodsim-age",
+  "snapshot": "seed-20260829",
+  "sourceFingerprint": "3f06748b4236984a7db442a8bcbaff1e213dcef641977ed3f9bbec6127578de7",
+  "targetGraph": "w0_age_pg18",
+  "estimatedNodes": 160,
+  "estimatedEdges": 400,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "w0_age_pg18",
+    "storageSchema": "",
+    "targetGraph": "w0_age_pg18",
+    "walLevel": "replica"
+  },
+  "planPath": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/reports/wave0-tiny-age-pg18-plan.json"
+}

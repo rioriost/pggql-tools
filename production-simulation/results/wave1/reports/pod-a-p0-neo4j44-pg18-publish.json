@@ -1,0 +1,10 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "publish",
+  "jobId": "0418089b-414f-542a-ad3b-41dbc936e8fe",
+  "targetGraph": "p0_neo4j44_pg18",
+  "shadowGraph": "p0_neo4j44_pg18",
+  "storageSchema": "p0_neo4j44_pg18",
+  "state": "PUBLISHED",
+  "updatedAt": "2026-12-14T01:21:41Z"
+}

@@ -1,0 +1,10 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "publish",
+  "jobId": "4e06ed14-6891-539d-b004-7ba957fdc31d",
+  "targetGraph": "flt_f1_p0_csv_pg18",
+  "shadowGraph": "flt_f1_p0_csv_pg18",
+  "storageSchema": "flt_f1_p0_csv_pg18",
+  "state": "PUBLISHED",
+  "updatedAt": "2026-12-14T01:45:25Z"
+}

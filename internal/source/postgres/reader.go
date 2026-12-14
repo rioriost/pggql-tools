@@ -440,14 +440,32 @@ func (it *pgNodeIterator) Next(ctx context.Context) (model.NodeRecord, bool, err
 
 func (it *pgNodeIterator) openCurrentQuery(ctx context.Context) error {
 	spec := it.reader.cfg.Nodes[it.fileIndex]
-	sqlStr := buildOrderedQuery(spec.Query, spec.KeyColumn)
-	rows, err := it.tx.Query(ctx, sqlStr)
+	canSeek := it.resumeState.hasCursor &&
+		it.fileIndex == it.resumeState.fileIndex &&
+		it.resumeState.hasLastKey &&
+		canKeysetSeekQuery(spec.Query, spec.KeyColumn)
+
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if canSeek {
+		sqlStr := buildKeysetResumeQuery(spec.Query, spec.KeyColumn)
+		rows, err = it.tx.Query(ctx, sqlStr, it.resumeState.lastKey)
+	} else {
+		sqlStr := buildOrderedQuery(spec.Query, spec.KeyColumn)
+		rows, err = it.tx.Query(ctx, sqlStr)
+	}
 	if err != nil {
 		return fmt.Errorf("query postgres node mapping[%d]: %w", it.fileIndex, err)
 	}
 	it.rows = rows
 	it.fields = rows.FieldDescriptions()
-	it.rowNumber = 0
+	if canSeek {
+		it.rowNumber = it.resumeState.rowOffset
+	} else {
+		it.rowNumber = 0
+	}
 	return nil
 }
 
@@ -593,14 +611,32 @@ func (it *pgEdgeIterator) Next(ctx context.Context) (model.EdgeRecord, bool, err
 
 func (it *pgEdgeIterator) openCurrentQuery(ctx context.Context) error {
 	spec := it.reader.cfg.Edges[it.fileIndex]
-	sqlStr := buildOrderedQuery(spec.Query, spec.KeyColumn)
-	rows, err := it.tx.Query(ctx, sqlStr)
+	canSeek := it.resumeState.hasCursor &&
+		it.fileIndex == it.resumeState.fileIndex &&
+		it.resumeState.hasLastKey &&
+		canKeysetSeekQuery(spec.Query, spec.KeyColumn)
+
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if canSeek {
+		sqlStr := buildKeysetResumeQuery(spec.Query, spec.KeyColumn)
+		rows, err = it.tx.Query(ctx, sqlStr, it.resumeState.lastKey)
+	} else {
+		sqlStr := buildOrderedQuery(spec.Query, spec.KeyColumn)
+		rows, err = it.tx.Query(ctx, sqlStr)
+	}
 	if err != nil {
 		return fmt.Errorf("query postgres edge mapping[%d]: %w", it.fileIndex, err)
 	}
 	it.rows = rows
 	it.fields = rows.FieldDescriptions()
-	it.rowNumber = 0
+	if canSeek {
+		it.rowNumber = it.resumeState.rowOffset
+	} else {
+		it.rowNumber = 0
+	}
 	return nil
 }
 
@@ -765,6 +801,18 @@ func normalizeSubquery(q string) string {
 		return "SELECT * FROM " + strings.Join(parts, ".")
 	}
 	return trimmed
+}
+
+func canKeysetSeekQuery(rawQuery, keyCol string) bool {
+	base := normalizeSubquery(rawQuery)
+	upper := strings.ToUpper(base)
+	return !strings.Contains(upper, "ORDER BY") && strings.TrimSpace(keyCol) != ""
+}
+
+func buildKeysetResumeQuery(rawQuery, keyCol string) string {
+	base := normalizeSubquery(rawQuery)
+	colIdent := quoteIdent(keyCol)
+	return fmt.Sprintf("SELECT * FROM (%s) AS _pggql_src WHERE _pggql_src.%s > $1 ORDER BY _pggql_src.%s ASC", base, colIdent, colIdent)
 }
 
 func buildOrderedQuery(rawQuery, keyCol string) string {

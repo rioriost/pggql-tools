@@ -1,0 +1,311 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "verify",
+  "jobId": "7d6e7617-f114-5d37-abf3-a32387b8c901",
+  "targetGraph": "p0_csv_pg19",
+  "shadowGraph": "p0_csv_pg19",
+  "storageSchema": "p0_csv_pg19",
+  "status": "PASS",
+  "passed": true,
+  "tier1": {
+    "passed": true,
+    "sourceNodes": 100000,
+    "targetNodes": 100000,
+    "mappedNodes": 100000,
+    "sourceEdges": 358000,
+    "targetEdges": 358000,
+    "sourceNodeProps": 1199005,
+    "targetNodeProps": 1199005,
+    "sourceEdgeProps": 3580000,
+    "targetEdgeProps": 3580000,
+    "uncompactedDeltaRows": 0,
+    "sourceNodeLabelsHist": {
+      "Carrier": 313,
+      "Customer": 18437,
+      "Facility": 625,
+      "Location": 3125,
+      "Lot": 18750,
+      "Product": 7500,
+      "PurchaseOrder": 21875,
+      "Shipment": 28125,
+      "Supplier": 1250
+    },
+    "targetNodeLabelsHist": {
+      "Carrier": 313,
+      "Customer": 18437,
+      "Facility": 625,
+      "Location": 3125,
+      "Lot": 18750,
+      "Product": 7500,
+      "PurchaseOrder": 21875,
+      "Shipment": 28125,
+      "Supplier": 1250
+    },
+    "sourceEdgeLabelsHist": {
+      "CARRIED_BY": 26850,
+      "CONTAINS": 76075,
+      "DESTINED_FOR": 40275,
+      "FULFILLS": 49225,
+      "INCLUDED_IN": 35800,
+      "ORIGINATES_AT": 40275,
+      "PLACED_WITH": 40275,
+      "PRODUCED_AT": 22375,
+      "SUPPLIES": 26850
+    },
+    "targetEdgeLabelsHist": {
+      "CARRIED_BY": 26850,
+      "CONTAINS": 76075,
+      "DESTINED_FOR": 40275,
+      "FULFILLS": 49225,
+      "INCLUDED_IN": 35800,
+      "ORIGINATES_AT": 40275,
+      "PLACED_WITH": 40275,
+      "PRODUCED_AT": 22375,
+      "SUPPLIES": 26850
+    },
+    "degreeMismatches": 0
+  },
+  "tier2": {
+    "passed": true,
+    "sourceNodeDigest": "c176870b473538944d084d106d68c235d9f5143596527c57f17c2507303c18bc",
+    "targetNodeDigest": "c176870b473538944d084d106d68c235d9f5143596527c57f17c2507303c18bc",
+    "sourceEdgeDigest": "1b7e9e34554e42867be50cdc1acdb8951abf99fb79b4b65c244c4fa6af039da5",
+    "targetEdgeDigest": "1b7e9e34554e42867be50cdc1acdb8951abf99fb79b4b65c244c4fa6af039da5",
+    "nodeMismatches": 0,
+    "edgeMismatches": 0,
+    "sampleChecks": [
+      {
+        "kind": "node",
+        "key": "n::i64:60160",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:5780",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:37229",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:38242",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:79996",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:53374",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:54314",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:81282",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:16707",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:8549",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:72939",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:49464",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:78946",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:43267",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:32541",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:9788",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:78060",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:78976",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:57263",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n::i64:45974",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:243702",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:171665",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:39145",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:211105",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:329171",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:17301",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:44594",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:230206",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:218171",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:180826",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:276847",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:334594",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:32102",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:168178",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:256542",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:221206",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:238038",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:270393",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:110716",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e::i64:293391",
+        "passed": true
+      }
+    ]
+  },
+  "tier3": {
+    "passed": true,
+    "gqlNodeCount": 100000,
+    "gqlEdgeCount": 358000,
+    "gqlChecks": [
+      {
+        "name": "gql_node_count",
+        "expected": 100000,
+        "actual": 100000,
+        "passed": true
+      },
+      {
+        "name": "gql_edge_count",
+        "expected": 358000,
+        "actual": 358000,
+        "passed": true
+      },
+      {
+        "name": "gql_node_sample_materialize",
+        "expected": 100,
+        "actual": 100,
+        "passed": true
+      },
+      {
+        "name": "gql_edge_sample_materialize",
+        "expected": 100,
+        "actual": 100,
+        "passed": true
+      }
+    ]
+  },
+  "durationMs": 129766
+}

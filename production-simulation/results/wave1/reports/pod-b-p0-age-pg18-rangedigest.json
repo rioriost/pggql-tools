@@ -1,0 +1,9 @@
+{
+  "status": "PASS",
+  "fixtureRoot": "e59de44d59507b671d9609a3a4c3dd13acaef170fd2296fdb7aaa01f9e9d6e72",
+  "expectedRoot": "3a31d020a4ec2d94e6c92a0a27683eb09f6295403c1f41361e9b37c7c70f8bc1",
+  "actualRoot": "3a31d020a4ec2d94e6c92a0a27683eb09f6295403c1f41361e9b37c7c70f8bc1",
+  "expectedRows": 458000,
+  "actualRows": 458000,
+  "leafCount": 18
+}

@@ -8,6 +8,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"math/rand"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,7 +29,25 @@ const (
 	StatusPass       = "PASS"
 	StatusFail       = "FAIL"
 	StatusIncomplete = "INCOMPLETE"
+
+	sampleSize     = 20
+	targetPageSize = 50000
+	bucketFlushCap = 16 * 1024
 )
+
+type GQLCheck struct {
+	Name     string `json:"name"`
+	Expected int64  `json:"expected"`
+	Actual   int64  `json:"actual"`
+	Passed   bool   `json:"passed"`
+}
+
+type SampleCheck struct {
+	Kind   string `json:"kind"`
+	Key    string `json:"key"`
+	Passed bool   `json:"passed"`
+	Detail string `json:"detail,omitempty"`
+}
 
 type Tier1Result struct {
 	Passed               bool             `json:"passed"`
@@ -35,6 +56,10 @@ type Tier1Result struct {
 	MappedNodes          int64            `json:"mappedNodes"`
 	SourceEdges          int64            `json:"sourceEdges"`
 	TargetEdges          int64            `json:"targetEdges"`
+	SourceNodeProps      int64            `json:"sourceNodeProps"`
+	TargetNodeProps      int64            `json:"targetNodeProps"`
+	SourceEdgeProps      int64            `json:"sourceEdgeProps"`
+	TargetEdgeProps      int64            `json:"targetEdgeProps"`
 	UncompactedDeltaRows int64            `json:"uncompactedDeltaRows"`
 	SourceNodeLabelsHist map[string]int64 `json:"sourceNodeLabelsHist"`
 	TargetNodeLabelsHist map[string]int64 `json:"targetNodeLabelsHist"`
@@ -44,19 +69,21 @@ type Tier1Result struct {
 }
 
 type Tier2Result struct {
-	Passed             bool   `json:"passed"`
-	SourceNodeDigest   string `json:"sourceNodeDigest"`
-	TargetNodeDigest   string `json:"targetNodeDigest"`
-	SourceEdgeDigest   string `json:"sourceEdgeDigest"`
-	TargetEdgeDigest   string `json:"targetEdgeDigest"`
-	NodeMismatches     int64  `json:"nodeMismatches"`
-	EdgeMismatches     int64  `json:"edgeMismatches"`
+	Passed           bool          `json:"passed"`
+	SourceNodeDigest string        `json:"sourceNodeDigest"`
+	TargetNodeDigest string        `json:"targetNodeDigest"`
+	SourceEdgeDigest string        `json:"sourceEdgeDigest"`
+	TargetEdgeDigest string        `json:"targetEdgeDigest"`
+	NodeMismatches   int64         `json:"nodeMismatches"`
+	EdgeMismatches   int64         `json:"edgeMismatches"`
+	SampleChecks     []SampleCheck `json:"sampleChecks,omitempty"`
 }
 
 type Tier3Result struct {
-	Passed       bool  `json:"passed"`
-	GQLNodeCount int64 `json:"gqlNodeCount"`
-	GQLEdgeCount int64 `json:"gqlEdgeCount"`
+	Passed       bool       `json:"passed"`
+	GQLNodeCount int64      `json:"gqlNodeCount"`
+	GQLEdgeCount int64      `json:"gqlEdgeCount"`
+	GQLChecks    []GQLCheck `json:"gqlChecks,omitempty"`
 }
 
 type Result struct {
@@ -69,9 +96,13 @@ type Result struct {
 	Tier1         Tier1Result   `json:"tier1"`
 	Tier2         Tier2Result   `json:"tier2"`
 	Tier3         Tier3Result   `json:"tier3"`
+	GQLChecks     []GQLCheck    `json:"gqlChecks,omitempty"`
+	SampleChecks  []SampleCheck `json:"sampleChecks,omitempty"`
 	Mismatches    []string      `json:"mismatches,omitempty"`
 	Duration      time.Duration `json:"duration"`
 }
+
+type Report = Result
 
 // canonicalScalar represents a property scalar normalized to its exact pggql storage representation:
 //   - tag 0: SQL NULL
@@ -243,23 +274,156 @@ func canonicalEdgeSignature(fromKeyBytes, toKeyBytes []byte, label string, direc
 }
 
 func computeMultisetDigest(sigs []string) string {
-	sorted := make([]string, len(sigs))
-	copy(sorted, sigs)
-	sort.Strings(sorted)
-	h := sha256.New()
-	var count [8]byte
-	binary.BigEndian.PutUint64(count[:], uint64(len(sorted)))
-	h.Write(count[:])
-	for _, s := range sorted {
-		h.Write([]byte(s))
+	hashes := make([]string, len(sigs))
+	for i, s := range sigs {
+		sum := sha256.Sum256([]byte(s))
+		hashes[i] = hex.EncodeToString(sum[:])
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	sort.Strings(hashes)
+	master := sha256.New()
+	for _, h := range hashes {
+		master.Write([]byte(h))
+		master.Write([]byte("\n"))
+	}
+	return hex.EncodeToString(master.Sum(nil))
 }
 
-type sourceNodeEntry struct {
+// diskMultisetDigest computes an order-independent SHA-256 multiset digest over an arbitrary number
+// of element signatures using 256 disk-backed radix buckets (0x00..0xff) so Go heap usage stays bounded.
+type diskMultisetDigest struct {
+	dir     string
+	buffers [256][]byte
+	touched [256]bool
+	err     error
+}
+
+func newDiskMultisetDigest() (*diskMultisetDigest, error) {
+	dir, err := os.MkdirTemp("", "pggql-verify-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp multiset digest dir: %w", err)
+	}
+	return &diskMultisetDigest{dir: dir}, nil
+}
+
+func (d *diskMultisetDigest) bucketPath(b int) string {
+	return filepath.Join(d.dir, fmt.Sprintf("%02x.bin", b))
+}
+
+func (d *diskMultisetDigest) flushBucket(b int) error {
+	if len(d.buffers[b]) == 0 {
+		return nil
+	}
+	f, err := os.OpenFile(d.bucketPath(b), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("open digest bucket %02x: %w", b, err)
+	}
+	_, writeErr := f.Write(d.buffers[b])
+	closeErr := f.Close()
+	d.buffers[b] = d.buffers[b][:0]
+	d.touched[b] = true
+	if writeErr != nil {
+		return fmt.Errorf("write digest bucket %02x: %w", b, writeErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close digest bucket %02x: %w", b, closeErr)
+	}
+	return nil
+}
+
+func (d *diskMultisetDigest) Add(sig string) {
+	if d.err != nil {
+		return
+	}
+	sum := sha256.Sum256([]byte(sig))
+	b := int(sum[0])
+	d.buffers[b] = append(d.buffers[b], sum[:]...)
+	if len(d.buffers[b]) >= bucketFlushCap {
+		if err := d.flushBucket(b); err != nil {
+			d.err = err
+		}
+	}
+}
+
+func (d *diskMultisetDigest) Finalize() (string, error) {
+	if d.err != nil {
+		return "", d.err
+	}
+	for b := 0; b < 256; b++ {
+		if err := d.flushBucket(b); err != nil {
+			return "", err
+		}
+	}
+
+	master := sha256.New()
+	var hexBuf [65]byte
+	hexBuf[64] = '\n'
+
+	for b := 0; b < 256; b++ {
+		if !d.touched[b] {
+			continue
+		}
+		raw, err := os.ReadFile(d.bucketPath(b))
+		if err != nil {
+			return "", fmt.Errorf("read digest bucket %02x: %w", b, err)
+		}
+		if len(raw)%sha256.Size != 0 {
+			return "", fmt.Errorf("corrupt digest bucket %02x size %d", b, len(raw))
+		}
+		n := len(raw) / sha256.Size
+		chunks := make([][]byte, n)
+		for i := 0; i < n; i++ {
+			chunks[i] = raw[i*sha256.Size : (i+1)*sha256.Size]
+		}
+		sort.Slice(chunks, func(i, j int) bool {
+			return bytes.Compare(chunks[i], chunks[j]) < 0
+		})
+		for _, c := range chunks {
+			hex.Encode(hexBuf[:64], c)
+			master.Write(hexBuf[:])
+		}
+	}
+
+	return hex.EncodeToString(master.Sum(nil)), nil
+}
+
+func (d *diskMultisetDigest) Close() error {
+	if d == nil || d.dir == "" {
+		return nil
+	}
+	err := os.RemoveAll(d.dir)
+	d.dir = ""
+	return err
+}
+
+type sampledNode struct {
 	Key        model.Key
+	KeyBytes   []byte
+	KeyStr     string
 	Labels     []string
 	Properties map[string]canonicalScalar
+}
+
+type sampledTargetNode struct {
+	Labels     []string
+	Properties map[string]canonicalScalar
+}
+
+type sampledEdge struct {
+	Key        model.Key
+	FromKey    model.Key
+	ToKey      model.Key
+	FromKeyStr string
+	ToKeyStr   string
+	Label      string
+	Directed   bool
+	Properties map[string]canonicalScalar
+}
+
+type sampledEdgeKey struct {
+	FromKeyStr string
+	ToKeyStr   string
+	Label      string
+	Directed   bool
 }
 
 // RunVerify is an alias for Verify.
@@ -328,7 +492,35 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		addMismatch("expected 0 uncompacted rows in %s._adj_delta, got %d", job.StorageSchema, res.Tier1.UncompactedDeltaRows)
 	}
 
-	// Read all source nodes from reader (nil cursor).
+	srcNodeHasher, err := newDiskMultisetDigest()
+	if err != nil {
+		res.Duration = time.Since(start)
+		return res, err
+	}
+	defer func() { _ = srcNodeHasher.Close() }()
+
+	dstNodeHasher, err := newDiskMultisetDigest()
+	if err != nil {
+		res.Duration = time.Since(start)
+		return res, err
+	}
+	defer func() { _ = dstNodeHasher.Close() }()
+
+	srcEdgeHasher, err := newDiskMultisetDigest()
+	if err != nil {
+		res.Duration = time.Since(start)
+		return res, err
+	}
+	defer func() { _ = srcEdgeHasher.Close() }()
+
+	dstEdgeHasher, err := newDiskMultisetDigest()
+	if err != nil {
+		res.Duration = time.Since(start)
+		return res, err
+	}
+	defer func() { _ = dstEdgeHasher.Close() }()
+
+	// Stream source nodes from reader (nil cursor) with bounded memory.
 	nodeIter, err := reader.OpenNodes(ctx, nil)
 	if err != nil {
 		res.Duration = time.Since(start)
@@ -338,10 +530,8 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		_ = nodeIter.Close()
 	}()
 
-	srcNodes := make(map[string]sourceNodeEntry)
-	srcOutDeg := make(map[string]int64)
-	srcInDeg := make(map[string]int64)
-	var srcNodeSigs []string
+	nodeRng := rand.New(rand.NewSource(1))
+	sampledNodes := make([]sampledNode, 0, sampleSize)
 
 	for {
 		n, ok, err := nodeIter.Next(ctx)
@@ -362,26 +552,47 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 			return res, fmt.Errorf("validate source node %s properties: %w", n.Key, err)
 		}
 		kb := n.Key.CanonicalBytes()
-		kStr := string(kb)
-		if _, exists := srcNodes[kStr]; exists {
-			addMismatch("duplicate source node key %s", n.Key)
-			res.Tier2.NodeMismatches++
-		}
 		cProps := make(map[string]canonicalScalar, len(n.Properties))
 		for pk, pv := range n.Properties {
 			cProps[pk] = canonicalScalarFromSource(pv)
 		}
-		srcNodes[kStr] = sourceNodeEntry{
-			Key:        n.Key,
-			Labels:     normLabels,
-			Properties: cProps,
-		}
+
+		idx := res.Tier1.SourceNodes
 		res.Tier1.SourceNodes++
+		res.Tier1.SourceNodeProps += int64(len(cProps))
 		res.Tier1.SourceNodeLabelsHist[formatLabelsHistKey(normLabels)]++
-		srcNodeSigs = append(srcNodeSigs, canonicalNodeSignature(kb, normLabels, cProps))
+		srcNodeHasher.Add(canonicalNodeSignature(kb, normLabels, cProps))
+
+		if idx < sampleSize {
+			sampledNodes = append(sampledNodes, sampledNode{
+				Key:        n.Key,
+				KeyBytes:   kb,
+				KeyStr:     string(kb),
+				Labels:     normLabels,
+				Properties: cProps,
+			})
+		} else if j := nodeRng.Int63n(idx + 1); j < int64(sampleSize) {
+			sampledNodes[j] = sampledNode{
+				Key:        n.Key,
+				KeyBytes:   kb,
+				KeyStr:     string(kb),
+				Labels:     normLabels,
+				Properties: cProps,
+			}
+		}
 	}
 
-	// Read all source edges from reader (nil cursor).
+	// Initialize degreeSampleIDs from the reservoir sample after node streaming finishes, before edge streaming starts.
+	degreeSampleIDs := make(map[string]int64, len(sampledNodes))
+	dstSampleDegrees := make(map[string]int64, len(sampledNodes))
+	sampledSourceNodes := make(map[string]sampledNode, len(sampledNodes))
+	for _, sn := range sampledNodes {
+		degreeSampleIDs[sn.KeyStr] = 0
+		dstSampleDegrees[sn.KeyStr] = 0
+		sampledSourceNodes[sn.KeyStr] = sn
+	}
+
+	// Stream source edges from reader (nil cursor) with bounded memory.
 	edgeIter, err := reader.OpenEdges(ctx, nil)
 	if err != nil {
 		res.Duration = time.Since(start)
@@ -391,8 +602,8 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		_ = edgeIter.Close()
 	}()
 
-	srcEdgeCounts := make(map[string]int64)
-	var srcEdgeSigs []string
+	edgeRng := rand.New(rand.NewSource(2))
+	sampledEdges := make([]sampledEdge, 0, sampleSize)
 	var srcDirectedEdges int64
 
 	for {
@@ -416,16 +627,15 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		toBytes := e.ToKey.CanonicalBytes()
 		fromStr := string(fromBytes)
 		toStr := string(toBytes)
-		if _, ok := srcNodes[fromStr]; !ok {
-			addMismatch("source edge %s references missing source node %s", e.Key, e.FromKey)
-			res.Tier2.EdgeMismatches++
+
+		if _, ok := degreeSampleIDs[fromStr]; ok {
+			degreeSampleIDs[fromStr]++
 		}
-		if _, ok := srcNodes[toStr]; !ok {
-			addMismatch("source edge %s references missing target node %s", e.Key, e.ToKey)
-			res.Tier2.EdgeMismatches++
+		if _, ok := degreeSampleIDs[toStr]; ok {
+			degreeSampleIDs[toStr]++
 		}
-		srcOutDeg[fromStr]++
-		srcInDeg[toStr]++
+
+		idx := res.Tier1.SourceEdges
 		res.Tier1.SourceEdges++
 		if e.Directed {
 			srcDirectedEdges++
@@ -435,200 +645,245 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		for pk, pv := range e.Properties {
 			cProps[pk] = canonicalScalarFromSource(pv)
 		}
-		sig := canonicalEdgeSignature(fromBytes, toBytes, e.Label, e.Directed, cProps)
-		srcEdgeCounts[sig]++
-		srcEdgeSigs = append(srcEdgeSigs, sig)
+		res.Tier1.SourceEdgeProps += int64(len(cProps))
+		srcEdgeHasher.Add(canonicalEdgeSignature(fromBytes, toBytes, e.Label, e.Directed, cProps))
+
+		if idx < sampleSize {
+			sampledEdges = append(sampledEdges, sampledEdge{
+				Key:        e.Key,
+				FromKey:    e.FromKey,
+				ToKey:      e.ToKey,
+				FromKeyStr: fromStr,
+				ToKeyStr:   toStr,
+				Label:      e.Label,
+				Directed:   e.Directed,
+				Properties: cProps,
+			})
+		} else if j := edgeRng.Int63n(idx + 1); j < int64(sampleSize) {
+			sampledEdges[j] = sampledEdge{
+				Key:        e.Key,
+				FromKey:    e.FromKey,
+				ToKey:      e.ToKey,
+				FromKeyStr: fromStr,
+				ToKeyStr:   toStr,
+				Label:      e.Label,
+				Directed:   e.Directed,
+				Properties: cProps,
+			}
+		}
 	}
 
-	// Load pgt_meta.id_map for this job.
-	dstToSrcKey := make(map[int64][]byte, len(srcNodes))
-	srcKeyToDst := make(map[string]int64, len(srcNodes))
-	idMapRows, err := pool.Query(ctx, `SELECT src_key, dst_node_id FROM pgt_meta.id_map WHERE job_id = $1::uuid`, job.JobID)
-	if err != nil {
+	sampledEdgeLookup := make(map[sampledEdgeKey]bool, len(sampledEdges))
+	for _, se := range sampledEdges {
+		sampledEdgeLookup[sampledEdgeKey{
+			FromKeyStr: se.FromKeyStr,
+			ToKeyStr:   se.ToKeyStr,
+			Label:      se.Label,
+			Directed:   se.Directed,
+		}] = true
+	}
+
+	// Count target nodes, edges, and pgt_meta.id_map rows without loading tables into memory.
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pgt_meta.id_map WHERE job_id = $1::uuid`, job.JobID).Scan(&res.Tier1.MappedNodes); err != nil {
 		res.Duration = time.Since(start)
-		return res, fmt.Errorf("query pgt_meta.id_map: %w", err)
+		return res, fmt.Errorf("count pgt_meta.id_map: %w", err)
 	}
-	for idMapRows.Next() {
-		var srcKey []byte
-		var dstID int64
-		if err := idMapRows.Scan(&srcKey, &dstID); err != nil {
-			idMapRows.Close()
-			res.Duration = time.Since(start)
-			return res, fmt.Errorf("scan pgt_meta.id_map: %w", err)
-		}
-		keyCopy := append([]byte(nil), srcKey...)
-		dstToSrcKey[dstID] = keyCopy
-		srcKeyToDst[string(keyCopy)] = dstID
-		res.Tier1.MappedNodes++
-	}
-	if err := idMapRows.Err(); err != nil {
-		idMapRows.Close()
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s.nodes`, schemaIdent)).Scan(&res.Tier1.TargetNodes); err != nil {
 		res.Duration = time.Since(start)
-		return res, fmt.Errorf("iterate pgt_meta.id_map: %w", err)
+		return res, fmt.Errorf("count %s.nodes: %w", job.StorageSchema, err)
 	}
-	idMapRows.Close()
-
-	// Unpack all target node properties via tag-byte SQL query.
-	targetNodeProps, err := queryTargetEntityProperties(ctx, pool, schemaIdent, "nodes")
-	if err != nil {
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s.edges`, schemaIdent)).Scan(&res.Tier1.TargetEdges); err != nil {
 		res.Duration = time.Since(start)
-		return res, err
+		return res, fmt.Errorf("count %s.edges: %w", job.StorageSchema, err)
 	}
 
-	// Read target <storage_schema>.nodes and compare with sourceNodes.
-	nodeRows, err := pool.Query(ctx, fmt.Sprintf(`SELECT id::bigint, labels FROM %s.nodes ORDER BY id::bigint`, schemaIdent))
-	if err != nil {
-		res.Duration = time.Since(start)
-		return res, fmt.Errorf("query %s.nodes: %w", job.StorageSchema, err)
-	}
-	seenTargetSrcKeys := make(map[string]bool, len(srcNodes))
-	var dstNodeSigs []string
-
-	for nodeRows.Next() {
-		var dstID int64
-		var labels []string
-		if err := nodeRows.Scan(&dstID, &labels); err != nil {
-			nodeRows.Close()
-			res.Duration = time.Since(start)
-			return res, fmt.Errorf("scan %s.nodes: %w", job.StorageSchema, err)
-		}
-		if labels == nil {
-			labels = []string{}
-		}
-		res.Tier1.TargetNodes++
-		res.Tier1.TargetNodeLabelsHist[formatLabelsHistKey(labels)]++
-
-		tProps := targetNodeProps[dstID]
-		srcKeyBytes, mapped := dstToSrcKey[dstID]
-		if !mapped {
-			addMismatch("target node id=%d is missing from pgt_meta.id_map", dstID)
-			res.Tier2.NodeMismatches++
-			continue
-		}
-		kStr := string(srcKeyBytes)
-		seenTargetSrcKeys[kStr] = true
-		dstNodeSigs = append(dstNodeSigs, canonicalNodeSignature(srcKeyBytes, labels, tProps))
-
-		srcEntry, exists := srcNodes[kStr]
-		if !exists {
-			decKey, _ := model.DecodeKey(srcKeyBytes)
-			addMismatch("target node id=%d mapped to unknown source key %s", dstID, decKey)
-			res.Tier2.NodeMismatches++
-			continue
-		}
-		if !equalStringSlices(srcEntry.Labels, labels) {
-			addMismatch("node %s labels mismatch: source=%v target=%v", srcEntry.Key, srcEntry.Labels, labels)
-			res.Tier2.NodeMismatches++
-		}
-		if !equalCanonicalProps(srcEntry.Properties, tProps) {
-			addMismatch("node %s property map mismatch", srcEntry.Key)
-			res.Tier2.NodeMismatches++
-		}
-	}
-	if err := nodeRows.Err(); err != nil {
-		nodeRows.Close()
-		res.Duration = time.Since(start)
-		return res, fmt.Errorf("iterate %s.nodes: %w", job.StorageSchema, err)
-	}
-	nodeRows.Close()
-
-	for kStr, srcEntry := range srcNodes {
-		if !seenTargetSrcKeys[kStr] {
-			addMismatch("source node %s is missing in target nodes", srcEntry.Key)
-			res.Tier2.NodeMismatches++
-		}
+	if res.Tier1.MappedNodes != res.Tier1.TargetNodes {
+		addMismatch("pgt_meta.id_map count %d != %s.nodes count %d", res.Tier1.MappedNodes, job.StorageSchema, res.Tier1.TargetNodes)
+		res.Tier2.NodeMismatches += absInt64(res.Tier1.MappedNodes - res.Tier1.TargetNodes)
 	}
 
-	// Unpack all target edge properties via tag-byte SQL query.
-	targetEdgeProps, err := queryTargetEntityProperties(ctx, pool, schemaIdent, "edges")
-	if err != nil {
-		res.Duration = time.Since(start)
-		return res, err
-	}
-
-	// Read target <storage_schema>.edges and compare with source edges & degrees.
-	edgeRows, err := pool.Query(
+	// Stream target nodes in keyset pages of 50,000 rows joined with pgt_meta.id_map and lateral property unpacker.
+	sampledTargetNodes := make(map[string]sampledTargetNode, len(sampledNodes))
+	processedTargetNodes, err := streamTargetNodes(
 		ctx,
-		fmt.Sprintf(`SELECT id::bigint, source::bigint, target::bigint, label, directed FROM %s.edges ORDER BY id::bigint`, schemaIdent),
+		pool,
+		schemaIdent,
+		job.JobID,
+		dstNodeHasher,
+		&res.Tier1,
+		sampledSourceNodes,
+		sampledTargetNodes,
 	)
 	if err != nil {
 		res.Duration = time.Since(start)
-		return res, fmt.Errorf("query %s.edges: %w", job.StorageSchema, err)
+		return res, err
 	}
-	dstOutDeg := make(map[string]int64, len(srcNodes))
-	dstInDeg := make(map[string]int64, len(srcNodes))
-	dstEdgeCounts := make(map[string]int64)
-	var dstEdgeSigs []string
-
-	for edgeRows.Next() {
-		var edgeID, srcNodeID, dstNodeID int64
-		var label string
-		var directed bool
-		if err := edgeRows.Scan(&edgeID, &srcNodeID, &dstNodeID, &label, &directed); err != nil {
-			edgeRows.Close()
-			res.Duration = time.Since(start)
-			return res, fmt.Errorf("scan %s.edges: %w", job.StorageSchema, err)
-		}
-		res.Tier1.TargetEdges++
-		res.Tier1.TargetEdgeLabelsHist[label]++
-
-		fromKeyBytes, okFrom := dstToSrcKey[srcNodeID]
-		toKeyBytes, okTo := dstToSrcKey[dstNodeID]
-		if !okFrom || !okTo {
-			addMismatch("target edge id=%d has unmapped endpoint (source=%d mapped=%v, target=%d mapped=%v)", edgeID, srcNodeID, okFrom, dstNodeID, okTo)
-			res.Tier2.EdgeMismatches++
-			continue
-		}
-		dstOutDeg[string(fromKeyBytes)]++
-		dstInDeg[string(toKeyBytes)]++
-
-		tProps := targetEdgeProps[edgeID]
-		sig := canonicalEdgeSignature(fromKeyBytes, toKeyBytes, label, directed, tProps)
-		dstEdgeCounts[sig]++
-		dstEdgeSigs = append(dstEdgeSigs, sig)
+	if processedTargetNodes != res.Tier1.TargetNodes {
+		diff := absInt64(res.Tier1.TargetNodes - processedTargetNodes)
+		res.Tier2.NodeMismatches += diff
+		addMismatch("target nodes joined with pgt_meta.id_map matched %d rows, expected %d", processedTargetNodes, res.Tier1.TargetNodes)
 	}
-	if err := edgeRows.Err(); err != nil {
-		edgeRows.Close()
+
+	// Stream target edges in keyset pages of 50,000 rows joined with pgt_meta.id_map and lateral property unpacker.
+	sampledTargetEdgeCandidates := make(map[sampledEdgeKey][]map[string]canonicalScalar, len(sampledEdges))
+	processedTargetEdges, err := streamTargetEdges(
+		ctx,
+		pool,
+		schemaIdent,
+		job.JobID,
+		dstEdgeHasher,
+		&res.Tier1,
+		degreeSampleIDs,
+		dstSampleDegrees,
+		sampledEdgeLookup,
+		sampledTargetEdgeCandidates,
+	)
+	if err != nil {
 		res.Duration = time.Since(start)
-		return res, fmt.Errorf("iterate %s.edges: %w", job.StorageSchema, err)
+		return res, err
 	}
-	edgeRows.Close()
+	if processedTargetEdges != res.Tier1.TargetEdges {
+		diff := absInt64(res.Tier1.TargetEdges - processedTargetEdges)
+		res.Tier2.EdgeMismatches += diff
+		addMismatch("target edges joined with pgt_meta.id_map matched %d rows, expected %d", processedTargetEdges, res.Tier1.TargetEdges)
+	}
 
-	// Check degree distributions per mapped node.
-	for kStr, srcEntry := range srcNodes {
-		if srcOutDeg[kStr] != dstOutDeg[kStr] || srcInDeg[kStr] != dstInDeg[kStr] {
+	// Verify reservoir-sampled nodes and their incident degrees.
+	for _, sn := range sampledNodes {
+		tn, ok := sampledTargetNodes[sn.KeyStr]
+		switch {
+		case !ok:
+			res.Tier2.NodeMismatches++
+			addMismatch("sampled source node %s is missing in target nodes", sn.Key)
+			res.SampleChecks = append(res.SampleChecks, SampleCheck{
+				Kind:   "node",
+				Key:    sn.Key.String(),
+				Passed: false,
+				Detail: "missing in target nodes",
+			})
+		case !equalStringSlices(sn.Labels, tn.Labels):
+			res.Tier2.NodeMismatches++
+			addMismatch("sampled node %s labels mismatch: source=%v target=%v", sn.Key, sn.Labels, tn.Labels)
+			res.SampleChecks = append(res.SampleChecks, SampleCheck{
+				Kind:   "node",
+				Key:    sn.Key.String(),
+				Passed: false,
+				Detail: "labels mismatch",
+			})
+		case !equalCanonicalProps(sn.Properties, tn.Properties):
+			res.Tier2.NodeMismatches++
+			addMismatch("sampled node %s property map mismatch", sn.Key)
+			res.SampleChecks = append(res.SampleChecks, SampleCheck{
+				Kind:   "node",
+				Key:    sn.Key.String(),
+				Passed: false,
+				Detail: "property map mismatch",
+			})
+		default:
+			res.SampleChecks = append(res.SampleChecks, SampleCheck{
+				Kind:   "node",
+				Key:    sn.Key.String(),
+				Passed: true,
+			})
+		}
+
+		srcDeg := degreeSampleIDs[sn.KeyStr]
+		dstDeg := dstSampleDegrees[sn.KeyStr]
+		if srcDeg != dstDeg {
 			res.Tier1.DegreeMismatches++
-			addMismatch(
-				"node %s degree mismatch: source(out=%d, in=%d) != target(out=%d, in=%d)",
-				srcEntry.Key,
-				srcOutDeg[kStr],
-				srcInDeg[kStr],
-				dstOutDeg[kStr],
-				dstInDeg[kStr],
-			)
+			addMismatch("sampled node %s degree mismatch: source=%d != target=%d", sn.Key, srcDeg, dstDeg)
 		}
 	}
 
-	// Check edge multiset equivalence.
-	for sig, srcCount := range srcEdgeCounts {
-		dstCount := dstEdgeCounts[sig]
-		if srcCount != dstCount {
-			diff := absInt64(srcCount - dstCount)
-			res.Tier2.EdgeMismatches += diff
-			addMismatch("edge multiset signature %s count mismatch: source=%d target=%d", sig[:16], srcCount, dstCount)
+	// Verify reservoir-sampled edges.
+	for _, se := range sampledEdges {
+		ek := sampledEdgeKey{
+			FromKeyStr: se.FromKeyStr,
+			ToKeyStr:   se.ToKeyStr,
+			Label:      se.Label,
+			Directed:   se.Directed,
+		}
+		candidates := sampledTargetEdgeCandidates[ek]
+		matchedProps := false
+		for _, cand := range candidates {
+			if equalCanonicalProps(se.Properties, cand) {
+				matchedProps = true
+				break
+			}
+		}
+		switch {
+		case len(candidates) == 0:
+			res.Tier2.EdgeMismatches++
+			addMismatch("sampled source edge %s (%s -> %s :%s) is missing in target edges", se.Key, se.FromKey, se.ToKey, se.Label)
+			res.SampleChecks = append(res.SampleChecks, SampleCheck{
+				Kind:   "edge",
+				Key:    se.Key.String(),
+				Passed: false,
+				Detail: "missing in target edges",
+			})
+		case !matchedProps:
+			res.Tier2.EdgeMismatches++
+			addMismatch("sampled edge %s (%s -> %s :%s) property map mismatch", se.Key, se.FromKey, se.ToKey, se.Label)
+			res.SampleChecks = append(res.SampleChecks, SampleCheck{
+				Kind:   "edge",
+				Key:    se.Key.String(),
+				Passed: false,
+				Detail: "property map mismatch",
+			})
+		default:
+			res.SampleChecks = append(res.SampleChecks, SampleCheck{
+				Kind:   "edge",
+				Key:    se.Key.String(),
+				Passed: true,
+			})
 		}
 	}
-	for sig, dstCount := range dstEdgeCounts {
-		if _, exists := srcEdgeCounts[sig]; !exists {
-			res.Tier2.EdgeMismatches += dstCount
-			addMismatch("unexpected target edge multiset signature %s count=%d", sig[:16], dstCount)
-		}
+	res.Tier2.SampleChecks = res.SampleChecks
+
+	if res.Tier1.SourceNodeProps != res.Tier1.TargetNodeProps {
+		diff := absInt64(res.Tier1.SourceNodeProps - res.Tier1.TargetNodeProps)
+		res.Tier2.NodeMismatches += diff
+		addMismatch("node property count mismatch: source=%d target=%d", res.Tier1.SourceNodeProps, res.Tier1.TargetNodeProps)
+	}
+	if res.Tier1.SourceEdgeProps != res.Tier1.TargetEdgeProps {
+		diff := absInt64(res.Tier1.SourceEdgeProps - res.Tier1.TargetEdgeProps)
+		res.Tier2.EdgeMismatches += diff
+		addMismatch("edge property count mismatch: source=%d target=%d", res.Tier1.SourceEdgeProps, res.Tier1.TargetEdgeProps)
 	}
 
-	res.Tier2.SourceNodeDigest = computeMultisetDigest(srcNodeSigs)
-	res.Tier2.TargetNodeDigest = computeMultisetDigest(dstNodeSigs)
-	res.Tier2.SourceEdgeDigest = computeMultisetDigest(srcEdgeSigs)
-	res.Tier2.TargetEdgeDigest = computeMultisetDigest(dstEdgeSigs)
+	res.Tier2.SourceNodeDigest, err = srcNodeHasher.Finalize()
+	if err != nil {
+		res.Duration = time.Since(start)
+		return res, fmt.Errorf("finalize source node multiset digest: %w", err)
+	}
+	res.Tier2.TargetNodeDigest, err = dstNodeHasher.Finalize()
+	if err != nil {
+		res.Duration = time.Since(start)
+		return res, fmt.Errorf("finalize target node multiset digest: %w", err)
+	}
+	res.Tier2.SourceEdgeDigest, err = srcEdgeHasher.Finalize()
+	if err != nil {
+		res.Duration = time.Since(start)
+		return res, fmt.Errorf("finalize source edge multiset digest: %w", err)
+	}
+	res.Tier2.TargetEdgeDigest, err = dstEdgeHasher.Finalize()
+	if err != nil {
+		res.Duration = time.Since(start)
+		return res, fmt.Errorf("finalize target edge multiset digest: %w", err)
+	}
+
+	if res.Tier2.SourceNodeDigest != res.Tier2.TargetNodeDigest {
+		addMismatch("node multiset digest mismatch: source=%s target=%s", res.Tier2.SourceNodeDigest[:16], res.Tier2.TargetNodeDigest[:16])
+		if res.Tier2.NodeMismatches == 0 {
+			res.Tier2.NodeMismatches++
+		}
+	}
+	if res.Tier2.SourceEdgeDigest != res.Tier2.TargetEdgeDigest {
+		addMismatch("edge multiset digest mismatch: source=%s target=%s", res.Tier2.SourceEdgeDigest[:16], res.Tier2.TargetEdgeDigest[:16])
+		if res.Tier2.EdgeMismatches == 0 {
+			res.Tier2.EdgeMismatches++
+		}
+	}
 
 	res.Tier1.Passed = checkOK &&
 		res.Tier1.UncompactedDeltaRows == 0 &&
@@ -644,29 +899,90 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		res.Tier2.SourceNodeDigest == res.Tier2.TargetNodeDigest &&
 		res.Tier2.SourceEdgeDigest == res.Tier2.TargetEdgeDigest
 
-	// Tier 3: Execute GQL pattern queries via gql.query against shadowGraph.
+	// Tier 3: Execute GQL COUNT(*) pushdown and bounded materialization smoke checks via gql.query against shadowGraph.
 	gqlGraph := job.ShadowGraph
 	if gqlGraph == "" {
 		gqlGraph = job.TargetGraph
 	}
-	const gqlNodesSQL = `SELECT count(*) FROM gql.query($1, 'MATCH (n) RETURN n', '{}'::jsonb, 1000000, 60000) AS q(n gql.typed_node_value)`
+	const gqlNodesSQL = `SELECT COALESCE((SELECT cnt FROM gql.query($1, 'MATCH (n) RETURN COUNT(*) AS cnt GROUP BY ()', '{}'::jsonb, 10, 600000) AS q(cnt bigint)), 0)`
 	if err := pool.QueryRow(ctx, gqlNodesSQL, gqlGraph).Scan(&res.Tier3.GQLNodeCount); err != nil {
 		res.Duration = time.Since(start)
 		return res, fmt.Errorf("tier3 gql.query node count on %q: %w", gqlGraph, err)
 	}
-	const gqlEdgesSQL = `SELECT count(*) FROM gql.query($1, 'MATCH ()-[e]->() RETURN e', '{}'::jsonb, 1000000, 60000) AS q(e gql.typed_edge_value)`
+	nodeCountOK := res.Tier3.GQLNodeCount == res.Tier1.TargetNodes
+	if !nodeCountOK {
+		addMismatch("tier3 GQL node count %d != target node count %d", res.Tier3.GQLNodeCount, res.Tier1.TargetNodes)
+	}
+	res.GQLChecks = append(res.GQLChecks, GQLCheck{
+		Name:     "gql_node_count",
+		Expected: res.Tier1.TargetNodes,
+		Actual:   res.Tier3.GQLNodeCount,
+		Passed:   nodeCountOK,
+	})
+
+	const gqlEdgesSQL = `SELECT COALESCE((SELECT cnt FROM gql.query($1, 'MATCH ()-[e]->() RETURN COUNT(*) AS cnt GROUP BY ()', '{}'::jsonb, 10, 600000) AS q(cnt bigint)), 0)`
 	if err := pool.QueryRow(ctx, gqlEdgesSQL, gqlGraph).Scan(&res.Tier3.GQLEdgeCount); err != nil {
 		res.Duration = time.Since(start)
 		return res, fmt.Errorf("tier3 gql.query edge count on %q: %w", gqlGraph, err)
 	}
-	if res.Tier3.GQLNodeCount != res.Tier1.TargetNodes {
-		addMismatch("tier3 GQL node count %d != target node count %d", res.Tier3.GQLNodeCount, res.Tier1.TargetNodes)
-	}
-	if res.Tier3.GQLEdgeCount != srcDirectedEdges {
+	edgeCountOK := res.Tier3.GQLEdgeCount == srcDirectedEdges
+	if !edgeCountOK {
 		addMismatch("tier3 GQL directed edge count %d != expected directed edge count %d", res.Tier3.GQLEdgeCount, srcDirectedEdges)
 	}
-	res.Tier3.Passed = res.Tier3.GQLNodeCount == res.Tier1.TargetNodes &&
-		res.Tier3.GQLEdgeCount == srcDirectedEdges
+	res.GQLChecks = append(res.GQLChecks, GQLCheck{
+		Name:     "gql_edge_count",
+		Expected: srcDirectedEdges,
+		Actual:   res.Tier3.GQLEdgeCount,
+		Passed:   edgeCountOK,
+	})
+
+	sampleMatOK := true
+	if res.Tier1.TargetNodes > 0 {
+		const gqlNodeSampleSQL = `SELECT count(*) FROM gql.query($1, 'MATCH (n) RETURN n LIMIT 100', '{}'::jsonb, 100, 60000) AS q(n gql.typed_node_value)`
+		var actualNodeSample int64
+		if err := pool.QueryRow(ctx, gqlNodeSampleSQL, gqlGraph).Scan(&actualNodeSample); err != nil {
+			res.Duration = time.Since(start)
+			return res, fmt.Errorf("tier3 gql.query node sample materialize on %q: %w", gqlGraph, err)
+		}
+		expectedNodeSample := minInt64(res.Tier1.TargetNodes, 100)
+		ok := actualNodeSample == expectedNodeSample
+		if !ok {
+			sampleMatOK = false
+			addMismatch("tier3 GQL node sample materialize count %d != expected %d", actualNodeSample, expectedNodeSample)
+		}
+		res.GQLChecks = append(res.GQLChecks, GQLCheck{
+			Name:     "gql_node_sample_materialize",
+			Expected: expectedNodeSample,
+			Actual:   actualNodeSample,
+			Passed:   ok,
+		})
+	}
+	if res.Tier1.TargetEdges > 0 {
+		const gqlEdgeSampleSQL = `SELECT count(*) FROM gql.query($1, 'MATCH ()-[e]->() RETURN e LIMIT 100', '{}'::jsonb, 100, 60000) AS q(e gql.typed_edge_value)`
+		var actualEdgeSample int64
+		if err := pool.QueryRow(ctx, gqlEdgeSampleSQL, gqlGraph).Scan(&actualEdgeSample); err != nil {
+			res.Duration = time.Since(start)
+			return res, fmt.Errorf("tier3 gql.query edge sample materialize on %q: %w", gqlGraph, err)
+		}
+		expectedEdgeSample := minInt64(res.Tier1.TargetEdges, 100)
+		if srcDirectedEdges < res.Tier1.TargetEdges {
+			expectedEdgeSample = minInt64(srcDirectedEdges, 100)
+		}
+		ok := actualEdgeSample == expectedEdgeSample
+		if !ok {
+			sampleMatOK = false
+			addMismatch("tier3 GQL edge sample materialize count %d != expected %d", actualEdgeSample, expectedEdgeSample)
+		}
+		res.GQLChecks = append(res.GQLChecks, GQLCheck{
+			Name:     "gql_edge_sample_materialize",
+			Expected: expectedEdgeSample,
+			Actual:   actualEdgeSample,
+			Passed:   ok,
+		})
+	}
+
+	res.Tier3.GQLChecks = res.GQLChecks
+	res.Tier3.Passed = nodeCountOK && edgeCountOK && sampleMatOK
 
 	res.Passed = res.Tier1.Passed && res.Tier2.Passed && res.Tier3.Passed
 	if res.Passed {
@@ -683,130 +999,440 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 	return res, nil
 }
 
-// queryTargetEntityProperties unpacks all properties of <schema>.<table> (nodes or edges) in SQL
-// using get_byte(gql.property_scalar_send(u.val), 0), gql.unpack_property_scalar, and gql.unpack_numeric_scalar.
-func queryTargetEntityProperties(ctx context.Context, pool *pgxpool.Pool, schemaIdent string, tableName string) (map[int64]map[string]canonicalScalar, error) {
+const lateralUnpackPropsSQL = `
+LEFT JOIN LATERAL (
+    SELECT
+        k.prop_key,
+        CASE WHEN u.val IS NULL THEN 0
+             ELSE get_byte(gql.property_scalar_send(u.val), 0)
+        END AS tag,
+        CASE WHEN u.val IS NOT NULL AND get_byte(gql.property_scalar_send(u.val), 0) = 17
+             THEN (gql.unpack_property_scalar(u.val)).truth
+        END AS bool_val,
+        CASE WHEN u.val IS NOT NULL AND get_byte(gql.property_scalar_send(u.val), 0) = 18
+             THEN (gql.unpack_numeric_scalar(u.val)).exact::bigint
+        END AS i64_val,
+        CASE WHEN u.val IS NOT NULL AND get_byte(gql.property_scalar_send(u.val), 0) = 19
+             THEN float8send((gql.unpack_numeric_scalar(u.val)).approximate)
+        END AS f64_bytes,
+        CASE WHEN u.val IS NOT NULL AND get_byte(gql.property_scalar_send(u.val), 0) = 20
+             THEN (gql.unpack_property_scalar(u.val)).utf8
+        END AS utf8_bytes,
+        CASE WHEN u.val IS NOT NULL AND get_byte(gql.property_scalar_send(u.val), 0) = 21
+             THEN (gql.unpack_numeric_scalar(u.val)).exact::text
+        END AS exact_text,
+        CASE WHEN u.val IS NOT NULL AND get_byte(gql.property_scalar_send(u.val), 0) = 21
+             THEN scale((gql.unpack_numeric_scalar(u.val)).exact)
+        END AS exact_scale
+    FROM (SELECT gql.property_map_send(page.properties) AS raw) m,
+         LATERAL generate_series(0, gql._property_map_cardinality(page.properties) - 1) AS gs(idx),
+         LATERAL (
+             SELECT (get_byte(m.raw, 5 + gs.idx * 4) << 24)
+                  | (get_byte(m.raw, 6 + gs.idx * 4) << 16)
+                  | (get_byte(m.raw, 7 + gs.idx * 4) << 8)
+                  | get_byte(m.raw, 8 + gs.idx * 4) AS entry_off
+         ) off,
+         LATERAL (
+             SELECT (get_byte(m.raw, off.entry_off) << 24)
+                  | (get_byte(m.raw, off.entry_off + 1) << 16)
+                  | (get_byte(m.raw, off.entry_off + 2) << 8)
+                  | get_byte(m.raw, off.entry_off + 3) AS name_len
+         ) len,
+         LATERAL (
+             SELECT convert_from(substring(m.raw FROM (off.entry_off + 5) FOR len.name_len), 'UTF8') AS prop_key
+         ) k,
+         LATERAL (
+             SELECT gql.get_property_scalar(page.properties, k.prop_key) AS val
+         ) u
+) p ON TRUE
+`
+
+func decodeUnpackedScalar(
+	schemaIdent, tableName string,
+	entityID int64,
+	propKey string,
+	tag int,
+	boolVal *bool,
+	i64Val *int64,
+	f64Bytes []byte,
+	utf8Bytes []byte,
+	exactText *string,
+	exactScale *int32,
+) (canonicalScalar, error) {
+	var cs canonicalScalar
+	cs.Tag = tag
+	switch tag {
+	case 0:
+	case 17:
+		if boolVal != nil {
+			cs.Bool = *boolVal
+		}
+	case 18:
+		if i64Val != nil {
+			cs.Int64 = *i64Val
+		}
+	case 19:
+		if len(f64Bytes) == 8 {
+			cs.FloatBits = binary.BigEndian.Uint64(f64Bytes)
+		}
+	case 20:
+		cs.UTF8Bytes = append([]byte(nil), utf8Bytes...)
+	case 21:
+		if exactText != nil {
+			cs.ExactText = *exactText
+		}
+		if exactScale != nil {
+			cs.ExactScale = *exactScale
+		}
+	default:
+		return canonicalScalar{}, fmt.Errorf("unexpected property scalar tag %d on %s.%s id=%d key=%q", tag, schemaIdent, tableName, entityID, propKey)
+	}
+	return cs, nil
+}
+
+func streamTargetNodes(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	schemaIdent string,
+	jobID string,
+	dstNodeHasher *diskMultisetDigest,
+	tier1 *Tier1Result,
+	sampledSourceNodes map[string]sampledNode,
+	sampledTargetNodes map[string]sampledTargetNode,
+) (int64, error) {
 	query := fmt.Sprintf(`
+WITH page AS (
+    SELECT n.id::bigint AS dst_id,
+           m.src_namespace,
+           m.src_key,
+           COALESCE(n.labels, ARRAY[]::text[]) AS labels,
+           n.properties
+    FROM %s.nodes n
+    JOIN pgt_meta.id_map m ON m.job_id = $1::uuid AND m.dst_node_id = n.id::bigint
+    WHERE n.id::bigint > $2
+    ORDER BY n.id::bigint ASC
+    LIMIT %d
+)
 SELECT
-    t.id::bigint AS entity_id,
-    k.prop_key,
-    CASE WHEN u.val IS NULL THEN 0
-         ELSE get_byte(gql.property_scalar_send(u.val), 0)
-    END AS tag,
-    CASE WHEN u.val IS NOT NULL AND get_byte(gql.property_scalar_send(u.val), 0) = 17
-         THEN (gql.unpack_property_scalar(u.val)).truth
-    END AS bool_val,
-    CASE WHEN u.val IS NOT NULL AND get_byte(gql.property_scalar_send(u.val), 0) = 18
-         THEN (gql.unpack_numeric_scalar(u.val)).exact::bigint
-    END AS i64_val,
-    CASE WHEN u.val IS NOT NULL AND get_byte(gql.property_scalar_send(u.val), 0) = 19
-         THEN float8send((gql.unpack_numeric_scalar(u.val)).approximate)
-    END AS f64_bytes,
-    CASE WHEN u.val IS NOT NULL AND get_byte(gql.property_scalar_send(u.val), 0) = 20
-         THEN (gql.unpack_property_scalar(u.val)).utf8
-    END AS utf8_bytes,
-    CASE WHEN u.val IS NOT NULL AND get_byte(gql.property_scalar_send(u.val), 0) = 21
-         THEN (gql.unpack_numeric_scalar(u.val)).exact::text
-    END AS exact_text,
-    CASE WHEN u.val IS NOT NULL AND get_byte(gql.property_scalar_send(u.val), 0) = 21
-         THEN scale((gql.unpack_numeric_scalar(u.val)).exact)
-    END AS exact_scale
-FROM %s.%s t
-CROSS JOIN LATERAL (SELECT gql.property_map_send(t.properties) AS raw) m
-CROSS JOIN LATERAL generate_series(0, gql._property_map_cardinality(t.properties) - 1) AS gs(idx)
-CROSS JOIN LATERAL (
-    SELECT (get_byte(m.raw, 5 + gs.idx * 4) << 24)
-         | (get_byte(m.raw, 6 + gs.idx * 4) << 16)
-         | (get_byte(m.raw, 7 + gs.idx * 4) << 8)
-         | get_byte(m.raw, 8 + gs.idx * 4) AS entry_off
-) off
-CROSS JOIN LATERAL (
-    SELECT (get_byte(m.raw, off.entry_off) << 24)
-         | (get_byte(m.raw, off.entry_off + 1) << 16)
-         | (get_byte(m.raw, off.entry_off + 2) << 8)
-         | get_byte(m.raw, off.entry_off + 3) AS name_len
-) len
-CROSS JOIN LATERAL (
-    SELECT convert_from(substring(m.raw FROM (off.entry_off + 5) FOR len.name_len), 'UTF8') AS prop_key
-) k
-CROSS JOIN LATERAL (
-    SELECT gql.get_property_scalar(t.properties, k.prop_key) AS val
-) u
-ORDER BY t.id::bigint, k.prop_key COLLATE "C"
-`, schemaIdent, tableName)
+    page.dst_id,
+    page.src_namespace,
+    page.src_key,
+    page.labels,
+    p.prop_key,
+    p.tag,
+    p.bool_val,
+    p.i64_val,
+    p.f64_bytes,
+    p.utf8_bytes,
+    p.exact_text,
+    p.exact_scale
+FROM page
+%s
+ORDER BY page.dst_id ASC, p.prop_key COLLATE "C" ASC
+`, schemaIdent, targetPageSize, lateralUnpackPropsSQL)
 
-	rows, err := pool.Query(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("unpack properties from %s.%s: %w", schemaIdent, tableName, err)
-	}
-	defer rows.Close()
+	var lastDstID int64
+	var totalNodes int64
 
-	out := make(map[int64]map[string]canonicalScalar)
-	for rows.Next() {
-		var entityID int64
-		var propKey string
-		var tag int
-		var boolVal *bool
-		var i64Val *int64
-		var f64Bytes []byte
-		var utf8Bytes []byte
-		var exactText *string
-		var exactScale *int32
-
-		if err := rows.Scan(
-			&entityID,
-			&propKey,
-			&tag,
-			&boolVal,
-			&i64Val,
-			&f64Bytes,
-			&utf8Bytes,
-			&exactText,
-			&exactScale,
-		); err != nil {
-			return nil, fmt.Errorf("scan unpacked property from %s.%s: %w", schemaIdent, tableName, err)
+	for {
+		rows, err := pool.Query(ctx, query, jobID, lastDstID)
+		if err != nil {
+			return totalNodes, fmt.Errorf("stream target nodes from %s.nodes: %w", schemaIdent, err)
 		}
 
-		m := out[entityID]
-		if m == nil {
-			m = make(map[string]canonicalScalar)
-			out[entityID] = m
+		var pageNodes int64
+		var hasCur bool
+		var curDstID int64
+		var curSrcKey []byte
+		var curLabels []string
+		var curProps map[string]canonicalScalar
+
+		flushNode := func() {
+			if !hasCur {
+				return
+			}
+			pageNodes++
+			totalNodes++
+			lastDstID = curDstID
+			tier1.TargetNodeProps += int64(len(curProps))
+			tier1.TargetNodeLabelsHist[formatLabelsHistKey(curLabels)]++
+			dstNodeHasher.Add(canonicalNodeSignature(curSrcKey, curLabels, curProps))
+			kStr := string(curSrcKey)
+			if _, ok := sampledSourceNodes[kStr]; ok {
+				sampledTargetNodes[kStr] = sampledTargetNode{
+					Labels:     curLabels,
+					Properties: curProps,
+				}
+			}
 		}
 
-		var cs canonicalScalar
-		cs.Tag = tag
-		switch tag {
-		case 0:
-		case 17:
-			if boolVal != nil {
-				cs.Bool = *boolVal
+		for rows.Next() {
+			var dstID int64
+			var srcNS int16
+			var srcKey []byte
+			var labels []string
+			var propKey *string
+			var tag *int
+			var boolVal *bool
+			var i64Val *int64
+			var f64Bytes []byte
+			var utf8Bytes []byte
+			var exactText *string
+			var exactScale *int32
+
+			if err := rows.Scan(
+				&dstID,
+				&srcNS,
+				&srcKey,
+				&labels,
+				&propKey,
+				&tag,
+				&boolVal,
+				&i64Val,
+				&f64Bytes,
+				&utf8Bytes,
+				&exactText,
+				&exactScale,
+			); err != nil {
+				rows.Close()
+				return totalNodes, fmt.Errorf("scan streamed target node from %s.nodes: %w", schemaIdent, err)
 			}
-		case 18:
-			if i64Val != nil {
-				cs.Int64 = *i64Val
+
+			if !hasCur || dstID != curDstID {
+				flushNode()
+				hasCur = true
+				curDstID = dstID
+				curSrcKey = append([]byte(nil), srcKey...)
+				if labels == nil {
+					curLabels = []string{}
+				} else {
+					curLabels = append([]string(nil), labels...)
+				}
+				curProps = make(map[string]canonicalScalar)
 			}
-		case 19:
-			if len(f64Bytes) == 8 {
-				cs.FloatBits = binary.BigEndian.Uint64(f64Bytes)
+
+			if propKey != nil && tag != nil {
+				cs, err := decodeUnpackedScalar(
+					schemaIdent,
+					"nodes",
+					dstID,
+					*propKey,
+					*tag,
+					boolVal,
+					i64Val,
+					f64Bytes,
+					utf8Bytes,
+					exactText,
+					exactScale,
+				)
+				if err != nil {
+					rows.Close()
+					return totalNodes, err
+				}
+				curProps[*propKey] = cs
 			}
-		case 20:
-			cs.UTF8Bytes = append([]byte(nil), utf8Bytes...)
-		case 21:
-			if exactText != nil {
-				cs.ExactText = *exactText
-			}
-			if exactScale != nil {
-				cs.ExactScale = *exactScale
-			}
-		default:
-			return nil, fmt.Errorf("unexpected property scalar tag %d on %s.%s id=%d key=%q", tag, schemaIdent, tableName, entityID, propKey)
 		}
-		m[propKey] = cs
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return totalNodes, fmt.Errorf("iterate streamed target nodes from %s.nodes: %w", schemaIdent, err)
+		}
+		rows.Close()
+		flushNode()
+
+		if pageNodes < targetPageSize {
+			break
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate unpacked properties from %s.%s: %w", schemaIdent, tableName, err)
+
+	return totalNodes, nil
+}
+
+func streamTargetEdges(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	schemaIdent string,
+	jobID string,
+	dstEdgeHasher *diskMultisetDigest,
+	tier1 *Tier1Result,
+	degreeSampleIDs map[string]int64,
+	dstSampleDegrees map[string]int64,
+	sampledEdgeLookup map[sampledEdgeKey]bool,
+	sampledTargetEdgeCandidates map[sampledEdgeKey][]map[string]canonicalScalar,
+) (int64, error) {
+	query := fmt.Sprintf(`
+WITH page AS (
+    SELECT e.id::bigint AS dst_id,
+           e.source::bigint AS src_dst_id,
+           e.target::bigint AS tgt_dst_id,
+           ms.src_namespace AS from_ns,
+           ms.src_key AS from_key,
+           mt.src_namespace AS to_ns,
+           mt.src_key AS to_key,
+           e.label,
+           e.directed,
+           e.properties
+    FROM %s.edges e
+    JOIN pgt_meta.id_map ms ON ms.job_id = $1::uuid AND ms.dst_node_id = e.source::bigint
+    JOIN pgt_meta.id_map mt ON mt.job_id = $1::uuid AND mt.dst_node_id = e.target::bigint
+    WHERE e.id::bigint > $2
+    ORDER BY e.id::bigint ASC
+    LIMIT %d
+)
+SELECT
+    page.dst_id,
+    page.src_dst_id,
+    page.tgt_dst_id,
+    page.from_ns,
+    page.from_key,
+    page.to_ns,
+    page.to_key,
+    page.label,
+    page.directed,
+    p.prop_key,
+    p.tag,
+    p.bool_val,
+    p.i64_val,
+    p.f64_bytes,
+    p.utf8_bytes,
+    p.exact_text,
+    p.exact_scale
+FROM page
+%s
+ORDER BY page.dst_id ASC, p.prop_key COLLATE "C" ASC
+`, schemaIdent, targetPageSize, lateralUnpackPropsSQL)
+
+	var lastDstID int64
+	var totalEdges int64
+
+	for {
+		rows, err := pool.Query(ctx, query, jobID, lastDstID)
+		if err != nil {
+			return totalEdges, fmt.Errorf("stream target edges from %s.edges: %w", schemaIdent, err)
+		}
+
+		var pageEdges int64
+		var hasCur bool
+		var curDstID int64
+		var curFromKey []byte
+		var curToKey []byte
+		var curLabel string
+		var curDirected bool
+		var curProps map[string]canonicalScalar
+
+		flushEdge := func() {
+			if !hasCur {
+				return
+			}
+			pageEdges++
+			totalEdges++
+			lastDstID = curDstID
+			tier1.TargetEdgeProps += int64(len(curProps))
+			tier1.TargetEdgeLabelsHist[curLabel]++
+			dstEdgeHasher.Add(canonicalEdgeSignature(curFromKey, curToKey, curLabel, curDirected, curProps))
+
+			fromStr := string(curFromKey)
+			toStr := string(curToKey)
+			if _, ok := degreeSampleIDs[fromStr]; ok {
+				dstSampleDegrees[fromStr]++
+			}
+			if _, ok := degreeSampleIDs[toStr]; ok {
+				dstSampleDegrees[toStr]++
+			}
+
+			ek := sampledEdgeKey{
+				FromKeyStr: fromStr,
+				ToKeyStr:   toStr,
+				Label:      curLabel,
+				Directed:   curDirected,
+			}
+			if sampledEdgeLookup[ek] {
+				sampledTargetEdgeCandidates[ek] = append(sampledTargetEdgeCandidates[ek], curProps)
+			}
+		}
+
+		for rows.Next() {
+			var dstID, srcDstID, tgtDstID int64
+			var fromNS, toNS int16
+			var fromKey, toKey []byte
+			var label string
+			var directed bool
+			var propKey *string
+			var tag *int
+			var boolVal *bool
+			var i64Val *int64
+			var f64Bytes []byte
+			var utf8Bytes []byte
+			var exactText *string
+			var exactScale *int32
+
+			if err := rows.Scan(
+				&dstID,
+				&srcDstID,
+				&tgtDstID,
+				&fromNS,
+				&fromKey,
+				&toNS,
+				&toKey,
+				&label,
+				&directed,
+				&propKey,
+				&tag,
+				&boolVal,
+				&i64Val,
+				&f64Bytes,
+				&utf8Bytes,
+				&exactText,
+				&exactScale,
+			); err != nil {
+				rows.Close()
+				return totalEdges, fmt.Errorf("scan streamed target edge from %s.edges: %w", schemaIdent, err)
+			}
+
+			if !hasCur || dstID != curDstID {
+				flushEdge()
+				hasCur = true
+				curDstID = dstID
+				curFromKey = append([]byte(nil), fromKey...)
+				curToKey = append([]byte(nil), toKey...)
+				curLabel = label
+				curDirected = directed
+				curProps = make(map[string]canonicalScalar)
+			}
+
+			if propKey != nil && tag != nil {
+				cs, err := decodeUnpackedScalar(
+					schemaIdent,
+					"edges",
+					dstID,
+					*propKey,
+					*tag,
+					boolVal,
+					i64Val,
+					f64Bytes,
+					utf8Bytes,
+					exactText,
+					exactScale,
+				)
+				if err != nil {
+					rows.Close()
+					return totalEdges, err
+				}
+				curProps[*propKey] = cs
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return totalEdges, fmt.Errorf("iterate streamed target edges from %s.edges: %w", schemaIdent, err)
+		}
+		rows.Close()
+		flushEdge()
+
+		if pageEdges < targetPageSize {
+			break
+		}
 	}
-	return out, nil
+
+	return totalEdges, nil
 }
 
 func formatLabelsHistKey(labels []string) string {
@@ -858,4 +1484,11 @@ func absInt64(v int64) int64 {
 		return -v
 	}
 	return v
+}
+
+func minInt64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
 }

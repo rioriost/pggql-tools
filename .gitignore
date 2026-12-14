@@ -11,3 +11,6 @@
 coverage.out
 /tmp/
 /tools/__pycache__/
+/production-simulation/results/.work/
+/production-simulation/results/**/fixtures/**/nodes/
+/production-simulation/results/**/fixtures/**/edges/

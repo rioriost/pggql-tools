@@ -162,6 +162,11 @@ func PreflightAndEnsureShadowGraph(ctx context.Context, pool *pgxpool.Pool, targ
 	}
 	info.StorageSchema = storageSchema
 
+	schemaIdent := pgx.Identifier{storageSchema}.Sanitize()
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`ALTER SEQUENCE %s.id_seq CACHE 4096`, schemaIdent)); err != nil {
+		return nil, fmt.Errorf("alter sequence %s.id_seq cache: %w", storageSchema, err)
+	}
+
 	var checkOK bool
 	var storageVersion string
 	const verifyStorageSQL = `SELECT gql._check_graph($1, false), gql._graph_storage_version($1)`
@@ -317,6 +322,12 @@ JOIN numbered_ids i USING (rn)
 `, schemaIdent)
 		if _, err := tx.Exec(ctx, reserveSQL); err != nil {
 			return false, fmt.Errorf("reserve node IDs in %s._ids (batch %d): %w", storageSchema, batch.Seq, err)
+		}
+
+		if batch.Seq == 1 {
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`ANALYZE %s._ids`, schemaIdent)); err != nil {
+				return false, fmt.Errorf("analyze %s._ids (batch %d): %w", storageSchema, batch.Seq, err)
+			}
 		}
 
 		// Step 2: Single set-based CTE inserting into <storageSchema>.nodes and pgt_meta.id_map.

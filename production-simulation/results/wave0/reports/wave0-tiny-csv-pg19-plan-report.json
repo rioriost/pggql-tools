@@ -1,0 +1,25 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "plan",
+  "planHash": "b43bfb55e95a7a32f6b3d06d02a44d080b43a3604664cc8c4a21728e5abd6b8a",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T00:18:30Z",
+  "sourceKind": "csv",
+  "dataset": "prodsim-csv",
+  "snapshot": "seed-20260829",
+  "sourceFingerprint": "db124be7d1bec0f61ab70024e3f96afa92eae374c1a016b778319886dbb6add0",
+  "targetGraph": "w0_csv_pg19",
+  "estimatedNodes": 160,
+  "estimatedEdges": 400,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 190000,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "w0_csv_pg19",
+    "storageSchema": "",
+    "targetGraph": "w0_csv_pg19",
+    "walLevel": "replica"
+  },
+  "planPath": "/Users/rifujita/Git_Managed/pggql-tools/production-simulation/results/wave0/reports/wave0-tiny-csv-pg19-plan.json"
+}
