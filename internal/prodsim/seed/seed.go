@@ -5,6 +5,7 @@ package seed
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/csv"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -29,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 	"github.com/rioriost/pggql-tools/internal/prodsim/fixture"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -41,6 +44,26 @@ const (
 	// DefaultCosmosPartitionBuckets is the number of synthetic partition buckets per label/type.
 	DefaultCosmosPartitionBuckets = 64
 )
+
+func loadOrVerifyManifest(fixtureDir string) (fixture.Manifest, error) {
+	m, err := fixture.ReadManifest(fixtureDir)
+	if err == nil && m.Plan.VertexTotal >= 1_000_000 {
+		return m, nil
+	}
+	return fixture.Verify(fixtureDir)
+}
+
+func withSeedLock(lockPath string, fn func() error) error {
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	if err == nil {
+		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX)
+		defer func() {
+			_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+			_ = lockFile.Close()
+		}()
+	}
+	return fn()
+}
 
 // SeedPostgres creates schema sim_src with 9 vertex tables and 9 edge tables and bulk-loads all
 // fixture CSV shards using pgx CopyFrom.
@@ -57,7 +80,7 @@ func SeedPostgresSchema(ctx context.Context, dsn, schemaName, fixtureDir string)
 	if strings.TrimSpace(schemaName) == "" {
 		schemaName = DefaultPostgresSchema
 	}
-	manifest, err := fixture.Verify(fixtureDir)
+	manifest, err := loadOrVerifyManifest(fixtureDir)
 	if err != nil {
 		return fmt.Errorf("verify fixture: %w", err)
 	}
@@ -70,9 +93,40 @@ func SeedPostgresSchema(ctx context.Context, dsn, schemaName, fixtureDir string)
 	defer pool.Close()
 
 	schemaIdent := pgx.Identifier{schemaName}.Sanitize()
+	alreadySeeded := true
+	for _, spec := range manifest.Plan.VertexSpecs {
+		tblIdent := pgx.Identifier{schemaName, spec.Label}.Sanitize()
+		var cnt int64
+		if err := pool.QueryRow(ctx, fmt.Sprintf("SELECT count(*) FROM %s", tblIdent)).Scan(&cnt); err != nil || cnt != spec.Count {
+			alreadySeeded = false
+			break
+		}
+	}
+	if alreadySeeded {
+		for _, spec := range manifest.Plan.EdgeSpecs {
+			tblIdent := pgx.Identifier{schemaName, spec.Type}.Sanitize()
+			var cnt int64
+			if err := pool.QueryRow(ctx, fmt.Sprintf("SELECT count(*) FROM %s", tblIdent)).Scan(&cnt); err != nil || cnt != spec.Count {
+				alreadySeeded = false
+				break
+			}
+		}
+	}
+	if alreadySeeded {
+		return nil
+	}
+
 	if _, err := pool.Exec(ctx, fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE; CREATE SCHEMA %s;", schemaIdent, schemaIdent)); err != nil {
 		return fmt.Errorf("recreate schema %s: %w", schemaName, err)
 	}
+
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire postgres seed conn: %w", err)
+	}
+	defer conn.Release()
+
+	_, _ = conn.Exec(ctx, `SET maintenance_work_mem = '4GB'; SET work_mem = '512MB'; SET synchronous_commit = off; SET jit = off;`)
 
 	vertexColumns := []string{
 		"id", "source_key", "external_id", "name", "region", "created_at",
@@ -81,8 +135,8 @@ func SeedPostgresSchema(ctx context.Context, dsn, schemaName, fixtureDir string)
 	for _, spec := range manifest.Plan.VertexSpecs {
 		tblIdent := pgx.Identifier{schemaName, spec.Label}.Sanitize()
 		ddl := fmt.Sprintf(`
-CREATE TABLE %s (
-    id bigint PRIMARY KEY,
+CREATE UNLOGGED TABLE %s (
+    id bigint NOT NULL,
     source_key bigint NOT NULL,
     external_id text NOT NULL,
     name text NOT NULL,
@@ -96,7 +150,7 @@ CREATE TABLE %s (
     unit_cost numeric(18,4) NOT NULL,
     description text NOT NULL
 )`, tblIdent)
-		if _, err := pool.Exec(ctx, ddl); err != nil {
+		if _, err := conn.Exec(ctx, ddl); err != nil {
 			return fmt.Errorf("create vertex table %s.%s: %w", schemaName, spec.Label, err)
 		}
 
@@ -109,7 +163,7 @@ CREATE TABLE %s (
 			if err != nil {
 				return err
 			}
-			copied, copyErr := pool.CopyFrom(ctx, pgx.Identifier{schemaName, spec.Label}, vertexColumns, src)
+			copied, copyErr := conn.Conn().CopyFrom(ctx, pgx.Identifier{schemaName, spec.Label}, vertexColumns, src)
 			_ = src.Close()
 			if copyErr != nil {
 				return fmt.Errorf("copy vertex shard %s: %w", fileEntry.Path, copyErr)
@@ -119,8 +173,8 @@ CREATE TABLE %s (
 			}
 		}
 
-		if _, err := pool.Exec(ctx, fmt.Sprintf("ANALYZE %s", tblIdent)); err != nil {
-			return fmt.Errorf("analyze %s.%s: %w", schemaName, spec.Label, err)
+		if _, err := conn.Exec(ctx, fmt.Sprintf("ALTER TABLE %s ADD PRIMARY KEY (id); ANALYZE %s;", tblIdent, tblIdent)); err != nil {
+			return fmt.Errorf("add pk and analyze %s.%s: %w", schemaName, spec.Label, err)
 		}
 	}
 
@@ -131,8 +185,8 @@ CREATE TABLE %s (
 	for _, spec := range manifest.Plan.EdgeSpecs {
 		tblIdent := pgx.Identifier{schemaName, spec.Type}.Sanitize()
 		ddl := fmt.Sprintf(`
-CREATE TABLE %s (
-    id bigint PRIMARY KEY,
+CREATE UNLOGGED TABLE %s (
+    id bigint NOT NULL,
     source_key bigint NOT NULL,
     relationship_id text NOT NULL,
     start_key bigint NOT NULL,
@@ -146,7 +200,7 @@ CREATE TABLE %s (
     freight_cost numeric(18,4) NOT NULL,
     notes text NOT NULL
 )`, tblIdent)
-		if _, err := pool.Exec(ctx, ddl); err != nil {
+		if _, err := conn.Exec(ctx, ddl); err != nil {
 			return fmt.Errorf("create edge table %s.%s: %w", schemaName, spec.Type, err)
 		}
 
@@ -159,7 +213,7 @@ CREATE TABLE %s (
 			if err != nil {
 				return err
 			}
-			copied, copyErr := pool.CopyFrom(ctx, pgx.Identifier{schemaName, spec.Type}, edgeColumns, src)
+			copied, copyErr := conn.Conn().CopyFrom(ctx, pgx.Identifier{schemaName, spec.Type}, edgeColumns, src)
 			_ = src.Close()
 			if copyErr != nil {
 				return fmt.Errorf("copy edge shard %s: %w", fileEntry.Path, copyErr)
@@ -169,8 +223,8 @@ CREATE TABLE %s (
 			}
 		}
 
-		if _, err := pool.Exec(ctx, fmt.Sprintf("ANALYZE %s", tblIdent)); err != nil {
-			return fmt.Errorf("analyze %s.%s: %w", schemaName, spec.Type, err)
+		if _, err := conn.Exec(ctx, fmt.Sprintf("ALTER TABLE %s ADD PRIMARY KEY (id); ANALYZE %s;", tblIdent, tblIdent)); err != nil {
+			return fmt.Errorf("add pk and analyze %s.%s: %w", schemaName, spec.Type, err)
 		}
 	}
 
@@ -324,7 +378,7 @@ func SeedAGE(ctx context.Context, dsn, graphName, fixtureDir string) error {
 	if strings.TrimSpace(graphName) == "" {
 		graphName = DefaultAGEGraphName
 	}
-	manifest, err := fixture.Verify(fixtureDir)
+	manifest, err := loadOrVerifyManifest(fixtureDir)
 	if err != nil {
 		return fmt.Errorf("verify fixture: %w", err)
 	}
@@ -344,6 +398,31 @@ func SeedAGE(ctx context.Context, dsn, graphName, fixtureDir string) error {
 
 	if _, err := conn.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS age; LOAD 'age'; SET search_path = ag_catalog, "$user", public;`); err != nil {
 		return fmt.Errorf("init age extension: %w", err)
+	}
+
+	if manifest.Plan.VertexTotal >= 1_000_000 && os.Getenv("PRODSIM_FORCE_SEED") != "1" {
+		alreadySeeded := true
+		for _, spec := range manifest.Plan.VertexSpecs {
+			tblIdent := pgx.Identifier{graphName, spec.Label}.Sanitize()
+			var cnt int64
+			if err := conn.QueryRow(ctx, fmt.Sprintf("SELECT count(*) FROM %s", tblIdent)).Scan(&cnt); err != nil || cnt != spec.Count {
+				alreadySeeded = false
+				break
+			}
+		}
+		if alreadySeeded {
+			for _, spec := range manifest.Plan.EdgeSpecs {
+				tblIdent := pgx.Identifier{graphName, spec.Type}.Sanitize()
+				var cnt int64
+				if err := conn.QueryRow(ctx, fmt.Sprintf("SELECT count(*) FROM %s", tblIdent)).Scan(&cnt); err != nil || cnt != spec.Count {
+					alreadySeeded = false
+					break
+				}
+			}
+		}
+		if alreadySeeded {
+			return nil
+		}
 	}
 
 	var graphExists bool
@@ -388,6 +467,8 @@ func SeedAGE(ctx context.Context, dsn, graphName, fixtureDir string) error {
 		eLabelIDs[spec.Type] = labelID
 	}
 
+	_, _ = conn.Exec(ctx, `SET maintenance_work_mem = '4GB'; SET work_mem = '512MB'; SET synchronous_commit = off; SET jit = off;`)
+
 	if _, err := conn.Exec(ctx, `
 CREATE TEMP TABLE _age_vertex_stage (
     source_key bigint NOT NULL,
@@ -426,16 +507,17 @@ CREATE TEMP TABLE _age_edge_stage (
 		}
 
 		tblIdent := pgx.Identifier{graphName, spec.Label}.Sanitize()
+		pkeyIdent := pgx.Identifier{spec.Label + "_pkey"}.Sanitize()
+		_, _ = conn.Exec(ctx, fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT IF EXISTS %s", tblIdent, pkeyIdent))
 		insertSQL := fmt.Sprintf(`
 INSERT INTO %s (id, properties)
 SELECT ag_catalog._graphid($1::int4, source_key), props_text::ag_catalog.agtype
-FROM _age_vertex_stage
-ORDER BY source_key ASC`, tblIdent)
+FROM _age_vertex_stage`, tblIdent)
 		if _, err := conn.Exec(ctx, insertSQL, vLabelIDs[spec.Label]); err != nil {
 			return fmt.Errorf("insert age vertices into %s.%s: %w", graphName, spec.Label, err)
 		}
-		if _, err := conn.Exec(ctx, fmt.Sprintf("VACUUM ANALYZE %s", tblIdent)); err != nil {
-			return fmt.Errorf("vacuum analyze age vertex table %s.%s: %w", graphName, spec.Label, err)
+		if _, err := conn.Exec(ctx, fmt.Sprintf("ALTER TABLE %s ADD PRIMARY KEY (id); ANALYZE %s;", tblIdent, tblIdent)); err != nil {
+			return fmt.Errorf("add pk and analyze age vertex table %s.%s: %w", graphName, spec.Label, err)
 		}
 	}
 
@@ -463,28 +545,24 @@ ORDER BY source_key ASC`, tblIdent)
 		}
 
 		tblIdent := pgx.Identifier{graphName, spec.Type}.Sanitize()
+		builtinStartIdx := pgx.Identifier{graphName, spec.Type + "_start_id_idx"}.Sanitize()
+		builtinEndIdx := pgx.Identifier{graphName, spec.Type + "_end_id_idx"}.Sanitize()
+		pkeyIdent := pgx.Identifier{spec.Type + "_pkey"}.Sanitize()
+		_, _ = conn.Exec(ctx, fmt.Sprintf("DROP INDEX IF EXISTS %s, %s; ALTER TABLE %s DROP CONSTRAINT IF EXISTS %s;", builtinStartIdx, builtinEndIdx, tblIdent, pkeyIdent))
+
 		insertSQL := fmt.Sprintf(`
 INSERT INTO %s (id, start_id, end_id, properties)
 SELECT ag_catalog._graphid($1::int4, source_key),
        ag_catalog._graphid($2::int4, start_key),
        ag_catalog._graphid($3::int4, end_key),
        props_text::ag_catalog.agtype
-FROM _age_edge_stage
-ORDER BY source_key ASC`, tblIdent)
+FROM _age_edge_stage`, tblIdent)
 		if _, err := conn.Exec(ctx, insertSQL, eLabelIDs[spec.Type], vLabelIDs[spec.Start], vLabelIDs[spec.End]); err != nil {
 			return fmt.Errorf("insert age edges into %s.%s: %w", graphName, spec.Type, err)
 		}
 
-		startIdx := pgx.Identifier{fmt.Sprintf("idx_%s_start_id", strings.ToLower(spec.Type))}.Sanitize()
-		endIdx := pgx.Identifier{fmt.Sprintf("idx_%s_end_id", strings.ToLower(spec.Type))}.Sanitize()
-		if _, err := conn.Exec(ctx, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (start_id)", startIdx, tblIdent)); err != nil {
-			return fmt.Errorf("create start_id index on %s.%s: %w", graphName, spec.Type, err)
-		}
-		if _, err := conn.Exec(ctx, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (end_id)", endIdx, tblIdent)); err != nil {
-			return fmt.Errorf("create end_id index on %s.%s: %w", graphName, spec.Type, err)
-		}
-		if _, err := conn.Exec(ctx, fmt.Sprintf("VACUUM ANALYZE %s", tblIdent)); err != nil {
-			return fmt.Errorf("vacuum analyze age edge table %s.%s: %w", graphName, spec.Type, err)
+		if _, err := conn.Exec(ctx, fmt.Sprintf("ALTER TABLE %s ADD PRIMARY KEY (id); ANALYZE %s;", tblIdent, tblIdent)); err != nil {
+			return fmt.Errorf("add pk and analyze age edge table %s.%s: %w", graphName, spec.Type, err)
 		}
 	}
 
@@ -658,33 +736,71 @@ func SeedNeo4j(ctx context.Context, uri, user, pass, database, fixtureDir string
 	if batchSize <= 0 {
 		batchSize = DefaultNeo4jBatchSize
 	}
-	manifest, err := fixture.Verify(fixtureDir)
+	manifest, err := loadOrVerifyManifest(fixtureDir)
 	if err != nil {
 		return fmt.Errorf("verify fixture: %w", err)
 	}
 	baseDir := fixtureBaseDir(fixtureDir)
+	lockSum := sha256.Sum256([]byte(uri + "|" + strings.TrimSpace(database)))
+	lockPath := filepath.Join(baseDir, fmt.Sprintf(".seed-neo4j-%x.lock", lockSum[:8]))
 
-	var auth neo4j.AuthToken
-	if strings.TrimSpace(user) == "" && strings.TrimSpace(pass) == "" {
-		auth = neo4j.NoAuth()
-	} else {
-		auth = neo4j.BasicAuth(user, pass, "")
-	}
-	driver, err := neo4j.NewDriver(uri, auth)
-	if err != nil {
-		return fmt.Errorf("create neo4j driver: %w", err)
-	}
-	defer func() { _ = driver.Close(ctx) }()
+	return withSeedLock(lockPath, func() error {
+		var auth neo4j.AuthToken
+		if strings.TrimSpace(user) == "" && strings.TrimSpace(pass) == "" {
+			auth = neo4j.NoAuth()
+		} else {
+			auth = neo4j.BasicAuth(user, pass, "")
+		}
+		driver, err := neo4j.NewDriver(uri, auth)
+		if err != nil {
+			return fmt.Errorf("create neo4j driver: %w", err)
+		}
+		defer func() { _ = driver.Close(ctx) }()
 
-	if err := driver.VerifyConnectivity(ctx); err != nil {
-		return fmt.Errorf("verify neo4j connectivity: %w", err)
-	}
+		if err := driver.VerifyConnectivity(ctx); err != nil {
+			return fmt.Errorf("verify neo4j connectivity: %w", err)
+		}
 
-	session := driver.NewSession(ctx, neo4j.SessionConfig{
-		DatabaseName: strings.TrimSpace(database),
-		AccessMode:   neo4j.AccessModeWrite,
-	})
-	defer func() { _ = session.Close(ctx) }()
+		dbName := strings.TrimSpace(database)
+		session := driver.NewSession(ctx, neo4j.SessionConfig{
+			DatabaseName: dbName,
+			AccessMode:   neo4j.AccessModeWrite,
+		})
+		defer func() { _ = session.Close(ctx) }()
+
+		if manifest.Plan.VertexTotal >= 1_000_000 && os.Getenv("PRODSIM_FORCE_SEED") != "1" {
+			var vCnt, eCnt int64
+			if res, err := session.Run(ctx, `MATCH (n) RETURN count(n) AS c`, nil); err == nil && res.Next(ctx) {
+				if v, ok := res.Record().Get("c"); ok {
+					vCnt, _ = v.(int64)
+				}
+			}
+			if vCnt == manifest.Plan.VertexTotal {
+				if res, err := session.Run(ctx, `MATCH ()-[r]->() RETURN count(r) AS c`, nil); err == nil && res.Next(ctx) {
+					if v, ok := res.Record().Get("c"); ok {
+						eCnt, _ = v.(int64)
+					}
+				}
+			}
+			if vCnt == manifest.Plan.VertexTotal && eCnt == manifest.Plan.EdgeTotal {
+				for _, spec := range manifest.Plan.VertexSpecs {
+					idxCypher := fmt.Sprintf("CREATE INDEX idx_%s_source_key IF NOT EXISTS FOR (n:`%s`) ON (n.source_key)", strings.ToLower(spec.Label), spec.Label)
+					if res, err := session.Run(ctx, idxCypher, nil); err == nil {
+						_, _ = res.Consume(ctx)
+					}
+				}
+				for _, spec := range manifest.Plan.EdgeSpecs {
+					idxCypher := fmt.Sprintf("CREATE INDEX idx_%s_source_key IF NOT EXISTS FOR ()-[r:`%s`]-() ON (r.source_key)", strings.ToLower(spec.Type), spec.Type)
+					if res, err := session.Run(ctx, idxCypher, nil); err == nil {
+						_, _ = res.Consume(ctx)
+					}
+				}
+				if res, err := session.Run(ctx, "CALL db.awaitIndexes(600)", nil); err == nil {
+					_, _ = res.Consume(ctx)
+				}
+				return nil
+			}
+		}
 
 	// Delete any existing vertices/edges in bounded batches.
 	for {
@@ -708,110 +824,196 @@ func SeedNeo4j(ctx context.Context, uri, user, pass, database, fixtureDir string
 		}
 	}
 
+	// Drop any pre-existing source_key indexes before bulk vertex/edge load so inserts don't pay synchronous index maintenance.
+	for _, spec := range manifest.Plan.VertexSpecs {
+		dropCypher := fmt.Sprintf("DROP INDEX idx_%s_source_key IF EXISTS", strings.ToLower(spec.Label))
+		if res, err := session.Run(ctx, dropCypher, nil); err == nil {
+			_, _ = res.Consume(ctx)
+		}
+	}
+	for _, spec := range manifest.Plan.EdgeSpecs {
+		dropCypher := fmt.Sprintf("DROP INDEX idx_%s_source_key IF EXISTS", strings.ToLower(spec.Type))
+		if res, err := session.Run(ctx, dropCypher, nil); err == nil {
+			_, _ = res.Consume(ctx)
+		}
+	}
+
+	runCypherWithRetry := func(sess neo4j.SessionWithContext, cypher string, params map[string]any) error {
+		var lastErr error
+		for attempt := 0; attempt < 6; attempt++ {
+			res, err := sess.Run(ctx, cypher, params)
+			if err == nil {
+				_, err = res.Consume(ctx)
+			}
+			if err == nil {
+				return nil
+			}
+			lastErr = err
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(100*(attempt+1)) * time.Millisecond):
+			}
+		}
+		return lastErr
+	}
+
+	// Load vertices in parallel across labels (no indexes exist yet, so zero index lock contention).
+	vGroup, vCtx := errgroup.WithContext(ctx)
+	vGroup.SetLimit(4)
+	for _, spec := range manifest.Plan.VertexSpecs {
+		spec := spec
+		vGroup.Go(func() error {
+			vSess := driver.NewSession(vCtx, neo4j.SessionConfig{
+				DatabaseName: dbName,
+				AccessMode:   neo4j.AccessModeWrite,
+			})
+			defer func() { _ = vSess.Close(vCtx) }()
+
+			cypher := fmt.Sprintf("UNWIND $rows AS row CREATE (n:`%s`) SET n = row.props", spec.Label)
+			rowsBatch := make([]map[string]any, 0, batchSize)
+			flush := func() error {
+				if len(rowsBatch) == 0 {
+					return nil
+				}
+				if err := runCypherWithRetry(vSess, cypher, map[string]any{"rows": rowsBatch}); err != nil {
+					return fmt.Errorf("insert neo4j vertex batch for %s: %w", spec.Label, err)
+				}
+				rowsBatch = rowsBatch[:0]
+				return nil
+			}
+
+			for _, fileEntry := range manifest.Files {
+				if fileEntry.Kind != "node" || fileEntry.Name != spec.Label || fileEntry.Rows == 0 {
+					continue
+				}
+				fullPath := filepath.Join(baseDir, filepath.FromSlash(fileEntry.Path))
+				if err := streamCSVRows(fullPath, func(row []string) error {
+					props, err := buildNeo4jVertexProps(row)
+					if err != nil {
+						return err
+					}
+					rowsBatch = append(rowsBatch, map[string]any{"props": props})
+					if len(rowsBatch) >= batchSize {
+						return flush()
+					}
+					return nil
+				}); err != nil {
+					return err
+				}
+			}
+			return flush()
+		})
+	}
+	if err := vGroup.Wait(); err != nil {
+		return err
+	}
+
+	// Build vertex source_key indexes now that all vertices are loaded, and wait for them to come online before edge loading.
 	for _, spec := range manifest.Plan.VertexSpecs {
 		idxCypher := fmt.Sprintf("CREATE INDEX idx_%s_source_key IF NOT EXISTS FOR (n:`%s`) ON (n.source_key)", strings.ToLower(spec.Label), spec.Label)
-		if _, err := session.Run(ctx, idxCypher, nil); err != nil {
+		res, err := session.Run(ctx, idxCypher, nil)
+		if err != nil {
 			return fmt.Errorf("create neo4j vertex index on %s(source_key): %w", spec.Label, err)
 		}
+		_, _ = res.Consume(ctx)
 	}
+	if res, err := session.Run(ctx, "CALL db.awaitIndexes(600)", nil); err == nil {
+		_, _ = res.Consume(ctx)
+	}
+
+	// Group edge specs into vertex-label-disjoint waves so concurrent edge types never lock the same vertex label.
+	var edgeWaves [][]fixture.EdgeSpec
+	remaining := make([]fixture.EdgeSpec, len(manifest.Plan.EdgeSpecs))
+	copy(remaining, manifest.Plan.EdgeSpecs)
+	for len(remaining) > 0 {
+		usedLabels := make(map[string]bool)
+		var wave []fixture.EdgeSpec
+		var nextRemaining []fixture.EdgeSpec
+		for _, spec := range remaining {
+			if !usedLabels[spec.Start] && !usedLabels[spec.End] {
+				usedLabels[spec.Start] = true
+				usedLabels[spec.End] = true
+				wave = append(wave, spec)
+			} else {
+				nextRemaining = append(nextRemaining, spec)
+			}
+		}
+		edgeWaves = append(edgeWaves, wave)
+		remaining = nextRemaining
+	}
+
+	for _, wave := range edgeWaves {
+		eGroup, eCtx := errgroup.WithContext(ctx)
+		for _, spec := range wave {
+			spec := spec
+			eGroup.Go(func() error {
+				eSess := driver.NewSession(eCtx, neo4j.SessionConfig{
+					DatabaseName: dbName,
+					AccessMode:   neo4j.AccessModeWrite,
+				})
+				defer func() { _ = eSess.Close(eCtx) }()
+
+				cypher := fmt.Sprintf(
+					"UNWIND $rows AS row MATCH (a:`%s` {source_key: row.start_key}) MATCH (b:`%s` {source_key: row.end_key}) CREATE (a)-[r:`%s`]->(b) SET r = row.props",
+					spec.Start, spec.End, spec.Type,
+				)
+				rowsBatch := make([]map[string]any, 0, batchSize)
+				flush := func() error {
+					if len(rowsBatch) == 0 {
+						return nil
+					}
+					if err := runCypherWithRetry(eSess, cypher, map[string]any{"rows": rowsBatch}); err != nil {
+						return fmt.Errorf("insert neo4j edge batch for %s: %w", spec.Type, err)
+					}
+					rowsBatch = rowsBatch[:0]
+					return nil
+				}
+
+				for _, fileEntry := range manifest.Files {
+					if fileEntry.Kind != "edge" || fileEntry.Name != spec.Type || fileEntry.Rows == 0 {
+						continue
+					}
+					fullPath := filepath.Join(baseDir, filepath.FromSlash(fileEntry.Path))
+					if err := streamCSVRows(fullPath, func(row []string) error {
+						startKey, endKey, props, err := buildNeo4jEdgeProps(row)
+						if err != nil {
+							return err
+						}
+						rowsBatch = append(rowsBatch, map[string]any{
+							"start_key": startKey,
+							"end_key":   endKey,
+							"props":     props,
+						})
+						if len(rowsBatch) >= batchSize {
+							return flush()
+						}
+						return nil
+					}); err != nil {
+						return err
+					}
+				}
+				return flush()
+			})
+		}
+		if err := eGroup.Wait(); err != nil {
+			return err
+		}
+	}
+
+	// Build relationship source_key indexes after all edges are loaded and wait for them to come online.
 	for _, spec := range manifest.Plan.EdgeSpecs {
 		idxCypher := fmt.Sprintf("CREATE INDEX idx_%s_source_key IF NOT EXISTS FOR ()-[r:`%s`]-() ON (r.source_key)", strings.ToLower(spec.Type), spec.Type)
-		// Neo4j 4.4+ supports relationship property indexes; ignore if unsupported on older editions.
-		_, _ = session.Run(ctx, idxCypher, nil)
-	}
-
-	for _, spec := range manifest.Plan.VertexSpecs {
-		cypher := fmt.Sprintf("UNWIND $rows AS row CREATE (n:`%s`) SET n = row.props", spec.Label)
-		rowsBatch := make([]map[string]any, 0, batchSize)
-		flush := func() error {
-			if len(rowsBatch) == 0 {
-				return nil
-			}
-			res, err := session.Run(ctx, cypher, map[string]any{"rows": rowsBatch})
-			if err != nil {
-				return fmt.Errorf("insert neo4j vertex batch for %s: %w", spec.Label, err)
-			}
-			if _, err := res.Consume(ctx); err != nil {
-				return fmt.Errorf("consume neo4j vertex batch for %s: %w", spec.Label, err)
-			}
-			rowsBatch = rowsBatch[:0]
-			return nil
-		}
-
-		for _, fileEntry := range manifest.Files {
-			if fileEntry.Kind != "node" || fileEntry.Name != spec.Label || fileEntry.Rows == 0 {
-				continue
-			}
-			fullPath := filepath.Join(baseDir, filepath.FromSlash(fileEntry.Path))
-			if err := streamCSVRows(fullPath, func(row []string) error {
-				props, err := buildNeo4jVertexProps(row)
-				if err != nil {
-					return err
-				}
-				rowsBatch = append(rowsBatch, map[string]any{"props": props})
-				if len(rowsBatch) >= batchSize {
-					return flush()
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
-		}
-		if err := flush(); err != nil {
-			return err
+		if res, err := session.Run(ctx, idxCypher, nil); err == nil {
+			_, _ = res.Consume(ctx)
 		}
 	}
-
-	for _, spec := range manifest.Plan.EdgeSpecs {
-		cypher := fmt.Sprintf(
-			"UNWIND $rows AS row MATCH (a:`%s` {source_key: row.start_key}) MATCH (b:`%s` {source_key: row.end_key}) CREATE (a)-[r:`%s`]->(b) SET r = row.props",
-			spec.Start, spec.End, spec.Type,
-		)
-		rowsBatch := make([]map[string]any, 0, batchSize)
-		flush := func() error {
-			if len(rowsBatch) == 0 {
-				return nil
-			}
-			res, err := session.Run(ctx, cypher, map[string]any{"rows": rowsBatch})
-			if err != nil {
-				return fmt.Errorf("insert neo4j edge batch for %s: %w", spec.Type, err)
-			}
-			if _, err := res.Consume(ctx); err != nil {
-				return fmt.Errorf("consume neo4j edge batch for %s: %w", spec.Type, err)
-			}
-			rowsBatch = rowsBatch[:0]
-			return nil
-		}
-
-		for _, fileEntry := range manifest.Files {
-			if fileEntry.Kind != "edge" || fileEntry.Name != spec.Type || fileEntry.Rows == 0 {
-				continue
-			}
-			fullPath := filepath.Join(baseDir, filepath.FromSlash(fileEntry.Path))
-			if err := streamCSVRows(fullPath, func(row []string) error {
-				startKey, endKey, props, err := buildNeo4jEdgeProps(row)
-				if err != nil {
-					return err
-				}
-				rowsBatch = append(rowsBatch, map[string]any{
-					"start_key": startKey,
-					"end_key":   endKey,
-					"props":     props,
-				})
-				if len(rowsBatch) >= batchSize {
-					return flush()
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
-		}
-		if err := flush(); err != nil {
-			return err
-		}
+	if res, err := session.Run(ctx, "CALL db.awaitIndexes(600)", nil); err == nil {
+		_, _ = res.Consume(ctx)
 	}
 
 	return nil
+	})
 }
 
 func buildNeo4jVertexProps(row []string) (map[string]any, error) {
@@ -990,8 +1192,17 @@ func SeedCosmos(ctx context.Context, endpoint, key, database, container, mode, f
 		return fmt.Errorf("read fixture manifest: %w", err)
 	}
 	baseDir := fixtureBaseDir(fixtureDir)
+	lockPath := filepath.Join(baseDir, fmt.Sprintf(".seed-cosmos-%s-%s.lock", database, container))
+	markerPath := filepath.Join(baseDir, fmt.Sprintf(".seeded-cosmos-%s-%s-%s", database, container, manifest.RootSHA256))
 
-	client, err := newCosmosClient(endpoint, key)
+	return withSeedLock(lockPath, func() error {
+		if manifest.Plan.VertexTotal >= 1_000_000 && os.Getenv("PRODSIM_FORCE_COSMOS_CLEAR") != "1" {
+			if _, statErr := os.Stat(markerPath); statErr == nil {
+				return nil
+			}
+		}
+
+		client, err := newCosmosClient(endpoint, key)
 	if err != nil {
 		return err
 	}
@@ -1020,13 +1231,19 @@ func SeedCosmos(ctx context.Context, endpoint, key, database, container, mode, f
 		return fmt.Errorf("open cosmos container %q: %w", container, err)
 	}
 
-	if err := clearCosmosContainer(ctx, containerClient, workers); err != nil {
-		return fmt.Errorf("clear cosmos container %q: %w", container, err)
+	if manifest.Plan.VertexTotal < 1000000 || os.Getenv("PRODSIM_FORCE_COSMOS_CLEAR") == "1" {
+		if err := clearCosmosContainer(ctx, containerClient, workers); err != nil {
+			return fmt.Errorf("clear cosmos container %q: %w", container, err)
+		}
 	}
 
 	verticesByLabel := make(map[string]fixture.VertexSpec, len(manifest.Plan.VertexSpecs))
 	for _, spec := range manifest.Plan.VertexSpecs {
 		verticesByLabel[spec.Label] = spec
+	}
+	edgesByType := make(map[string]fixture.EdgeSpec, len(manifest.Plan.EdgeSpecs))
+	for _, spec := range manifest.Plan.EdgeSpecs {
+		edgesByType[spec.Type] = spec
 	}
 
 	type cosmosBatch struct {
@@ -1037,9 +1254,20 @@ func SeedCosmos(ctx context.Context, endpoint, key, database, container, mode, f
 	const maxBatchBytes = 1500 * 1024
 
 	workCh := make(chan cosmosBatch, workers*4)
-	errCh := make(chan error, 1)
+	var firstWorkerErr error
+	var workerErrOnce sync.Once
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	recordWorkerErr := func(err error) {
+		if err == nil {
+			return
+		}
+		workerErrOnce.Do(func() {
+			firstWorkerErr = err
+			cancel()
+		})
+	}
 
 	var wg sync.WaitGroup
 	for range workers {
@@ -1049,19 +1277,12 @@ func SeedCosmos(ctx context.Context, endpoint, key, database, container, mode, f
 			for b := range workCh {
 				pk := azcosmos.NewPartitionKeyString(b.pk)
 				if err := upsertCosmosBatchWithRetry(ctx, containerClient, pk, b.docs); err != nil {
-					select {
-					case errCh <- err:
-					default:
-					}
-					cancel()
+					recordWorkerErr(err)
 					return
 				}
 			}
 		}()
 	}
-
-	pendingByPK := make(map[string][][]byte, DefaultCosmosPartitionBuckets*2)
-	pendingBytesByPK := make(map[string]int, DefaultCosmosPartitionBuckets*2)
 
 	sendBatch := func(pk string, docs [][]byte) error {
 		if len(docs) == 0 {
@@ -1069,131 +1290,115 @@ func SeedCosmos(ctx context.Context, endpoint, key, database, container, mode, f
 		}
 		select {
 		case <-ctx.Done():
-			select {
-			case err := <-errCh:
-				return err
-			default:
-				return ctx.Err()
+			if firstWorkerErr != nil {
+				return firstWorkerErr
 			}
-		case err := <-errCh:
-			return err
+			return ctx.Err()
 		case workCh <- cosmosBatch{pk: pk, docs: docs}:
 			return nil
 		}
 	}
 
-	enqueue := func(pk string, body []byte) error {
-		cur := pendingByPK[pk]
-		curBytes := pendingBytesByPK[pk]
-		if len(cur) > 0 && (len(cur) >= maxBatchDocs || curBytes+len(body) > maxBatchBytes) {
-			if err := sendBatch(pk, cur); err != nil {
-				return err
+	prodGroup, prodCtx := errgroup.WithContext(ctx)
+	prodGroup.SetLimit(max(8, runtime.GOMAXPROCS(0)))
+	for _, fileEntry := range manifest.Files {
+		if fileEntry.Rows == 0 {
+			continue
+		}
+		fe := fileEntry
+		prodGroup.Go(func() error {
+			localPendingByPK := make(map[string][][]byte, DefaultCosmosPartitionBuckets)
+			localBytesByPK := make(map[string]int, DefaultCosmosPartitionBuckets)
+			enqueueLocal := func(pk string, body []byte) error {
+				cur := localPendingByPK[pk]
+				curBytes := localBytesByPK[pk]
+				if len(cur) > 0 && (len(cur) >= maxBatchDocs || curBytes+len(body) > maxBatchBytes) {
+					if err := sendBatch(pk, cur); err != nil {
+						return err
+					}
+					cur = nil
+					curBytes = 0
+				}
+				if cur == nil {
+					cur = make([][]byte, 0, maxBatchDocs)
+				}
+				localPendingByPK[pk] = append(cur, body)
+				localBytesByPK[pk] = curBytes + len(body)
+				return nil
 			}
-			cur = nil
-			curBytes = 0
-		}
-		if cur == nil {
-			cur = make([][]byte, 0, maxBatchDocs)
-		}
-		pendingByPK[pk] = append(cur, body)
-		pendingBytesByPK[pk] = curBytes + len(body)
-		return nil
-	}
-
-	flushPending := func() error {
-		for pk, docs := range pendingByPK {
-			if len(docs) > 0 {
-				if err := sendBatch(pk, docs); err != nil {
-					return err
+			fullPath := filepath.Join(baseDir, filepath.FromSlash(fe.Path))
+			var edgeSpec fixture.EdgeSpec
+			if fe.Kind == "edge" {
+				var ok bool
+				edgeSpec, ok = edgesByType[fe.Name]
+				if !ok {
+					return fmt.Errorf("unknown edge type %q in manifest", fe.Name)
 				}
 			}
-			delete(pendingByPK, pk)
-			delete(pendingBytesByPK, pk)
-		}
-		return nil
-	}
-
-	for _, spec := range manifest.Plan.VertexSpecs {
-		for _, fileEntry := range manifest.Files {
-			if fileEntry.Kind != "node" || fileEntry.Name != spec.Label || fileEntry.Rows == 0 {
-				continue
-			}
-			fullPath := filepath.Join(baseDir, filepath.FromSlash(fileEntry.Path))
 			if err := streamCSVRows(fullPath, func(row []string) error {
+				if err := prodCtx.Err(); err != nil {
+					return err
+				}
 				var (
 					pk   string
 					body []byte
 					err  error
 				)
-				if normMode == "gremlin" {
-					pk, body, err = BuildCosmosGremlinVertexDoc(spec.Label, row)
+				if fe.Kind == "node" {
+					if normMode == "gremlin" {
+						pk, body, err = BuildCosmosGremlinVertexDoc(fe.Name, row)
+					} else {
+						pk, body, err = BuildCosmosNoSQLVertexDoc(fe.Name, row)
+					}
 				} else {
-					pk, body, err = BuildCosmosNoSQLVertexDoc(spec.Label, row)
+					if normMode == "gremlin" {
+						pk, body, err = BuildCosmosGremlinEdgeDoc(edgeSpec, verticesByLabel, row)
+					} else {
+						pk, body, err = BuildCosmosNoSQLEdgeDoc(fe.Name, row)
+					}
 				}
 				if err != nil {
 					return err
 				}
-				return enqueue(pk, body)
+				return enqueueLocal(pk, body)
 			}); err != nil {
-				close(workCh)
-				wg.Wait()
 				return err
 			}
-		}
-		if err := flushPending(); err != nil {
-			close(workCh)
-			wg.Wait()
-			return err
-		}
+			for pk, docs := range localPendingByPK {
+				if len(docs) > 0 {
+					if err := sendBatch(pk, docs); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
 	}
 
-	for _, spec := range manifest.Plan.EdgeSpecs {
-		for _, fileEntry := range manifest.Files {
-			if fileEntry.Kind != "edge" || fileEntry.Name != spec.Type || fileEntry.Rows == 0 {
-				continue
-			}
-			fullPath := filepath.Join(baseDir, filepath.FromSlash(fileEntry.Path))
-			if err := streamCSVRows(fullPath, func(row []string) error {
-				var (
-					pk   string
-					body []byte
-					err  error
-				)
-				if normMode == "gremlin" {
-					pk, body, err = BuildCosmosGremlinEdgeDoc(spec, verticesByLabel, row)
-				} else {
-					pk, body, err = BuildCosmosNoSQLEdgeDoc(spec.Type, row)
-				}
-				if err != nil {
-					return err
-				}
-				return enqueue(pk, body)
-			}); err != nil {
-				close(workCh)
-				wg.Wait()
-				return err
-			}
-		}
-		if err := flushPending(); err != nil {
-			close(workCh)
-			wg.Wait()
-			return err
-		}
-	}
-
-	if err := flushPending(); err != nil {
-		close(workCh)
-		wg.Wait()
-		return err
-	}
+	prodErr := prodGroup.Wait()
 	close(workCh)
 	wg.Wait()
-	select {
-	case err := <-errCh:
-		return err
-	default:
-		return nil
+	if firstWorkerErr != nil {
+		return firstWorkerErr
 	}
+	if prodErr != nil {
+		return prodErr
+	}
+	if manifest.Plan.VertexTotal >= 1_000_000 {
+		_ = os.WriteFile(markerPath, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
+	}
+	return nil
+	})
+}
+
+func appendPaddedInt(dst []byte, prefix string, v int64, width int) []byte {
+	dst = append(dst, prefix...)
+	var tmp [24]byte
+	s := strconv.AppendInt(tmp[:0], v, 10)
+	for i := len(s); i < width; i++ {
+		dst = append(dst, '0')
+	}
+	return append(dst, s...)
 }
 
 // BuildCosmosNoSQLVertexDoc builds a Cosmos DB NoSQL vertex JSON document and partitionKey.
@@ -1218,29 +1423,47 @@ func BuildCosmosNoSQLVertexDoc(label string, row []string) (string, []byte, erro
 		return "", nil, err
 	}
 
-	pk := fmt.Sprintf("%s-%d", label, sourceKey%DefaultCosmosPartitionBuckets)
-	doc := map[string]any{
-		"id":           fmt.Sprintf("v-%012d", sourceKey),
-		"partitionKey": pk,
-		"kind":         "node",
-		"label":        label,
-		"source_key":   sourceKey,
-		"external_id":  row[1],
-		"name":         row[2],
-		"region":       row[3],
-		"created_at":   row[4],
-		"score":        json.RawMessage(ensureFloatLiteral(row[6])),
-		"active":       active,
-		"tier_rank":    tierRank,
-		"global_seq":   globalSeq,
-		"unit_cost":    row[10],
-		"description":  row[11],
-	}
+	var pkBuf [64]byte
+	pkBytes := append(pkBuf[:0], label...)
+	pkBytes = append(pkBytes, '-')
+	pkBytes = strconv.AppendInt(pkBytes, sourceKey%DefaultCosmosPartitionBuckets, 10)
+	pk := string(pkBytes)
+
+	buf := make([]byte, 0, 384)
+	buf = append(buf, `{"id":"`...)
+	buf = appendPaddedInt(buf, "v-", sourceKey, 12)
+	buf = append(buf, `","partitionKey":`...)
+	buf = strconv.AppendQuote(buf, pk)
+	buf = append(buf, `,"kind":"node","label":`...)
+	buf = strconv.AppendQuote(buf, label)
+	buf = append(buf, `,"source_key":`...)
+	buf = strconv.AppendInt(buf, sourceKey, 10)
+	buf = append(buf, `,"external_id":`...)
+	buf = strconv.AppendQuote(buf, row[1])
+	buf = append(buf, `,"name":`...)
+	buf = strconv.AppendQuote(buf, row[2])
+	buf = append(buf, `,"region":`...)
+	buf = strconv.AppendQuote(buf, row[3])
+	buf = append(buf, `,"created_at":`...)
+	buf = strconv.AppendQuote(buf, row[4])
 	if row[5] != "" {
-		doc["status"] = row[5]
+		buf = append(buf, `,"status":`...)
+		buf = strconv.AppendQuote(buf, row[5])
 	}
-	raw, err := json.Marshal(doc)
-	return pk, raw, err
+	buf = append(buf, `,"score":`...)
+	buf = append(buf, ensureFloatLiteral(row[6])...)
+	buf = append(buf, `,"active":`...)
+	buf = strconv.AppendBool(buf, active)
+	buf = append(buf, `,"tier_rank":`...)
+	buf = strconv.AppendInt(buf, tierRank, 10)
+	buf = append(buf, `,"global_seq":`...)
+	buf = strconv.AppendInt(buf, globalSeq, 10)
+	buf = append(buf, `,"unit_cost":`...)
+	buf = strconv.AppendQuote(buf, row[10])
+	buf = append(buf, `,"description":`...)
+	buf = strconv.AppendQuote(buf, row[11])
+	buf = append(buf, '}')
+	return pk, buf, nil
 }
 
 // BuildCosmosNoSQLEdgeDoc builds a Cosmos DB NoSQL edge JSON document and partitionKey.
@@ -1273,27 +1496,45 @@ func BuildCosmosNoSQLEdgeDoc(edgeType string, row []string) (string, []byte, err
 		return "", nil, err
 	}
 
-	pk := fmt.Sprintf("%s-%d", edgeType, sourceKey%DefaultCosmosPartitionBuckets)
-	doc := map[string]any{
-		"id":              fmt.Sprintf("e-%015d", sourceKey),
-		"partitionKey":    pk,
-		"kind":            "edge",
-		"label":           edgeType,
-		"from":            fmt.Sprintf("v-%012d", startKey),
-		"to":              fmt.Sprintf("v-%012d", endKey),
-		"source_key":      sourceKey,
-		"relationship_id": row[1],
-		"occurred_at":     row[4],
-		"quantity":        quantity,
-		"batch_epoch":     batchEpoch,
-		"status":          row[7],
-		"distance_km":     json.RawMessage(ensureFloatLiteral(row[8])),
-		"expedited":       expedited,
-		"freight_cost":    row[10],
-		"notes":           row[11],
-	}
-	raw, err := json.Marshal(doc)
-	return pk, raw, err
+	var pkBuf [64]byte
+	pkBytes := append(pkBuf[:0], edgeType...)
+	pkBytes = append(pkBytes, '-')
+	pkBytes = strconv.AppendInt(pkBytes, sourceKey%DefaultCosmosPartitionBuckets, 10)
+	pk := string(pkBytes)
+
+	buf := make([]byte, 0, 448)
+	buf = append(buf, `{"id":"`...)
+	buf = appendPaddedInt(buf, "e-", sourceKey, 15)
+	buf = append(buf, `","partitionKey":`...)
+	buf = strconv.AppendQuote(buf, pk)
+	buf = append(buf, `,"kind":"edge","label":`...)
+	buf = strconv.AppendQuote(buf, edgeType)
+	buf = append(buf, `,"from":"`...)
+	buf = appendPaddedInt(buf, "v-", startKey, 12)
+	buf = append(buf, `","to":"`...)
+	buf = appendPaddedInt(buf, "v-", endKey, 12)
+	buf = append(buf, `","source_key":`...)
+	buf = strconv.AppendInt(buf, sourceKey, 10)
+	buf = append(buf, `,"relationship_id":`...)
+	buf = strconv.AppendQuote(buf, row[1])
+	buf = append(buf, `,"occurred_at":`...)
+	buf = strconv.AppendQuote(buf, row[4])
+	buf = append(buf, `,"quantity":`...)
+	buf = strconv.AppendInt(buf, quantity, 10)
+	buf = append(buf, `,"batch_epoch":`...)
+	buf = strconv.AppendInt(buf, batchEpoch, 10)
+	buf = append(buf, `,"status":`...)
+	buf = strconv.AppendQuote(buf, row[7])
+	buf = append(buf, `,"distance_km":`...)
+	buf = append(buf, ensureFloatLiteral(row[8])...)
+	buf = append(buf, `,"expedited":`...)
+	buf = strconv.AppendBool(buf, expedited)
+	buf = append(buf, `,"freight_cost":`...)
+	buf = strconv.AppendQuote(buf, row[10])
+	buf = append(buf, `,"notes":`...)
+	buf = strconv.AppendQuote(buf, row[11])
+	buf = append(buf, '}')
+	return pk, buf, nil
 }
 
 // BuildCosmosGremlinVertexDoc builds a Cosmos DB Gremlin internal vertex document and partitionKey.
@@ -1318,37 +1559,82 @@ func BuildCosmosGremlinVertexDoc(label string, row []string) (string, []byte, er
 		return "", nil, err
 	}
 
-	vp := func(prop string, val any) []map[string]any {
-		return []map[string]any{
-			{
-				"id":     fmt.Sprintf("vp-%d-%s", sourceKey, prop),
-				"_value": val,
-			},
-		}
+	var pkBuf [64]byte
+	pkBytes := append(pkBuf[:0], label...)
+	pkBytes = append(pkBytes, '-')
+	pkBytes = strconv.AppendInt(pkBytes, sourceKey%DefaultCosmosPartitionBuckets, 10)
+	pk := string(pkBytes)
+
+	appendVPPrefix := func(dst []byte, prop string) []byte {
+		dst = append(dst, `,"`...)
+		dst = append(dst, prop...)
+		dst = append(dst, `":[{"id":"vp-`...)
+		dst = strconv.AppendInt(dst, sourceKey, 10)
+		dst = append(dst, '-')
+		dst = append(dst, prop...)
+		dst = append(dst, `","_value":`...)
+		return dst
 	}
 
-	pk := fmt.Sprintf("%s-%d", label, sourceKey%DefaultCosmosPartitionBuckets)
-	doc := map[string]any{
-		"id":           fmt.Sprintf("v-%012d", sourceKey),
-		"label":        label,
-		"partitionKey": pk,
-		"source_key":   vp("source_key", sourceKey),
-		"external_id":  vp("external_id", row[1]),
-		"name":         vp("name", row[2]),
-		"region":       vp("region", row[3]),
-		"created_at":   vp("created_at", row[4]),
-		"score":        vp("score", json.RawMessage(ensureFloatLiteral(row[6]))),
-		"active":       vp("active", active),
-		"tier_rank":    vp("tier_rank", tierRank),
-		"global_seq":   vp("global_seq", globalSeq),
-		"unit_cost":    vp("unit_cost", row[10]),
-		"description":  vp("description", row[11]),
-	}
+	buf := make([]byte, 0, 768)
+	buf = append(buf, `{"id":"`...)
+	buf = appendPaddedInt(buf, "v-", sourceKey, 12)
+	buf = append(buf, `","label":`...)
+	buf = strconv.AppendQuote(buf, label)
+	buf = append(buf, `,"partitionKey":`...)
+	buf = strconv.AppendQuote(buf, pk)
+
+	buf = appendVPPrefix(buf, "source_key")
+	buf = strconv.AppendInt(buf, sourceKey, 10)
+	buf = append(buf, `}]`...)
+
+	buf = appendVPPrefix(buf, "external_id")
+	buf = strconv.AppendQuote(buf, row[1])
+	buf = append(buf, `}]`...)
+
+	buf = appendVPPrefix(buf, "name")
+	buf = strconv.AppendQuote(buf, row[2])
+	buf = append(buf, `}]`...)
+
+	buf = appendVPPrefix(buf, "region")
+	buf = strconv.AppendQuote(buf, row[3])
+	buf = append(buf, `}]`...)
+
+	buf = appendVPPrefix(buf, "created_at")
+	buf = strconv.AppendQuote(buf, row[4])
+	buf = append(buf, `}]`...)
+
 	if row[5] != "" {
-		doc["status"] = vp("status", row[5])
+		buf = appendVPPrefix(buf, "status")
+		buf = strconv.AppendQuote(buf, row[5])
+		buf = append(buf, `}]`...)
 	}
-	raw, err := json.Marshal(doc)
-	return pk, raw, err
+
+	buf = appendVPPrefix(buf, "score")
+	buf = append(buf, ensureFloatLiteral(row[6])...)
+	buf = append(buf, `}]`...)
+
+	buf = appendVPPrefix(buf, "active")
+	buf = strconv.AppendBool(buf, active)
+	buf = append(buf, `}]`...)
+
+	buf = appendVPPrefix(buf, "tier_rank")
+	buf = strconv.AppendInt(buf, tierRank, 10)
+	buf = append(buf, `}]`...)
+
+	buf = appendVPPrefix(buf, "global_seq")
+	buf = strconv.AppendInt(buf, globalSeq, 10)
+	buf = append(buf, `}]`...)
+
+	buf = appendVPPrefix(buf, "unit_cost")
+	buf = strconv.AppendQuote(buf, row[10])
+	buf = append(buf, `}]`...)
+
+	buf = appendVPPrefix(buf, "description")
+	buf = strconv.AppendQuote(buf, row[11])
+	buf = append(buf, `}]}`...)
+
+	return pk, buf, nil
 }
 
 // BuildCosmosGremlinEdgeDoc builds a Cosmos DB Gremlin internal edge document and partitionKey.
@@ -1382,31 +1668,57 @@ func BuildCosmosGremlinEdgeDoc(spec fixture.EdgeSpec, vertices map[string]fixtur
 		return "", nil, err
 	}
 
-	pk := fmt.Sprintf("%s-%d", spec.Start, startKey%DefaultCosmosPartitionBuckets)
-	sinkPK := fmt.Sprintf("%s-%d", spec.End, endKey%DefaultCosmosPartitionBuckets)
-	doc := map[string]any{
-		"id":              fmt.Sprintf("e-%015d", sourceKey),
-		"label":           spec.Type,
-		"_isEdge":         true,
-		"_vertexId":       fmt.Sprintf("v-%012d", startKey),
-		"_vertexLabel":    spec.Start,
-		"_sink":           fmt.Sprintf("v-%012d", endKey),
-		"_sinkLabel":      spec.End,
-		"_sinkPartition":  sinkPK,
-		"partitionKey":    pk,
-		"source_key":      sourceKey,
-		"relationship_id": row[1],
-		"occurred_at":     row[4],
-		"quantity":        quantity,
-		"batch_epoch":     batchEpoch,
-		"status":          row[7],
-		"distance_km":     json.RawMessage(ensureFloatLiteral(row[8])),
-		"expedited":       expedited,
-		"freight_cost":    row[10],
-		"notes":           row[11],
-	}
-	raw, err := json.Marshal(doc)
-	return pk, raw, err
+	var pkBuf [64]byte
+	pkBytes := append(pkBuf[:0], spec.Start...)
+	pkBytes = append(pkBytes, '-')
+	pkBytes = strconv.AppendInt(pkBytes, startKey%DefaultCosmosPartitionBuckets, 10)
+	pk := string(pkBytes)
+
+	var sinkBuf [64]byte
+	sinkBytes := append(sinkBuf[:0], spec.End...)
+	sinkBytes = append(sinkBytes, '-')
+	sinkBytes = strconv.AppendInt(sinkBytes, endKey%DefaultCosmosPartitionBuckets, 10)
+	sinkPK := string(sinkBytes)
+
+	buf := make([]byte, 0, 512)
+	buf = append(buf, `{"id":"`...)
+	buf = appendPaddedInt(buf, "e-", sourceKey, 15)
+	buf = append(buf, `","label":`...)
+	buf = strconv.AppendQuote(buf, spec.Type)
+	buf = append(buf, `,"_isEdge":true,"_vertexId":"`...)
+	buf = appendPaddedInt(buf, "v-", startKey, 12)
+	buf = append(buf, `","_vertexLabel":`...)
+	buf = strconv.AppendQuote(buf, spec.Start)
+	buf = append(buf, `,"_sink":"`...)
+	buf = appendPaddedInt(buf, "v-", endKey, 12)
+	buf = append(buf, `","_sinkLabel":`...)
+	buf = strconv.AppendQuote(buf, spec.End)
+	buf = append(buf, `,"_sinkPartition":`...)
+	buf = strconv.AppendQuote(buf, sinkPK)
+	buf = append(buf, `,"partitionKey":`...)
+	buf = strconv.AppendQuote(buf, pk)
+	buf = append(buf, `,"source_key":`...)
+	buf = strconv.AppendInt(buf, sourceKey, 10)
+	buf = append(buf, `,"relationship_id":`...)
+	buf = strconv.AppendQuote(buf, row[1])
+	buf = append(buf, `,"occurred_at":`...)
+	buf = strconv.AppendQuote(buf, row[4])
+	buf = append(buf, `,"quantity":`...)
+	buf = strconv.AppendInt(buf, quantity, 10)
+	buf = append(buf, `,"batch_epoch":`...)
+	buf = strconv.AppendInt(buf, batchEpoch, 10)
+	buf = append(buf, `,"status":`...)
+	buf = strconv.AppendQuote(buf, row[7])
+	buf = append(buf, `,"distance_km":`...)
+	buf = append(buf, ensureFloatLiteral(row[8])...)
+	buf = append(buf, `,"expedited":`...)
+	buf = strconv.AppendBool(buf, expedited)
+	buf = append(buf, `,"freight_cost":`...)
+	buf = strconv.AppendQuote(buf, row[10])
+	buf = append(buf, `,"notes":`...)
+	buf = strconv.AppendQuote(buf, row[11])
+	buf = append(buf, '}')
+	return pk, buf, nil
 }
 
 func fixtureBaseDir(dirOrManifestPath string) string {
@@ -1499,7 +1811,7 @@ func upsertCosmosBatchWithRetry(ctx context.Context, c *azcosmos.ContainerClient
 		return upsertCosmosWithRetry(ctx, c, pk, docs[0])
 	}
 	backoff := 100 * time.Millisecond
-	for attempt := 0; attempt < 8; attempt++ {
+	for attempt := 0; attempt < 30; attempt++ {
 		batch := c.NewTransactionalBatch(pk)
 		for _, doc := range docs {
 			batch.UpsertItem(doc, nil)
@@ -1508,16 +1820,29 @@ func upsertCosmosBatchWithRetry(ctx context.Context, c *azcosmos.ContainerClient
 		if err == nil && resp.Success {
 			return nil
 		}
-		throttled := isCosmosTooManyRequests(err)
+		if isCosmosEntityTooLarge(err) && len(docs) > 1 {
+			mid := len(docs) / 2
+			if err := upsertCosmosBatchWithRetry(ctx, c, pk, docs[:mid]); err != nil {
+				return err
+			}
+			return upsertCosmosBatchWithRetry(ctx, c, pk, docs[mid:])
+		}
+		retryable := isCosmosTooManyRequests(err)
 		if err == nil && !resp.Success {
 			for _, op := range resp.OperationResults {
-				if op.StatusCode == http.StatusTooManyRequests {
-					throttled = true
+				if op.StatusCode == http.StatusRequestEntityTooLarge && len(docs) > 1 {
+					mid := len(docs) / 2
+					if err := upsertCosmosBatchWithRetry(ctx, c, pk, docs[:mid]); err != nil {
+						return err
+					}
+					return upsertCosmosBatchWithRetry(ctx, c, pk, docs[mid:])
+				}
+				if isCosmosStatusRetryable(int(op.StatusCode)) {
+					retryable = true
 					break
 				}
 			}
-			if !throttled {
-				// Fall back to individual upserts if batch rejected for a non-429 reason (e.g. payload size).
+			if !retryable {
 				for _, doc := range docs {
 					if uErr := upsertCosmosWithRetry(ctx, c, pk, doc); uErr != nil {
 						return uErr
@@ -1526,7 +1851,7 @@ func upsertCosmosBatchWithRetry(ctx context.Context, c *azcosmos.ContainerClient
 				return nil
 			}
 		}
-		if err != nil && !throttled {
+		if err != nil && !retryable {
 			for _, doc := range docs {
 				if uErr := upsertCosmosWithRetry(ctx, c, pk, doc); uErr != nil {
 					return uErr
@@ -1538,7 +1863,7 @@ func upsertCosmosBatchWithRetry(ctx context.Context, c *azcosmos.ContainerClient
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(backoff):
-			if backoff < 3*time.Second {
+			if backoff < 5*time.Second {
 				backoff *= 2
 			}
 		}
@@ -1553,7 +1878,7 @@ func upsertCosmosBatchWithRetry(ctx context.Context, c *azcosmos.ContainerClient
 
 func upsertCosmosWithRetry(ctx context.Context, c *azcosmos.ContainerClient, pk azcosmos.PartitionKey, body []byte) error {
 	backoff := 100 * time.Millisecond
-	for attempt := 0; attempt < 8; attempt++ {
+	for attempt := 0; attempt < 30; attempt++ {
 		_, err := c.UpsertItem(ctx, pk, body, nil)
 		if err == nil {
 			return nil
@@ -1565,7 +1890,7 @@ func upsertCosmosWithRetry(ctx context.Context, c *azcosmos.ContainerClient, pk 
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(backoff):
-			if backoff < 3*time.Second {
+			if backoff < 5*time.Second {
 				backoff *= 2
 			}
 		}
@@ -1751,10 +2076,39 @@ func isCosmosNotFound(err error) bool {
 	return false
 }
 
-func isCosmosTooManyRequests(err error) bool {
+func isCosmosStatusRetryable(code int) bool {
+	switch code {
+	case http.StatusTooManyRequests,
+		449, // Cosmos DB RetryWith (partition split in progress)
+		http.StatusRequestTimeout,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func isCosmosEntityTooLarge(err error) bool {
 	var respErr *azcore.ResponseError
 	if errors.As(err, &respErr) {
-		return respErr.StatusCode == http.StatusTooManyRequests || respErr.StatusCode == http.StatusServiceUnavailable
+		return respErr.StatusCode == http.StatusRequestEntityTooLarge
 	}
 	return false
+}
+
+func isCosmosTooManyRequests(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var respErr *azcore.ResponseError
+	if errors.As(err, &respErr) {
+		return isCosmosStatusRetryable(respErr.StatusCode)
+	}
+	return true
 }

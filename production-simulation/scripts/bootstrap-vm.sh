@@ -186,6 +186,7 @@ start_service() {
             container_rm_force "$RUNTIME" "sim-postgres-src"
             "$RUNTIME" run -d \
                 --name "sim-postgres-src" \
+                --shm-size=16g \
                 --restart unless-stopped \
                 -e POSTGRES_USER=postgres \
                 -e POSTGRES_PASSWORD=postgres \
@@ -215,6 +216,7 @@ start_service() {
             container_rm_force "$RUNTIME" "sim-age-src"
             "$RUNTIME" run -d \
                 --name "sim-age-src" \
+                --shm-size=16g \
                 --user root \
                 --restart unless-stopped \
                 -e POSTGRES_USER=postgres \
@@ -295,6 +297,7 @@ start_service() {
             container_rm_force "$RUNTIME" "sim-target-pg18"
             "$RUNTIME" run -d \
                 --name "sim-target-pg18" \
+                --shm-size=16g \
                 --restart unless-stopped \
                 -e POSTGRES_USER=postgres \
                 -e POSTGRES_PASSWORD=postgres \
@@ -322,6 +325,7 @@ start_service() {
             container_rm_force "$RUNTIME" "sim-target-pg19"
             "$RUNTIME" run -d \
                 --name "sim-target-pg19" \
+                --shm-size=16g \
                 --restart unless-stopped \
                 -e POSTGRES_USER=postgres \
                 -e POSTGRES_PASSWORD=postgres \

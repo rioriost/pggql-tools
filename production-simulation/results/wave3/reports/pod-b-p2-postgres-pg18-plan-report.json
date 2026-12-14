@@ -1,0 +1,25 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "plan",
+  "planHash": "ffa69bfc6bff470cedfd4c90ed388f85d3d0d8cdd6dd5df7b2f7d3b6b5dbb1e9",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T07:32:41Z",
+  "sourceKind": "postgres",
+  "dataset": "prodsim-postgres",
+  "snapshot": "seed-20260829",
+  "sourceFingerprint": "453cdcc2a3d958581fa93097e072f5e887ba959f42555a71e0e87d155a42c72b",
+  "targetGraph": "p2_postgres_pg18",
+  "estimatedNodes": 16000000,
+  "estimatedEdges": 40000000,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "p2_postgres_pg18",
+    "storageSchema": "",
+    "targetGraph": "p2_postgres_pg18",
+    "walLevel": "replica"
+  },
+  "planPath": "/home/azureuser/pggql-sim/production-simulation/results/wave3/reports/pod-b-p2-postgres-pg18-plan.json"
+}

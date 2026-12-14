@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"math/rand"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -396,11 +398,11 @@ func (d *diskMultisetDigest) Close() error {
 }
 
 type sampledNode struct {
-	Key        model.Key
-	KeyBytes   []byte
-	KeyStr     string
-	Labels     []string
-	Properties map[string]canonicalScalar
+	Key        model.Key                  `json:"key"`
+	KeyBytes   []byte                     `json:"key_bytes"`
+	KeyStr     string                     `json:"-"`
+	Labels     []string                   `json:"labels"`
+	Properties map[string]canonicalScalar `json:"properties"`
 }
 
 type sampledTargetNode struct {
@@ -409,14 +411,14 @@ type sampledTargetNode struct {
 }
 
 type sampledEdge struct {
-	Key        model.Key
-	FromKey    model.Key
-	ToKey      model.Key
-	FromKeyStr string
-	ToKeyStr   string
-	Label      string
-	Directed   bool
-	Properties map[string]canonicalScalar
+	Key        model.Key                  `json:"key"`
+	FromKey    model.Key                  `json:"from_key"`
+	ToKey      model.Key                  `json:"to_key"`
+	FromKeyStr string                     `json:"-"`
+	ToKeyStr   string                     `json:"-"`
+	Label      string                     `json:"label"`
+	Directed   bool                       `json:"directed"`
+	Properties map[string]canonicalScalar `json:"properties"`
 }
 
 type sampledEdgeKey struct {
@@ -424,6 +426,250 @@ type sampledEdgeKey struct {
 	ToKeyStr   string
 	Label      string
 	Directed   bool
+}
+
+type sourceVerifySnapshot struct {
+	SourceNodes          int64            `json:"source_nodes"`
+	SourceEdges          int64            `json:"source_edges"`
+	SourceNodeProps      int64            `json:"source_node_props"`
+	SourceEdgeProps      int64            `json:"source_edge_props"`
+	SourceDirectedEdges  int64            `json:"source_directed_edges"`
+	SourceNodeLabelsHist map[string]int64 `json:"source_node_labels_hist"`
+	SourceEdgeLabelsHist map[string]int64 `json:"source_edge_labels_hist"`
+	SourceNodeDigest     string           `json:"source_node_digest"`
+	SourceEdgeDigest     string           `json:"source_edge_digest"`
+	SampledNodes         []sampledNode    `json:"sampled_nodes"`
+	SampledNodeDegrees   []int64          `json:"sampled_node_degrees"`
+	SampledEdges         []sampledEdge    `json:"sampled_edges"`
+}
+
+func computeSourceVerifySnapshot(ctx context.Context, reader source.Reader, deduplicateLabels bool) (*sourceVerifySnapshot, error) {
+	srcNodeHasher, err := newDiskMultisetDigest()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = srcNodeHasher.Close() }()
+
+	srcEdgeHasher, err := newDiskMultisetDigest()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = srcEdgeHasher.Close() }()
+
+	snap := &sourceVerifySnapshot{
+		SourceNodeLabelsHist: make(map[string]int64),
+		SourceEdgeLabelsHist: make(map[string]int64),
+		SampledNodes:         make([]sampledNode, 0, sampleSize),
+		SampledEdges:         make([]sampledEdge, 0, sampleSize),
+	}
+
+	nodeIter, err := reader.OpenNodes(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("open source nodes for verification: %w", err)
+	}
+	defer func() { _ = nodeIter.Close() }()
+
+	nodeRng := rand.New(rand.NewSource(1))
+	for {
+		n, ok, err := nodeIter.Next(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("read source node for verification: %w", err)
+		}
+		if !ok {
+			break
+		}
+		normLabels, err := model.NormalizeNodeLabels(n.Labels, deduplicateLabels)
+		if err != nil {
+			return nil, fmt.Errorf("normalize source node %s labels: %w", n.Key, err)
+		}
+		if err := model.ValidateProperties(n.Properties); err != nil {
+			return nil, fmt.Errorf("validate source node %s properties: %w", n.Key, err)
+		}
+		kb := n.Key.CanonicalBytes()
+		cProps := make(map[string]canonicalScalar, len(n.Properties))
+		for pk, pv := range n.Properties {
+			cProps[pk] = canonicalScalarFromSource(pv)
+		}
+
+		idx := snap.SourceNodes
+		snap.SourceNodes++
+		snap.SourceNodeProps += int64(len(cProps))
+		snap.SourceNodeLabelsHist[formatLabelsHistKey(normLabels)]++
+		srcNodeHasher.Add(canonicalNodeSignature(kb, normLabels, cProps))
+
+		if idx < sampleSize {
+			snap.SampledNodes = append(snap.SampledNodes, sampledNode{
+				Key:        n.Key,
+				KeyBytes:   kb,
+				KeyStr:     string(kb),
+				Labels:     normLabels,
+				Properties: cProps,
+			})
+		} else if j := nodeRng.Int63n(idx + 1); j < int64(sampleSize) {
+			snap.SampledNodes[j] = sampledNode{
+				Key:        n.Key,
+				KeyBytes:   kb,
+				KeyStr:     string(kb),
+				Labels:     normLabels,
+				Properties: cProps,
+			}
+		}
+	}
+
+	degreeSampleIDs := make(map[string]int64, len(snap.SampledNodes))
+	for _, sn := range snap.SampledNodes {
+		degreeSampleIDs[sn.KeyStr] = 0
+	}
+
+	edgeIter, err := reader.OpenEdges(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("open source edges for verification: %w", err)
+	}
+	defer func() { _ = edgeIter.Close() }()
+
+	edgeRng := rand.New(rand.NewSource(2))
+	for {
+		e, ok, err := edgeIter.Next(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("read source edge for verification: %w", err)
+		}
+		if !ok {
+			break
+		}
+		if err := model.ValidateIdentifier(e.Label); err != nil {
+			return nil, fmt.Errorf("validate source edge %s label: %w", e.Key, err)
+		}
+		if err := model.ValidateProperties(e.Properties); err != nil {
+			return nil, fmt.Errorf("validate source edge %s properties: %w", e.Key, err)
+		}
+		fromBytes := e.FromKey.CanonicalBytes()
+		toBytes := e.ToKey.CanonicalBytes()
+		fromStr := string(fromBytes)
+		toStr := string(toBytes)
+
+		if _, ok := degreeSampleIDs[fromStr]; ok {
+			degreeSampleIDs[fromStr]++
+		}
+		if _, ok := degreeSampleIDs[toStr]; ok {
+			degreeSampleIDs[toStr]++
+		}
+
+		idx := snap.SourceEdges
+		snap.SourceEdges++
+		if e.Directed {
+			snap.SourceDirectedEdges++
+		}
+		snap.SourceEdgeLabelsHist[e.Label]++
+		cProps := make(map[string]canonicalScalar, len(e.Properties))
+		for pk, pv := range e.Properties {
+			cProps[pk] = canonicalScalarFromSource(pv)
+		}
+		snap.SourceEdgeProps += int64(len(cProps))
+		srcEdgeHasher.Add(canonicalEdgeSignature(fromBytes, toBytes, e.Label, e.Directed, cProps))
+
+		if idx < sampleSize {
+			snap.SampledEdges = append(snap.SampledEdges, sampledEdge{
+				Key:        e.Key,
+				FromKey:    e.FromKey,
+				ToKey:      e.ToKey,
+				FromKeyStr: fromStr,
+				ToKeyStr:   toStr,
+				Label:      e.Label,
+				Directed:   e.Directed,
+				Properties: cProps,
+			})
+		} else if j := edgeRng.Int63n(idx + 1); j < int64(sampleSize) {
+			snap.SampledEdges[j] = sampledEdge{
+				Key:        e.Key,
+				FromKey:    e.FromKey,
+				ToKey:      e.ToKey,
+				FromKeyStr: fromStr,
+				ToKeyStr:   toStr,
+				Label:      e.Label,
+				Directed:   e.Directed,
+				Properties: cProps,
+			}
+		}
+	}
+
+	snap.SampledNodeDegrees = make([]int64, len(snap.SampledNodes))
+	for i, sn := range snap.SampledNodes {
+		snap.SampledNodeDegrees[i] = degreeSampleIDs[sn.KeyStr]
+	}
+
+	snap.SourceNodeDigest, err = srcNodeHasher.Finalize()
+	if err != nil {
+		return nil, fmt.Errorf("finalize source node multiset digest: %w", err)
+	}
+	snap.SourceEdgeDigest, err = srcEdgeHasher.Finalize()
+	if err != nil {
+		return nil, fmt.Errorf("finalize source edge multiset digest: %w", err)
+	}
+	return snap, nil
+}
+
+func collectOrLoadSourceVerifySnapshot(ctx context.Context, reader source.Reader, cfg *config.JobConfig, deduplicateLabels bool) (*sourceVerifySnapshot, error) {
+	if cfg == nil || cfg.Source.Consistency != "frozen" || strings.TrimSpace(cfg.Source.Snapshot) == "" {
+		return computeSourceVerifySnapshot(ctx, reader, deduplicateLabels)
+	}
+	keyPayload := struct {
+		Source  config.SourceConfig  `json:"source"`
+		Mapping config.MappingConfig `json:"mapping"`
+		DSN     string               `json:"dsn"`
+		URI     string               `json:"uri"`
+	}{
+		Source:  cfg.Source,
+		Mapping: cfg.Mapping,
+		DSN:     os.Getenv(cfg.Source.DSNEnv),
+		URI:     os.Getenv(cfg.Source.URIEnv),
+	}
+	rawKey, err := json.Marshal(keyPayload)
+	if err != nil {
+		return computeSourceVerifySnapshot(ctx, reader, deduplicateLabels)
+	}
+	sum := sha256.Sum256(rawKey)
+	basePath := filepath.Join(os.TempDir(), fmt.Sprintf("pggql-verify-source-v1-%x", sum[:16]))
+	lockPath := basePath + ".lock"
+	jsonPath := basePath + ".json"
+
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return computeSourceVerifySnapshot(ctx, reader, deduplicateLabels)
+	}
+	defer func() { _ = lockFile.Close() }()
+
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+		return computeSourceVerifySnapshot(ctx, reader, deduplicateLabels)
+	}
+	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
+
+	if cachedBytes, rErr := os.ReadFile(jsonPath); rErr == nil {
+		var cached sourceVerifySnapshot
+		if uErr := json.Unmarshal(cachedBytes, &cached); uErr == nil && cached.SourceNodes >= 10000 {
+			for i := range cached.SampledNodes {
+				cached.SampledNodes[i].KeyStr = string(cached.SampledNodes[i].KeyBytes)
+			}
+			for i := range cached.SampledEdges {
+				cached.SampledEdges[i].FromKeyStr = string(cached.SampledEdges[i].FromKey.CanonicalBytes())
+				cached.SampledEdges[i].ToKeyStr = string(cached.SampledEdges[i].ToKey.CanonicalBytes())
+			}
+			return &cached, nil
+		}
+	}
+
+	snap, err := computeSourceVerifySnapshot(ctx, reader, deduplicateLabels)
+	if err != nil {
+		return nil, err
+	}
+	if snap.SourceNodes >= 10000 {
+		if encoded, mErr := json.Marshal(snap); mErr == nil {
+			tmpPath := fmt.Sprintf("%s.tmp.%d", jsonPath, os.Getpid())
+			if wErr := os.WriteFile(tmpPath, encoded, 0o600); wErr == nil {
+				_ = os.Rename(tmpPath, jsonPath)
+			}
+		}
+	}
+	return snap, nil
 }
 
 // RunVerify is an alias for Verify.
@@ -492,26 +738,12 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		addMismatch("expected 0 uncompacted rows in %s._adj_delta, got %d", job.StorageSchema, res.Tier1.UncompactedDeltaRows)
 	}
 
-	srcNodeHasher, err := newDiskMultisetDigest()
-	if err != nil {
-		res.Duration = time.Since(start)
-		return res, err
-	}
-	defer func() { _ = srcNodeHasher.Close() }()
-
 	dstNodeHasher, err := newDiskMultisetDigest()
 	if err != nil {
 		res.Duration = time.Since(start)
 		return res, err
 	}
 	defer func() { _ = dstNodeHasher.Close() }()
-
-	srcEdgeHasher, err := newDiskMultisetDigest()
-	if err != nil {
-		res.Duration = time.Since(start)
-		return res, err
-	}
-	defer func() { _ = srcEdgeHasher.Close() }()
 
 	dstEdgeHasher, err := newDiskMultisetDigest()
 	if err != nil {
@@ -520,157 +752,36 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 	}
 	defer func() { _ = dstEdgeHasher.Close() }()
 
-	// Stream source nodes from reader (nil cursor) with bounded memory.
-	nodeIter, err := reader.OpenNodes(ctx, nil)
+	srcSnap, err := collectOrLoadSourceVerifySnapshot(ctx, reader, cfg, deduplicateLabels)
 	if err != nil {
 		res.Duration = time.Since(start)
-		return res, fmt.Errorf("open source nodes for verification: %w", err)
-	}
-	defer func() {
-		_ = nodeIter.Close()
-	}()
-
-	nodeRng := rand.New(rand.NewSource(1))
-	sampledNodes := make([]sampledNode, 0, sampleSize)
-
-	for {
-		n, ok, err := nodeIter.Next(ctx)
-		if err != nil {
-			res.Duration = time.Since(start)
-			return res, fmt.Errorf("read source node for verification: %w", err)
-		}
-		if !ok {
-			break
-		}
-		normLabels, err := model.NormalizeNodeLabels(n.Labels, deduplicateLabels)
-		if err != nil {
-			res.Duration = time.Since(start)
-			return res, fmt.Errorf("normalize source node %s labels: %w", n.Key, err)
-		}
-		if err := model.ValidateProperties(n.Properties); err != nil {
-			res.Duration = time.Since(start)
-			return res, fmt.Errorf("validate source node %s properties: %w", n.Key, err)
-		}
-		kb := n.Key.CanonicalBytes()
-		cProps := make(map[string]canonicalScalar, len(n.Properties))
-		for pk, pv := range n.Properties {
-			cProps[pk] = canonicalScalarFromSource(pv)
-		}
-
-		idx := res.Tier1.SourceNodes
-		res.Tier1.SourceNodes++
-		res.Tier1.SourceNodeProps += int64(len(cProps))
-		res.Tier1.SourceNodeLabelsHist[formatLabelsHistKey(normLabels)]++
-		srcNodeHasher.Add(canonicalNodeSignature(kb, normLabels, cProps))
-
-		if idx < sampleSize {
-			sampledNodes = append(sampledNodes, sampledNode{
-				Key:        n.Key,
-				KeyBytes:   kb,
-				KeyStr:     string(kb),
-				Labels:     normLabels,
-				Properties: cProps,
-			})
-		} else if j := nodeRng.Int63n(idx + 1); j < int64(sampleSize) {
-			sampledNodes[j] = sampledNode{
-				Key:        n.Key,
-				KeyBytes:   kb,
-				KeyStr:     string(kb),
-				Labels:     normLabels,
-				Properties: cProps,
-			}
-		}
+		return res, err
 	}
 
-	// Initialize degreeSampleIDs from the reservoir sample after node streaming finishes, before edge streaming starts.
+	res.Tier1.SourceNodes = srcSnap.SourceNodes
+	res.Tier1.SourceEdges = srcSnap.SourceEdges
+	res.Tier1.SourceNodeProps = srcSnap.SourceNodeProps
+	res.Tier1.SourceEdgeProps = srcSnap.SourceEdgeProps
+	res.Tier1.SourceNodeLabelsHist = srcSnap.SourceNodeLabelsHist
+	res.Tier1.SourceEdgeLabelsHist = srcSnap.SourceEdgeLabelsHist
+	res.Tier2.SourceNodeDigest = srcSnap.SourceNodeDigest
+	res.Tier2.SourceEdgeDigest = srcSnap.SourceEdgeDigest
+
+	sampledNodes := srcSnap.SampledNodes
+	sampledEdges := srcSnap.SampledEdges
+	srcDirectedEdges := srcSnap.SourceDirectedEdges
+
 	degreeSampleIDs := make(map[string]int64, len(sampledNodes))
 	dstSampleDegrees := make(map[string]int64, len(sampledNodes))
 	sampledSourceNodes := make(map[string]sampledNode, len(sampledNodes))
-	for _, sn := range sampledNodes {
-		degreeSampleIDs[sn.KeyStr] = 0
+	for i, sn := range sampledNodes {
+		deg := int64(0)
+		if i < len(srcSnap.SampledNodeDegrees) {
+			deg = srcSnap.SampledNodeDegrees[i]
+		}
+		degreeSampleIDs[sn.KeyStr] = deg
 		dstSampleDegrees[sn.KeyStr] = 0
 		sampledSourceNodes[sn.KeyStr] = sn
-	}
-
-	// Stream source edges from reader (nil cursor) with bounded memory.
-	edgeIter, err := reader.OpenEdges(ctx, nil)
-	if err != nil {
-		res.Duration = time.Since(start)
-		return res, fmt.Errorf("open source edges for verification: %w", err)
-	}
-	defer func() {
-		_ = edgeIter.Close()
-	}()
-
-	edgeRng := rand.New(rand.NewSource(2))
-	sampledEdges := make([]sampledEdge, 0, sampleSize)
-	var srcDirectedEdges int64
-
-	for {
-		e, ok, err := edgeIter.Next(ctx)
-		if err != nil {
-			res.Duration = time.Since(start)
-			return res, fmt.Errorf("read source edge for verification: %w", err)
-		}
-		if !ok {
-			break
-		}
-		if err := model.ValidateIdentifier(e.Label); err != nil {
-			res.Duration = time.Since(start)
-			return res, fmt.Errorf("validate source edge %s label: %w", e.Key, err)
-		}
-		if err := model.ValidateProperties(e.Properties); err != nil {
-			res.Duration = time.Since(start)
-			return res, fmt.Errorf("validate source edge %s properties: %w", e.Key, err)
-		}
-		fromBytes := e.FromKey.CanonicalBytes()
-		toBytes := e.ToKey.CanonicalBytes()
-		fromStr := string(fromBytes)
-		toStr := string(toBytes)
-
-		if _, ok := degreeSampleIDs[fromStr]; ok {
-			degreeSampleIDs[fromStr]++
-		}
-		if _, ok := degreeSampleIDs[toStr]; ok {
-			degreeSampleIDs[toStr]++
-		}
-
-		idx := res.Tier1.SourceEdges
-		res.Tier1.SourceEdges++
-		if e.Directed {
-			srcDirectedEdges++
-		}
-		res.Tier1.SourceEdgeLabelsHist[e.Label]++
-		cProps := make(map[string]canonicalScalar, len(e.Properties))
-		for pk, pv := range e.Properties {
-			cProps[pk] = canonicalScalarFromSource(pv)
-		}
-		res.Tier1.SourceEdgeProps += int64(len(cProps))
-		srcEdgeHasher.Add(canonicalEdgeSignature(fromBytes, toBytes, e.Label, e.Directed, cProps))
-
-		if idx < sampleSize {
-			sampledEdges = append(sampledEdges, sampledEdge{
-				Key:        e.Key,
-				FromKey:    e.FromKey,
-				ToKey:      e.ToKey,
-				FromKeyStr: fromStr,
-				ToKeyStr:   toStr,
-				Label:      e.Label,
-				Directed:   e.Directed,
-				Properties: cProps,
-			})
-		} else if j := edgeRng.Int63n(idx + 1); j < int64(sampleSize) {
-			sampledEdges[j] = sampledEdge{
-				Key:        e.Key,
-				FromKey:    e.FromKey,
-				ToKey:      e.ToKey,
-				FromKeyStr: fromStr,
-				ToKeyStr:   toStr,
-				Label:      e.Label,
-				Directed:   e.Directed,
-				Properties: cProps,
-			}
-		}
 	}
 
 	sampledEdgeLookup := make(map[sampledEdgeKey]bool, len(sampledEdges))
@@ -851,20 +962,10 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		addMismatch("edge property count mismatch: source=%d target=%d", res.Tier1.SourceEdgeProps, res.Tier1.TargetEdgeProps)
 	}
 
-	res.Tier2.SourceNodeDigest, err = srcNodeHasher.Finalize()
-	if err != nil {
-		res.Duration = time.Since(start)
-		return res, fmt.Errorf("finalize source node multiset digest: %w", err)
-	}
 	res.Tier2.TargetNodeDigest, err = dstNodeHasher.Finalize()
 	if err != nil {
 		res.Duration = time.Since(start)
 		return res, fmt.Errorf("finalize target node multiset digest: %w", err)
-	}
-	res.Tier2.SourceEdgeDigest, err = srcEdgeHasher.Finalize()
-	if err != nil {
-		res.Duration = time.Since(start)
-		return res, fmt.Errorf("finalize source edge multiset digest: %w", err)
 	}
 	res.Tier2.TargetEdgeDigest, err = dstEdgeHasher.Finalize()
 	if err != nil {
@@ -1131,6 +1232,24 @@ func streamTargetNodes(
 	sampledSourceNodes map[string]sampledNode,
 	sampledTargetNodes map[string]sampledTargetNode,
 ) (int64, error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("acquire conn for target nodes %s.nodes: %w", schemaIdent, err)
+	}
+	defer conn.Release()
+
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return 0, fmt.Errorf("begin read-only tx for target nodes %s.nodes: %w", schemaIdent, err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	if _, err := tx.Exec(ctx, `SET LOCAL work_mem = '2GB'; SET LOCAL jit = off;`); err != nil {
+		return 0, fmt.Errorf("configure work_mem for target nodes %s.nodes: %w", schemaIdent, err)
+	}
+
 	query := fmt.Sprintf(`
 SELECT
     n.id::bigint AS dst_id,
@@ -1142,7 +1261,7 @@ FROM %s.nodes n
 JOIN pgt_meta.id_map m ON m.job_id = $1::uuid AND m.dst_node_id = n.id::bigint
 `, schemaIdent)
 
-	rows, err := pool.Query(ctx, query, jobID)
+	rows, err := tx.Query(ctx, query, jobID)
 	if err != nil {
 		return 0, fmt.Errorf("stream target nodes from %s.nodes: %w", schemaIdent, err)
 	}
@@ -1203,6 +1322,24 @@ func streamTargetEdges(
 	sampledEdgeLookup map[sampledEdgeKey]bool,
 	sampledTargetEdgeCandidates map[sampledEdgeKey][]map[string]canonicalScalar,
 ) (int64, error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("acquire conn for target edges %s.edges: %w", schemaIdent, err)
+	}
+	defer conn.Release()
+
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return 0, fmt.Errorf("begin read-only tx for target edges %s.edges: %w", schemaIdent, err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	if _, err := tx.Exec(ctx, `SET LOCAL work_mem = '2GB'; SET LOCAL jit = off;`); err != nil {
+		return 0, fmt.Errorf("configure work_mem for target edges %s.edges: %w", schemaIdent, err)
+	}
+
 	query := fmt.Sprintf(`
 SELECT
     e.id::bigint AS dst_id,
@@ -1220,7 +1357,7 @@ JOIN pgt_meta.id_map ms ON ms.job_id = $1::uuid AND ms.dst_node_id = e.source::b
 JOIN pgt_meta.id_map mt ON mt.job_id = $1::uuid AND mt.dst_node_id = e.target::bigint
 `, schemaIdent)
 
-	rows, err := pool.Query(ctx, query, jobID)
+	rows, err := tx.Query(ctx, query, jobID)
 	if err != nil {
 		return 0, fmt.Errorf("stream target edges from %s.edges: %w", schemaIdent, err)
 	}

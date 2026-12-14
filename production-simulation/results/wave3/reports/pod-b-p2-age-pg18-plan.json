@@ -1,0 +1,48 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "planHash": "afd52e97bd579ab04e54d0069b1e2f260af1b99061061a2928b2895c1441f81a",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T09:16:55Z",
+  "config": {
+    "apiVersion": "pggql.tools/v1alpha1",
+    "source": {
+      "kind": "age",
+      "dsnEnv": "PGGQL_SOURCE_AGE_DSN",
+      "dataset": "prodsim-age",
+      "snapshot": "seed-20260829",
+      "consistency": "frozen",
+      "age": {
+        "graphName": "sim_age_graph",
+        "fetchRows": 50000
+      }
+    },
+    "target": {
+      "dsnEnv": "PGGQL_TARGET_DSN",
+      "graph": "p2_age_pg18",
+      "mode": "create",
+      "storage": "native-typed-v3"
+    },
+    "mapping": {
+      "unsupported": "fail",
+      "labels": "deduplicate"
+    },
+    "limits": {
+      "batchRows": 50000,
+      "batchBytes": 102400000,
+      "memoryBytes": 268435456
+    }
+  },
+  "sourceFingerprint": "f27a23f52fb6145b3e48519334af8b823551409c6c040e21376c6f45f0e9edb0",
+  "estimatedNodes": 16000000,
+  "estimatedEdges": 40000000,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "p2_age_pg18",
+    "storageSchema": "",
+    "targetGraph": "p2_age_pg18",
+    "walLevel": "replica"
+  }
+}

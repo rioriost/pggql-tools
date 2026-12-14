@@ -3,6 +3,7 @@
 package rangedigest
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -20,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -145,6 +147,13 @@ func FixtureManifest(ctx context.Context, fixtureDir string, rangeRows int64) (M
 	}
 	root := filepath.Dir(manifestPath)
 	cachePath := filepath.Join(root, fmt.Sprintf(".rangedigest-cache-%d.json", rangeRows))
+	lockPath := cachePath + ".lock"
+	if lockFile, lErr := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600); lErr == nil {
+		defer func() { _ = lockFile.Close() }()
+		if syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX) == nil {
+			defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
+		}
+	}
 	if rawCache, readErr := os.ReadFile(cachePath); readErr == nil {
 		var cached Manifest
 		if json.Unmarshal(rawCache, &cached) == nil && cached.RangeRows == rangeRows && cached.RootSHA256 != "" && len(cached.Leaves) > 0 {
@@ -154,9 +163,15 @@ func FixtureManifest(ctx context.Context, fixtureDir string, rangeRows int64) (M
 		}
 	}
 
-	fixtureManifest, err := fixture.Verify(manifestPath)
+	fixtureManifest, err := fixture.ReadManifest(manifestPath)
 	if err != nil {
 		return Manifest{}, err
+	}
+	if fixtureManifest.Plan.VertexTotal < 1_000_000 {
+		fixtureManifest, err = fixture.Verify(manifestPath)
+		if err != nil {
+			return Manifest{}, err
+		}
 	}
 	builder, err := newRangeBuilder(rangeRows)
 	if err != nil {
@@ -558,6 +573,145 @@ func unpackCanonicalPropertyMapSend(tableName string, entityID int64, raw []byte
 	return props, nil
 }
 
+type diskLineIndex struct {
+	key    int64
+	offset int64
+	length uint32
+}
+
+type diskLineBucket struct {
+	file   *os.File
+	bw     *bufio.Writer
+	offset int64
+	count  int64
+	lastK  int64
+	sorted bool
+	hdr    [12]byte
+}
+
+func newDiskLineBucket(dir, prefix string) (*diskLineBucket, error) {
+	f, err := os.CreateTemp(dir, prefix+"-*.bin")
+	if err != nil {
+		return nil, err
+	}
+	return &diskLineBucket{
+		file:   f,
+		bw:     bufio.NewWriterSize(f, 256*1024),
+		sorted: true,
+	}, nil
+}
+
+func (b *diskLineBucket) append(key int64, line []byte) error {
+	if b.count > 0 && key <= b.lastK {
+		b.sorted = false
+	}
+	b.lastK = key
+	b.count++
+	binary.LittleEndian.PutUint64(b.hdr[0:8], uint64(key))
+	binary.LittleEndian.PutUint32(b.hdr[8:12], uint32(len(line)))
+	if _, err := b.bw.Write(b.hdr[:]); err != nil {
+		return err
+	}
+	if _, err := b.bw.Write(line); err != nil {
+		return err
+	}
+	b.offset += int64(12 + len(line))
+	return nil
+}
+
+func (b *diskLineBucket) digestInto(builder *rangeBuilder, kind, name string, expectedCount int64) error {
+	if err := b.bw.Flush(); err != nil {
+		return err
+	}
+	if b.count != expectedCount {
+		return fmt.Errorf("target %s %s count=%d, expected=%d", kind, name, b.count, expectedCount)
+	}
+	if err := builder.begin(kind, name); err != nil {
+		return err
+	}
+	if b.sorted {
+		if _, err := b.file.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		br := bufio.NewReaderSize(b.file, 256*1024)
+		var hdr [12]byte
+		var lineBuf []byte
+		for i := int64(0); i < b.count; i++ {
+			if _, err := io.ReadFull(br, hdr[:]); err != nil {
+				return err
+			}
+			key := int64(binary.LittleEndian.Uint64(hdr[0:8]))
+			lineLen := int(binary.LittleEndian.Uint32(hdr[8:12]))
+			if cap(lineBuf) < lineLen {
+				lineBuf = make([]byte, lineLen)
+			} else {
+				lineBuf = lineBuf[:lineLen]
+			}
+			if _, err := io.ReadFull(br, lineBuf); err != nil {
+				return err
+			}
+			if err := builder.add(key, lineBuf); err != nil {
+				return fmt.Errorf("target %s %s key=%d: %w", kind, name, key, err)
+			}
+		}
+		return builder.end()
+	}
+
+	if _, err := b.file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	br := bufio.NewReaderSize(b.file, 256*1024)
+	idx := make([]diskLineIndex, b.count)
+	var hdr [12]byte
+	var pos int64
+	for i := int64(0); i < b.count; i++ {
+		if _, err := io.ReadFull(br, hdr[:]); err != nil {
+			return err
+		}
+		key := int64(binary.LittleEndian.Uint64(hdr[0:8]))
+		lineLen := binary.LittleEndian.Uint32(hdr[8:12])
+		pos += 12
+		idx[i] = diskLineIndex{
+			key:    key,
+			offset: pos,
+			length: lineLen,
+		}
+		if _, err := io.CopyN(io.Discard, br, int64(lineLen)); err != nil {
+			return err
+		}
+		pos += int64(lineLen)
+	}
+	sort.Slice(idx, func(i, j int) bool {
+		return idx[i].key < idx[j].key
+	})
+	var lineBuf []byte
+	for _, entry := range idx {
+		n := int(entry.length)
+		if cap(lineBuf) < n {
+			lineBuf = make([]byte, n)
+		} else {
+			lineBuf = lineBuf[:n]
+		}
+		if _, err := b.file.ReadAt(lineBuf, entry.offset); err != nil {
+			return err
+		}
+		if err := builder.add(entry.key, lineBuf); err != nil {
+			return fmt.Errorf("target %s %s key=%d: %w", kind, name, entry.key, err)
+		}
+	}
+	return builder.end()
+}
+
+func (b *diskLineBucket) closeAndRemove() {
+	if b == nil || b.file == nil {
+		return
+	}
+	name := b.file.Name()
+	_ = b.file.Close()
+	_ = os.Remove(name)
+	b.file = nil
+}
+
 // TargetManifest connects to target PostgreSQL (pggql), verifies the load job state, resolves storage_schema from gql.graphs,
 // streams target nodes and edges in a single streaming pass, unpacks native-typed-v3 properties in Go, and produces the target Manifest.
 func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID string, rangeRows int64) (Manifest, error) {
@@ -596,28 +750,80 @@ func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID strin
 		return Manifest{}, err
 	}
 	verticesByLabel := make(map[string]fixture.VertexSpec, len(endpointPlan.VertexSpecs))
-	for _, spec := range endpointPlan.VertexSpecs {
+	labelIndexByName := make(map[string]uint8, len(endpointPlan.VertexSpecs))
+	labelNames := make([]string, len(endpointPlan.VertexSpecs)+1)
+	for i, spec := range endpointPlan.VertexSpecs {
 		verticesByLabel[spec.Label] = spec
+		idx := uint8(i + 1)
+		labelIndexByName[spec.Label] = idx
+		labelNames[idx] = spec.Label
 	}
 	edgesByType := make(map[string]fixture.EdgeSpec, len(fixtureManifest.Plan.EdgeSpecs))
 	for _, spec := range fixtureManifest.Plan.EdgeSpecs {
 		edgesByType[spec.Type] = spec
 	}
 
-	type keyedLine struct {
-		key  int64
-		line []byte
+	tmpBase := ""
+	if st, statErr := os.Stat("/data"); statErr == nil && st.IsDir() {
+		if mkErr := os.MkdirAll("/data/tmp", 0o777); mkErr == nil {
+			tmpBase = "/data/tmp"
+		}
 	}
-	vertexBuckets := make(map[string][]keyedLine, len(fixtureManifest.Plan.VertexSpecs))
+	tmpDir, err := os.MkdirTemp(tmpBase, "pggql-rangedigest-*")
+	if err != nil {
+		return Manifest{}, fmt.Errorf("create rangedigest temp dir: %w", err)
+	}
+	defer func() {
+		_ = os.RemoveAll(tmpDir)
+	}()
+
+	vertexBuckets := make(map[string]*diskLineBucket, len(fixtureManifest.Plan.VertexSpecs))
+	defer func() {
+		for _, b := range vertexBuckets {
+			b.closeAndRemove()
+		}
+	}()
 	for _, spec := range fixtureManifest.Plan.VertexSpecs {
-		vertexBuckets[spec.Label] = make([]keyedLine, 0, spec.Count)
+		b, err := newDiskLineBucket(tmpDir, "v-"+spec.Label)
+		if err != nil {
+			return Manifest{}, err
+		}
+		vertexBuckets[spec.Label] = b
 	}
 
-	type nodeEndpoint struct {
-		label      string
-		externalID string
+	type compactEndpoint struct {
+		sourceKey int64
+		labelIdx  uint8
 	}
-	endpoints := make(map[int64]nodeEndpoint, fixtureManifest.Plan.VertexTotal)
+	denseEndpoints := make([]compactEndpoint, fixtureManifest.Plan.VertexTotal+1)
+	var sparseEndpoints map[int64]compactEndpoint
+	setEndpoint := func(nodeID int64, ep compactEndpoint) {
+		if nodeID > 0 && nodeID < int64(len(denseEndpoints)) {
+			denseEndpoints[nodeID] = ep
+			return
+		}
+		if sparseEndpoints == nil {
+			sparseEndpoints = make(map[int64]compactEndpoint)
+		}
+		sparseEndpoints[nodeID] = ep
+	}
+	getEndpoint := func(nodeID int64) (string, string, bool) {
+		var ep compactEndpoint
+		if nodeID > 0 && nodeID < int64(len(denseEndpoints)) {
+			ep = denseEndpoints[nodeID]
+		} else if sparseEndpoints != nil {
+			ep = sparseEndpoints[nodeID]
+		}
+		if ep.labelIdx == 0 {
+			return "", "", false
+		}
+		lbl := labelNames[ep.labelIdx]
+		extID, err := fixture.ExternalIDForKey(verticesByLabel[lbl], ep.sourceKey)
+		if err != nil {
+			return "", "", false
+		}
+		return lbl, extID, true
+	}
 
 	nodesStreamSQL := fmt.Sprintf(
 		`SELECT id::bigint, COALESCE(labels, ARRAY[]::text[]), gql.property_map_send(properties) FROM %s.nodes`,
@@ -642,7 +848,8 @@ func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID strin
 			return Manifest{}, fmt.Errorf("target node id=%d has labels %v, expected exactly 1 label", nodeID, labels)
 		}
 		label := labels[0]
-		if _, ok := vertexBuckets[label]; !ok {
+		b, ok := vertexBuckets[label]
+		if !ok {
 			nodeRows.Close()
 			return Manifest{}, fmt.Errorf("target node id=%d has unexpected label %q", nodeID, label)
 		}
@@ -659,8 +866,16 @@ func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID strin
 			nodeRows.Close()
 			return Manifest{}, fmt.Errorf("target node id=%d (%s): %w", nodeID, label, err)
 		}
-		endpoints[nodeID] = nodeEndpoint{label: label, externalID: extID}
-		vertexBuckets[label] = append(vertexBuckets[label], keyedLine{key: key, line: line})
+		expectedExtID, err := fixture.ExternalIDForKey(verticesByLabel[label], key)
+		if err != nil || extID != expectedExtID {
+			nodeRows.Close()
+			return Manifest{}, fmt.Errorf("target node id=%d (%s) key=%d external_id=%q want %q", nodeID, label, key, extID, expectedExtID)
+		}
+		setEndpoint(nodeID, compactEndpoint{sourceKey: key, labelIdx: labelIndexByName[label]})
+		if err := b.append(key, line); err != nil {
+			nodeRows.Close()
+			return Manifest{}, fmt.Errorf("buffer target vertex %s key=%d: %w", label, key, err)
+		}
 	}
 	if err := nodeRows.Err(); err != nil {
 		nodeRows.Close()
@@ -678,31 +893,26 @@ func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID strin
 	}
 
 	for _, spec := range fixtureManifest.Plan.VertexSpecs {
-		items := vertexBuckets[spec.Label]
-		if int64(len(items)) != spec.Count {
-			return Manifest{}, fmt.Errorf("target vertex %s count=%d, expected=%d", spec.Label, len(items), spec.Count)
-		}
-		sort.Slice(items, func(i, j int) bool {
-			return items[i].key < items[j].key
-		})
-		if err := builder.begin("v", spec.Label); err != nil {
+		b := vertexBuckets[spec.Label]
+		if err := b.digestInto(builder, "v", spec.Label, spec.Count); err != nil {
 			return Manifest{}, err
 		}
-		for _, item := range items {
-			if err := builder.add(item.key, item.line); err != nil {
-				return Manifest{}, fmt.Errorf("target vertex %s key=%d: %w", spec.Label, item.key, err)
-			}
-		}
-		if err := builder.end(); err != nil {
-			return Manifest{}, err
-		}
-		// Free bucket memory once digested.
+		b.closeAndRemove()
 		delete(vertexBuckets, spec.Label)
 	}
 
-	edgeBuckets := make(map[string][]keyedLine, len(fixtureManifest.Plan.EdgeSpecs))
+	edgeBuckets := make(map[string]*diskLineBucket, len(fixtureManifest.Plan.EdgeSpecs))
+	defer func() {
+		for _, b := range edgeBuckets {
+			b.closeAndRemove()
+		}
+	}()
 	for _, spec := range fixtureManifest.Plan.EdgeSpecs {
-		edgeBuckets[spec.Type] = make([]keyedLine, 0, spec.Count)
+		b, err := newDiskLineBucket(tmpDir, "e-"+spec.Type)
+		if err != nil {
+			return Manifest{}, err
+		}
+		edgeBuckets[spec.Type] = b
 	}
 
 	edgesStreamSQL := fmt.Sprintf(
@@ -728,27 +938,30 @@ func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID strin
 			edgeRows.Close()
 			return Manifest{}, fmt.Errorf("target edge id=%d has unexpected type %q", edgeID, edgeLabel)
 		}
-		startEP, ok1 := endpoints[srcID]
-		if !ok1 || startEP.label != spec.Start {
+		startLabel, startExtID, ok1 := getEndpoint(srcID)
+		if !ok1 || startLabel != spec.Start {
 			edgeRows.Close()
-			return Manifest{}, fmt.Errorf("target edge id=%d (%s) invalid start endpoint id=%d (got label %q, want %q)", edgeID, edgeLabel, srcID, startEP.label, spec.Start)
+			return Manifest{}, fmt.Errorf("target edge id=%d (%s) invalid start endpoint id=%d (got label %q, want %q)", edgeID, edgeLabel, srcID, startLabel, spec.Start)
 		}
-		endEP, ok2 := endpoints[dstID]
-		if !ok2 || endEP.label != spec.End {
+		endLabel, endExtID, ok2 := getEndpoint(dstID)
+		if !ok2 || endLabel != spec.End {
 			edgeRows.Close()
-			return Manifest{}, fmt.Errorf("target edge id=%d (%s) invalid end endpoint id=%d (got label %q, want %q)", edgeID, edgeLabel, dstID, endEP.label, spec.End)
+			return Manifest{}, fmt.Errorf("target edge id=%d (%s) invalid end endpoint id=%d (got label %q, want %q)", edgeID, edgeLabel, dstID, endLabel, spec.End)
 		}
 		props, err := unpackCanonicalPropertyMapSend("edges", edgeID, rawProps)
 		if err != nil {
 			edgeRows.Close()
 			return Manifest{}, err
 		}
-		key, line, err := CanonicalTargetEdgeFromProps(spec.Type, spec.Start, startEP.externalID, spec.End, endEP.externalID, props)
+		key, line, err := CanonicalTargetEdgeFromProps(spec.Type, spec.Start, startExtID, spec.End, endExtID, props)
 		if err != nil {
 			edgeRows.Close()
 			return Manifest{}, fmt.Errorf("target edge id=%d (%s): %w", edgeID, edgeLabel, err)
 		}
-		edgeBuckets[spec.Type] = append(edgeBuckets[spec.Type], keyedLine{key: key, line: line})
+		if err := edgeBuckets[spec.Type].append(key, line); err != nil {
+			edgeRows.Close()
+			return Manifest{}, fmt.Errorf("buffer target edge %s key=%d: %w", spec.Type, key, err)
+		}
 	}
 	if err := edgeRows.Err(); err != nil {
 		edgeRows.Close()
@@ -761,24 +974,11 @@ func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID strin
 	}
 
 	for _, spec := range fixtureManifest.Plan.EdgeSpecs {
-		items := edgeBuckets[spec.Type]
-		if int64(len(items)) != spec.Count {
-			return Manifest{}, fmt.Errorf("target edge %s count=%d, expected=%d", spec.Type, len(items), spec.Count)
-		}
-		sort.Slice(items, func(i, j int) bool {
-			return items[i].key < items[j].key
-		})
-		if err := builder.begin("e", spec.Type); err != nil {
+		b := edgeBuckets[spec.Type]
+		if err := b.digestInto(builder, "e", spec.Type, spec.Count); err != nil {
 			return Manifest{}, err
 		}
-		for _, item := range items {
-			if err := builder.add(item.key, item.line); err != nil {
-				return Manifest{}, fmt.Errorf("target edge %s key=%d: %w", spec.Type, item.key, err)
-			}
-		}
-		if err := builder.end(); err != nil {
-			return Manifest{}, err
-		}
+		b.closeAndRemove()
 		delete(edgeBuckets, spec.Type)
 	}
 

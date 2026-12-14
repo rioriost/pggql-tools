@@ -1,0 +1,311 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "verify",
+  "jobId": "85919f78-f313-5db4-8e1c-c021aef4639f",
+  "targetGraph": "p2_age_pg18",
+  "shadowGraph": "p2_age_pg18",
+  "storageSchema": "p2_age_pg18",
+  "status": "PASS",
+  "passed": true,
+  "tier1": {
+    "passed": true,
+    "sourceNodes": 16000000,
+    "targetNodes": 16000000,
+    "mappedNodes": 16000000,
+    "sourceEdges": 40000000,
+    "targetEdges": 40000000,
+    "sourceNodeProps": 191834776,
+    "targetNodeProps": 191834776,
+    "sourceEdgeProps": 400000000,
+    "targetEdgeProps": 400000000,
+    "uncompactedDeltaRows": 0,
+    "sourceNodeLabelsHist": {
+      "Carrier": 50000,
+      "Customer": 2950000,
+      "Facility": 100000,
+      "Location": 500000,
+      "Lot": 3000000,
+      "Product": 1200000,
+      "PurchaseOrder": 3500000,
+      "Shipment": 4500000,
+      "Supplier": 200000
+    },
+    "targetNodeLabelsHist": {
+      "Carrier": 50000,
+      "Customer": 2950000,
+      "Facility": 100000,
+      "Location": 500000,
+      "Lot": 3000000,
+      "Product": 1200000,
+      "PurchaseOrder": 3500000,
+      "Shipment": 4500000,
+      "Supplier": 200000
+    },
+    "sourceEdgeLabelsHist": {
+      "CARRIED_BY": 3000000,
+      "CONTAINS": 8500000,
+      "DESTINED_FOR": 4500000,
+      "FULFILLS": 5500000,
+      "INCLUDED_IN": 4000000,
+      "ORIGINATES_AT": 4500000,
+      "PLACED_WITH": 4500000,
+      "PRODUCED_AT": 2500000,
+      "SUPPLIES": 3000000
+    },
+    "targetEdgeLabelsHist": {
+      "CARRIED_BY": 3000000,
+      "CONTAINS": 8500000,
+      "DESTINED_FOR": 4500000,
+      "FULFILLS": 5500000,
+      "INCLUDED_IN": 4000000,
+      "ORIGINATES_AT": 4500000,
+      "PLACED_WITH": 4500000,
+      "PRODUCED_AT": 2500000,
+      "SUPPLIES": 3000000
+    },
+    "degreeMismatches": 0
+  },
+  "tier2": {
+    "passed": true,
+    "sourceNodeDigest": "9519d4110d3f5e504e9e3cf15e48a5dcfe9a1a61582b2ef7d3b3387ce6b9335e",
+    "targetNodeDigest": "9519d4110d3f5e504e9e3cf15e48a5dcfe9a1a61582b2ef7d3b3387ce6b9335e",
+    "sourceEdgeDigest": "65706c36d469d8971382671eb326062fd4ba0d970bd9062fa64a48bb8580bc0e",
+    "targetEdgeDigest": "65706c36d469d8971382671eb326062fd4ba0d970bd9062fa64a48bb8580bc0e",
+    "nodeMismatches": 0,
+    "edgeMismatches": 0,
+    "sampleChecks": [
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:844424930285538",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:2251799824676885",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:1970324845421080",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:2251799825927775",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:1688849864511096",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:1688849863785458",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:2251799824392576",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:3096224758453790",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:3096224759755604",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:2533274803290505",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:3096224758974176",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:3096224759587631",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:2251799823350399",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:1688849864690961",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:1970324843921225",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:2251799825816188",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:3096224759659753",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:2533274802957169",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:1970324844910708",
+        "passed": true
+      },
+      {
+        "kind": "node",
+        "key": "n:sim_age_graph:gid:2251799824060975",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:3659174700930666",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:3377699723454749",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:4503599650094613",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:4785074632145753",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:3940649679996125",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:4222124661050233",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:5348024591747333",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:3659174700929191",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:5348024590753236",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:3659174700902646",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:3940649681266964",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:4222124660853286",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:3377699720841899",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:3940649682952515",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:5066549610496269",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:4503599648838578",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:3377699721089398",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:5629499572978361",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:5348024592192377",
+        "passed": true
+      },
+      {
+        "kind": "edge",
+        "key": "e:sim_age_graph:gid:3377699722905103",
+        "passed": true
+      }
+    ]
+  },
+  "tier3": {
+    "passed": true,
+    "gqlNodeCount": 16000000,
+    "gqlEdgeCount": 40000000,
+    "gqlChecks": [
+      {
+        "name": "gql_node_count",
+        "expected": 16000000,
+        "actual": 16000000,
+        "passed": true
+      },
+      {
+        "name": "gql_edge_count",
+        "expected": 40000000,
+        "actual": 40000000,
+        "passed": true
+      },
+      {
+        "name": "gql_node_sample_materialize",
+        "expected": 100,
+        "actual": 100,
+        "passed": true
+      },
+      {
+        "name": "gql_edge_sample_materialize",
+        "expected": 100,
+        "actual": 100,
+        "passed": true
+      }
+    ]
+  },
+  "durationMs": 1698664
+}

@@ -2,8 +2,11 @@ package pggql
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -223,39 +226,16 @@ CREATE TEMP TABLE IF NOT EXISTS _pgt_stage_nodes (
     ord integer PRIMARY KEY,
     src_namespace smallint NOT NULL,
     src_key bytea NOT NULL,
-    labels text[] NOT NULL
+    labels text[] NOT NULL,
+    props_hex text NOT NULL
 ) ON COMMIT DROP;
 TRUNCATE _pgt_stage_nodes;
-
-CREATE TEMP TABLE IF NOT EXISTS _pgt_stage_node_props (
-    ord integer NOT NULL,
-    prop_key text NOT NULL,
-    val_tag smallint NOT NULL,
-    bool_val boolean,
-    i64_val bigint,
-    f64_val double precision,
-    str_val bytea,
-    dec_val text
-) ON COMMIT DROP;
-CREATE INDEX IF NOT EXISTS _pgt_stage_node_props_ord_idx ON _pgt_stage_node_props (ord);
-TRUNCATE _pgt_stage_node_props;
-
-CREATE TEMP TABLE IF NOT EXISTS _pgt_alloc_nodes (
-    ord integer PRIMARY KEY,
-    src_namespace smallint NOT NULL,
-    src_key bytea NOT NULL,
-    labels text[] NOT NULL,
-    dst_node_id bigint NOT NULL
-) ON COMMIT DROP;
-TRUNCATE _pgt_alloc_nodes;
 `
 		if _, err := tx.Exec(ctx, stageDDL); err != nil {
 			return false, fmt.Errorf("prepare node staging temp tables: %w", err)
 		}
 
 		nodeRows := make([][]any, 0, len(batch.Nodes))
-		propRows := make([][]any, 0, len(batch.Nodes)*2)
-
 		for i, n := range batch.Nodes {
 			ord := int32(i + 1)
 			normLabels, err := model.NormalizeNodeLabels(n.Labels, deduplicateLabels)
@@ -265,48 +245,35 @@ TRUNCATE _pgt_alloc_nodes;
 			if err := model.ValidateProperties(n.Properties); err != nil {
 				return false, fmt.Errorf("node batch %d ord %d (%s): %w", batch.Seq, ord, n.Key, err)
 			}
+			propsHex, err := encodePropertyMapHex(n.Properties)
+			if err != nil {
+				return false, fmt.Errorf("node batch %d ord %d (%s): %w", batch.Seq, ord, n.Key, err)
+			}
 			nodeRows = append(nodeRows, []any{
 				ord,
 				ledger.NamespaceForKey(n.Key),
 				n.Key.CanonicalBytes(),
 				normLabels,
+				propsHex,
 			})
-			rows, err := buildPropertyStageRows(ord, n.Properties)
-			if err != nil {
-				return false, fmt.Errorf("node batch %d ord %d (%s): %w", batch.Seq, ord, n.Key, err)
-			}
-			propRows = append(propRows, rows...)
 		}
 
 		if _, err := tx.CopyFrom(
 			ctx,
 			pgx.Identifier{"_pgt_stage_nodes"},
-			[]string{"ord", "src_namespace", "src_key", "labels"},
+			[]string{"ord", "src_namespace", "src_key", "labels", "props_hex"},
 			pgx.CopyFromRows(nodeRows),
 		); err != nil {
 			return false, fmt.Errorf("copy _pgt_stage_nodes (batch %d): %w", batch.Seq, err)
 		}
 
-		if len(propRows) > 0 {
-			if _, err := tx.CopyFrom(
-				ctx,
-				pgx.Identifier{"_pgt_stage_node_props"},
-				[]string{"ord", "prop_key", "val_tag", "bool_val", "i64_val", "f64_val", "str_val", "dec_val"},
-				pgx.CopyFromRows(propRows),
-			); err != nil {
-				return false, fmt.Errorf("copy _pgt_stage_node_props (batch %d): %w", batch.Seq, err)
-			}
-		}
-
-		if _, err := tx.Exec(ctx, `ANALYZE _pgt_stage_nodes; ANALYZE _pgt_stage_node_props;`); err != nil {
-			return false, fmt.Errorf("analyze node staging tables (batch %d): %w", batch.Seq, err)
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica; SET LOCAL jit = off; ANALYZE _pgt_stage_nodes;`); err != nil {
+			return false, fmt.Errorf("configure session and analyze _pgt_stage_nodes (batch %d): %w", batch.Seq, err)
 		}
 
 		schemaIdent := pgx.Identifier{storageSchema}.Sanitize()
 
-		// Step 1: Reserve fresh node IDs in <storageSchema>._ids so BEFORE INSERT trigger gql._fresh_id('n')
-		// sees the committed-to-command-counter reservation rows in the subsequent statement.
-		reserveSQL := fmt.Sprintf(`
+		insertSQL := fmt.Sprintf(`
 WITH reserved AS (
     INSERT INTO %s._ids (kind)
     SELECT 'n' FROM _pgt_stage_nodes ORDER BY ord
@@ -317,63 +284,29 @@ numbered_ids AS (
     FROM reserved
 ),
 numbered_stage AS (
-    SELECT row_number() OVER (ORDER BY ord) AS rn, ord, src_namespace, src_key, labels
+    SELECT row_number() OVER (ORDER BY ord) AS rn,
+           ord, src_namespace, src_key, labels, props_hex
     FROM _pgt_stage_nodes
-)
-INSERT INTO _pgt_alloc_nodes (ord, src_namespace, src_key, labels, dst_node_id)
-SELECT s.ord, s.src_namespace, s.src_key, s.labels, i.dst_node_id
-FROM numbered_stage s
-JOIN numbered_ids i USING (rn)
-`, schemaIdent)
-		if _, err := tx.Exec(ctx, reserveSQL); err != nil {
-			return false, fmt.Errorf("reserve node IDs in %s._ids (batch %d): %w", storageSchema, batch.Seq, err)
-		}
-
-		if _, err := tx.Exec(ctx, `ANALYZE _pgt_alloc_nodes;`); err != nil {
-			return false, fmt.Errorf("analyze _pgt_alloc_nodes (batch %d): %w", batch.Seq, err)
-		}
-
-		if batch.Seq == 1 {
-			if _, err := tx.Exec(ctx, fmt.Sprintf(`ANALYZE %s._ids`, schemaIdent)); err != nil {
-				return false, fmt.Errorf("analyze %s._ids (batch %d): %w", storageSchema, batch.Seq, err)
-			}
-		}
-
-		// Step 2: Single set-based CTE inserting into <storageSchema>.nodes and pgt_meta.id_map.
-		insertSQL := fmt.Sprintf(`
-WITH pm AS (
-    SELECT p.ord,
-           gql.pack_property_map(
-               array_agg(p.prop_key ORDER BY p.prop_key COLLATE "C"),
-               array_agg(
-                   CASE p.val_tag
-                       WHEN 0 THEN NULL::gql.property_scalar
-                       WHEN 1 THEN gql.pack_property_scalar(p.bool_val)
-                       WHEN 2 THEN gql.pack_property_scalar(p.i64_val)
-                       WHEN 3 THEN gql.pack_property_scalar(p.f64_val)
-                       WHEN 4 THEN gql.pack_property_scalar(p.str_val)
-                       WHEN 5 THEN gql.pack_property_scalar(p.dec_val::pg_catalog.numeric)
-                   END
-                   ORDER BY p.prop_key COLLATE "C"
-               )
-           ) AS props
-    FROM _pgt_stage_node_props p
-    GROUP BY p.ord
+),
+allocated AS (
+    SELECT s.ord, s.src_namespace, s.src_key, s.labels, s.props_hex, i.dst_node_id
+    FROM numbered_stage s
+    JOIN numbered_ids i USING (rn)
 ),
 ins_nodes AS (
-    INSERT INTO %s.nodes (id, labels, properties)
+    INSERT INTO %s.nodes (id, labels, properties, _incarnation)
     SELECT a.dst_node_id::gql.graphid,
            a.labels,
-           COALESCE(pm.props, gql.pack_property_map('{}'::text[], '{}'::gql.property_scalar[]))
-    FROM _pgt_alloc_nodes a
-    LEFT JOIN pm USING (ord)
+           a.props_hex::gql.property_map,
+           pg_catalog.gen_random_uuid()
+    FROM allocated a
     ORDER BY a.ord
 )
 INSERT INTO pgt_meta.id_map (job_id, src_namespace, src_key, dst_node_id)
 SELECT $1::uuid, a.src_namespace, a.src_key, a.dst_node_id
-FROM _pgt_alloc_nodes a
+FROM allocated a
 ORDER BY a.ord
-`, schemaIdent)
+`, schemaIdent, schemaIdent)
 		if _, err := tx.Exec(ctx, insertSQL, jobUUID); err != nil {
 			return false, fmt.Errorf("insert nodes and id_map (batch %d): %w", batch.Seq, err)
 		}
@@ -392,8 +325,8 @@ ORDER BY a.ord
 // FinalizeNodes analyzes the ID mapping and node tables and updates the job state to FINALIZE_NODES.
 func FinalizeNodes(ctx context.Context, pool *pgxpool.Pool, jobID string, storageSchema string) error {
 	schemaIdent := pgx.Identifier{storageSchema}.Sanitize()
-	if _, err := pool.Exec(ctx, `ANALYZE pgt_meta.id_map`); err != nil {
-		return fmt.Errorf("analyze pgt_meta.id_map: %w", err)
+	if _, err := pool.Exec(ctx, `VACUUM ANALYZE pgt_meta.id_map`); err != nil {
+		return fmt.Errorf("vacuum analyze pgt_meta.id_map: %w", err)
 	}
 	if _, err := pool.Exec(ctx, fmt.Sprintf(`ANALYZE %s._ids`, schemaIdent)); err != nil {
 		return fmt.Errorf("analyze %s._ids: %w", storageSchema, err)
@@ -439,42 +372,26 @@ CREATE TEMP TABLE IF NOT EXISTS _pgt_stage_edges (
     src_to_ns smallint NOT NULL,
     src_to_key bytea NOT NULL,
     label text NOT NULL,
-    directed boolean NOT NULL
+    directed boolean NOT NULL,
+    props_hex text NOT NULL
 ) ON COMMIT DROP;
 TRUNCATE _pgt_stage_edges;
-
-CREATE TEMP TABLE IF NOT EXISTS _pgt_stage_edge_props (
-    ord integer NOT NULL,
-    prop_key text NOT NULL,
-    val_tag smallint NOT NULL,
-    bool_val boolean,
-    i64_val bigint,
-    f64_val double precision,
-    str_val bytea,
-    dec_val text
-) ON COMMIT DROP;
-CREATE INDEX IF NOT EXISTS _pgt_stage_edge_props_ord_idx ON _pgt_stage_edge_props (ord);
-TRUNCATE _pgt_stage_edge_props;
-
-CREATE TEMP TABLE IF NOT EXISTS _pgt_alloc_edges (
-    ord integer PRIMARY KEY,
-    dst_edge_id bigint NOT NULL
-) ON COMMIT DROP;
-TRUNCATE _pgt_alloc_edges;
 `
 		if _, err := tx.Exec(ctx, stageDDL); err != nil {
 			return false, fmt.Errorf("prepare edge staging temp tables: %w", err)
 		}
 
 		edgeRows := make([][]any, 0, len(batch.Edges))
-		propRows := make([][]any, 0, len(batch.Edges)*2)
-
 		for i, e := range batch.Edges {
 			ord := int32(i + 1)
 			if err := model.ValidateIdentifier(e.Label); err != nil {
 				return false, fmt.Errorf("edge batch %d ord %d (%s) invalid label %q: %w", batch.Seq, ord, e.Key, e.Label, err)
 			}
 			if err := model.ValidateProperties(e.Properties); err != nil {
+				return false, fmt.Errorf("edge batch %d ord %d (%s): %w", batch.Seq, ord, e.Key, err)
+			}
+			propsHex, err := encodePropertyMapHex(e.Properties)
+			if err != nil {
 				return false, fmt.Errorf("edge batch %d ord %d (%s): %w", batch.Seq, ord, e.Key, err)
 			}
 			edgeRows = append(edgeRows, []any{
@@ -487,56 +404,96 @@ TRUNCATE _pgt_alloc_edges;
 				e.ToKey.CanonicalBytes(),
 				e.Label,
 				e.Directed,
+				propsHex,
 			})
-			rows, err := buildPropertyStageRows(ord, e.Properties)
-			if err != nil {
-				return false, fmt.Errorf("edge batch %d ord %d (%s): %w", batch.Seq, ord, e.Key, err)
-			}
-			propRows = append(propRows, rows...)
 		}
 
 		if _, err := tx.CopyFrom(
 			ctx,
 			pgx.Identifier{"_pgt_stage_edges"},
-			[]string{"ord", "src_namespace", "src_edge_key", "src_from_ns", "src_from_key", "src_to_ns", "src_to_key", "label", "directed"},
+			[]string{"ord", "src_namespace", "src_edge_key", "src_from_ns", "src_from_key", "src_to_ns", "src_to_key", "label", "directed", "props_hex"},
 			pgx.CopyFromRows(edgeRows),
 		); err != nil {
 			return false, fmt.Errorf("copy _pgt_stage_edges (batch %d): %w", batch.Seq, err)
 		}
 
-		if len(propRows) > 0 {
-			if _, err := tx.CopyFrom(
-				ctx,
-				pgx.Identifier{"_pgt_stage_edge_props"},
-				[]string{"ord", "prop_key", "val_tag", "bool_val", "i64_val", "f64_val", "str_val", "dec_val"},
-				pgx.CopyFromRows(propRows),
-			); err != nil {
-				return false, fmt.Errorf("copy _pgt_stage_edge_props (batch %d): %w", batch.Seq, err)
-			}
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica; SET LOCAL jit = off; ANALYZE _pgt_stage_edges;`); err != nil {
+			return false, fmt.Errorf("configure session and analyze _pgt_stage_edges (batch %d): %w", batch.Seq, err)
 		}
 
-		if _, err := tx.Exec(ctx, `ANALYZE _pgt_stage_edges; ANALYZE _pgt_stage_edge_props;`); err != nil {
-			return false, fmt.Errorf("analyze edge staging tables (batch %d): %w", batch.Seq, err)
-		}
+		schemaIdent := pgx.Identifier{storageSchema}.Sanitize()
 
-		// Verify all edge endpoints resolve in pgt_meta.id_map for this job.
-		const danglingCheckSQL = `
-SELECT s.ord, s.src_edge_key, s.src_from_key, s.src_to_key,
-       (mf.dst_node_id IS NULL) AS missing_from,
-       (mt.dst_node_id IS NULL) AS missing_to
-FROM _pgt_stage_edges s
-LEFT JOIN pgt_meta.id_map mf
-  ON mf.job_id = $1::uuid AND mf.src_namespace = s.src_from_ns AND mf.src_key = s.src_from_key
-LEFT JOIN pgt_meta.id_map mt
-  ON mt.job_id = $1::uuid AND mt.src_namespace = s.src_to_ns AND mt.src_key = s.src_to_key
-WHERE mf.dst_node_id IS NULL OR mt.dst_node_id IS NULL
-ORDER BY s.ord
+		edgeSQL := fmt.Sprintf(`
+WITH resolved AS MATERIALIZED (
+    SELECT s.ord,
+           s.src_edge_key,
+           s.src_from_key,
+           s.src_to_key,
+           s.label,
+           s.directed,
+           s.props_hex,
+           mf.dst_node_id AS from_id,
+           mt.dst_node_id AS to_id
+    FROM _pgt_stage_edges s
+    LEFT JOIN pgt_meta.id_map mf
+      ON mf.job_id = $1::uuid AND mf.src_namespace = s.src_from_ns AND mf.src_key = s.src_from_key
+    LEFT JOIN pgt_meta.id_map mt
+      ON mt.job_id = $1::uuid AND mt.src_namespace = s.src_to_ns AND mt.src_key = s.src_to_key
+),
+counts AS (
+    SELECT count(*) AS total_cnt,
+           count(*) FILTER (WHERE from_id IS NOT NULL AND to_id IS NOT NULL) AS valid_cnt
+    FROM resolved
+),
+reserved AS (
+    INSERT INTO %s._ids (kind)
+    SELECT 'e'
+    FROM resolved, counts
+    WHERE counts.valid_cnt = counts.total_cnt
+    ORDER BY resolved.ord
+    RETURNING id::bigint AS dst_edge_id
+),
+numbered_ids AS (
+    SELECT row_number() OVER (ORDER BY dst_edge_id) AS rn, dst_edge_id
+    FROM reserved
+),
+numbered_stage AS (
+    SELECT row_number() OVER (ORDER BY resolved.ord) AS rn,
+           resolved.ord,
+           resolved.from_id,
+           resolved.to_id,
+           resolved.label,
+           resolved.directed,
+           resolved.props_hex
+    FROM resolved, counts
+    WHERE counts.valid_cnt = counts.total_cnt
+),
+ins_edges AS (
+    INSERT INTO %s.edges (id, source, target, label, directed, properties, _incarnation)
+    SELECT i.dst_edge_id::gql.graphid,
+           s.from_id::gql.graphid,
+           s.to_id::gql.graphid,
+           s.label,
+           s.directed,
+           s.props_hex::gql.property_map,
+           pg_catalog.gen_random_uuid()
+    FROM numbered_stage s
+    JOIN numbered_ids i USING (rn)
+    ORDER BY s.ord
+)
+SELECT ord, src_edge_key, src_from_key, src_to_key,
+       (from_id IS NULL) AS missing_from,
+       (to_id IS NULL) AS missing_to
+FROM resolved
+WHERE from_id IS NULL OR to_id IS NULL
+ORDER BY ord
 LIMIT 1
-`
+`, schemaIdent, schemaIdent)
+
 		var badOrd int32
 		var badEdgeKey, badFromKey, badToKey []byte
 		var missingFrom, missingTo bool
-		err := tx.QueryRow(ctx, danglingCheckSQL, jobUUID).Scan(&badOrd, &badEdgeKey, &badFromKey, &badToKey, &missingFrom, &missingTo)
+		err := tx.QueryRow(ctx, edgeSQL, jobUUID).Scan(&badOrd, &badEdgeKey, &badFromKey, &badToKey, &missingFrom, &missingTo)
 		if err == nil {
 			edgeK, _ := model.DecodeKey(badEdgeKey)
 			fromK, _ := model.DecodeKey(badFromKey)
@@ -553,78 +510,6 @@ LIMIT 1
 				missingTo,
 			)
 		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return false, fmt.Errorf("check dangling edge endpoints (batch %d): %w", batch.Seq, err)
-		}
-
-		schemaIdent := pgx.Identifier{storageSchema}.Sanitize()
-
-		// Step 1: Reserve fresh edge IDs in <storageSchema>._ids so BEFORE INSERT trigger gql._fresh_id('e')
-		// sees the reservation rows in the subsequent statement.
-		reserveSQL := fmt.Sprintf(`
-WITH reserved AS (
-    INSERT INTO %s._ids (kind)
-    SELECT 'e' FROM _pgt_stage_edges ORDER BY ord
-    RETURNING id::bigint AS dst_edge_id
-),
-numbered_ids AS (
-    SELECT row_number() OVER (ORDER BY dst_edge_id) AS rn, dst_edge_id
-    FROM reserved
-),
-numbered_stage AS (
-    SELECT row_number() OVER (ORDER BY ord) AS rn, ord
-    FROM _pgt_stage_edges
-)
-INSERT INTO _pgt_alloc_edges (ord, dst_edge_id)
-SELECT s.ord, i.dst_edge_id
-FROM numbered_stage s
-JOIN numbered_ids i USING (rn)
-`, schemaIdent)
-		if _, err := tx.Exec(ctx, reserveSQL); err != nil {
-			return false, fmt.Errorf("reserve edge IDs in %s._ids (batch %d): %w", storageSchema, batch.Seq, err)
-		}
-
-		if _, err := tx.Exec(ctx, `ANALYZE _pgt_alloc_edges;`); err != nil {
-			return false, fmt.Errorf("analyze _pgt_alloc_edges (batch %d): %w", batch.Seq, err)
-		}
-
-		// Step 2: Insert edges into <storageSchema>.edges ordered by s.ord.
-		insertSQL := fmt.Sprintf(`
-WITH pm AS (
-    SELECT p.ord,
-           gql.pack_property_map(
-               array_agg(p.prop_key ORDER BY p.prop_key COLLATE "C"),
-               array_agg(
-                   CASE p.val_tag
-                       WHEN 0 THEN NULL::gql.property_scalar
-                       WHEN 1 THEN gql.pack_property_scalar(p.bool_val)
-                       WHEN 2 THEN gql.pack_property_scalar(p.i64_val)
-                       WHEN 3 THEN gql.pack_property_scalar(p.f64_val)
-                       WHEN 4 THEN gql.pack_property_scalar(p.str_val)
-                       WHEN 5 THEN gql.pack_property_scalar(p.dec_val::pg_catalog.numeric)
-                   END
-                   ORDER BY p.prop_key COLLATE "C"
-               )
-           ) AS props
-    FROM _pgt_stage_edge_props p
-    GROUP BY p.ord
-)
-INSERT INTO %s.edges (id, source, target, label, directed, properties)
-SELECT a.dst_edge_id::gql.graphid,
-       mf.dst_node_id::gql.graphid,
-       mt.dst_node_id::gql.graphid,
-       s.label,
-       s.directed,
-       COALESCE(pm.props, gql.pack_property_map('{}'::text[], '{}'::gql.property_scalar[]))
-FROM _pgt_stage_edges s
-JOIN _pgt_alloc_edges a USING (ord)
-JOIN pgt_meta.id_map mf
-  ON mf.job_id = $1::uuid AND mf.src_namespace = s.src_from_ns AND mf.src_key = s.src_from_key
-JOIN pgt_meta.id_map mt
-  ON mt.job_id = $1::uuid AND mt.src_namespace = s.src_to_ns AND mt.src_key = s.src_to_key
-LEFT JOIN pm USING (ord)
-ORDER BY s.ord
-`, schemaIdent)
-		if _, err := tx.Exec(ctx, insertSQL, jobUUID); err != nil {
 			return false, fmt.Errorf("insert edges into %s.edges (batch %d): %w", storageSchema, batch.Seq, err)
 		}
 	}
@@ -639,8 +524,8 @@ ORDER BY s.ord
 	return true, nil
 }
 
-// FinalizeGraph runs gql.compact in a loop until all _adj_delta entries are compacted into _adj_base,
-// runs ANALYZE on graph tables, and transitions the job state to FINALIZE_GRAPH.
+// FinalizeGraph builds compressed _adj_base slices directly from <storageSchema>.edges in one set-based pass,
+// drains any remaining _adj_delta entries via gql.compact, runs ANALYZE on graph tables, and transitions the job state to FINALIZE_GRAPH.
 func FinalizeGraph(ctx context.Context, pool *pgxpool.Pool, jobID string, storageSchema string, chunkSize int) (int, error) {
 	if chunkSize <= 0 {
 		chunkSize = 4096
@@ -649,7 +534,95 @@ func FinalizeGraph(ctx context.Context, pool *pgxpool.Pool, jobID string, storag
 		chunkSize = 65536
 	}
 
+	schemaIdent := pgx.Identifier{storageSchema}.Sanitize()
 	totalCompacted := 0
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin FinalizeGraph tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica; SET LOCAL maintenance_work_mem = '2GB'; SET LOCAL work_mem = '512MB'; SET LOCAL jit = off;`); err != nil {
+		return 0, fmt.Errorf("configure FinalizeGraph session: %w", err)
+	}
+
+	rebuildSQL := fmt.Sprintf(`
+WITH gen AS (
+    UPDATE %s._graph SET generation = generation + 1 RETURNING generation
+),
+del_delta AS (
+    DELETE FROM %s._adj_delta
+),
+del_base AS (
+    DELETE FROM %s._adj_base
+),
+out_ranked AS (
+    SELECT source AS node_id,
+           id,
+           target AS neighbor_id,
+           (row_number() OVER (PARTITION BY source ORDER BY id) - 1) / 256 AS part,
+           count(*) OVER (PARTITION BY source) AS population
+    FROM %s.edges
+),
+out_batches AS (
+    SELECT node_id,
+           false AS incoming,
+           part,
+           population,
+           array_agg(id ORDER BY id) AS ids,
+           array_agg(neighbor_id ORDER BY id) AS neighbors
+    FROM out_ranked
+    GROUP BY node_id, part, population
+),
+in_ranked AS (
+    SELECT target AS node_id,
+           id,
+           source AS neighbor_id,
+           (row_number() OVER (PARTITION BY target ORDER BY id) - 1) / 256 AS part,
+           count(*) OVER (PARTITION BY target) AS population
+    FROM %s.edges
+),
+in_batches AS (
+    SELECT node_id,
+           true AS incoming,
+           part,
+           population,
+           array_agg(id ORDER BY id) AS ids,
+           array_agg(neighbor_id ORDER BY id) AS neighbors
+    FROM in_ranked
+    GROUP BY node_id, part, population
+)
+INSERT INTO %s._adj_base (node_id, incoming, upper_id, generation, payload)
+SELECT b.node_id,
+       b.incoming,
+       CASE WHEN b.part < (b.population - 1) / 256
+            THEN b.ids[cardinality(b.ids)]
+            ELSE 9223372036854775807::gql.graphid
+       END AS upper_id,
+       g.generation,
+       gql._pack_adjacency(b.ids, b.neighbors) AS payload
+FROM (
+    SELECT * FROM out_batches
+    UNION ALL
+    SELECT * FROM in_batches
+) b
+CROSS JOIN gen g
+ORDER BY b.node_id, b.incoming, upper_id
+`, schemaIdent, schemaIdent, schemaIdent, schemaIdent, schemaIdent, schemaIdent)
+
+	tag, err := tx.Exec(ctx, rebuildSQL)
+	if err != nil {
+		return 0, fmt.Errorf("rebuild %s._adj_base: %w", storageSchema, err)
+	}
+	totalCompacted += int(tag.RowsAffected())
+
+	if err := tx.Commit(ctx); err != nil {
+		return totalCompacted, fmt.Errorf("commit FinalizeGraph _adj_base rebuild: %w", err)
+	}
+
 	for {
 		var processed int64
 		if err := pool.QueryRow(ctx, `SELECT gql.compact($1, $2)`, storageSchema, int32(chunkSize)).Scan(&processed); err != nil {
@@ -661,7 +634,6 @@ func FinalizeGraph(ctx context.Context, pool *pgxpool.Pool, jobID string, storag
 		totalCompacted += int(processed)
 	}
 
-	schemaIdent := pgx.Identifier{storageSchema}.Sanitize()
 	for _, rel := range []string{"nodes", "edges", "_adj_base", "_adj_delta"} {
 		if _, err := pool.Exec(ctx, fmt.Sprintf(`ANALYZE %s.%s`, schemaIdent, rel)); err != nil {
 			return totalCompacted, fmt.Errorf("analyze %s.%s: %w", storageSchema, rel, err)
@@ -756,9 +728,23 @@ func GrantReadPrivileges(ctx context.Context, pool *pgxpool.Pool, storageSchema,
 	return nil
 }
 
-func buildPropertyStageRows(ord int32, props map[string]model.Value) ([][]any, error) {
+// encodePropertyMapHex encodes props into the exact pg_gql native-typed-v3 property_map text representation ("\x...").
+func encodePropertyMapHex(props map[string]model.Value) (string, error) {
+	raw, err := encodePropertyMapBytes(props)
+	if err != nil {
+		return "", err
+	}
+	dst := make([]byte, 2+len(raw)*2)
+	dst[0] = '\\'
+	dst[1] = 'x'
+	hex.Encode(dst[2:], raw)
+	return string(dst), nil
+}
+
+// encodePropertyMapBytes encodes props into the exact pg_gql native-typed-v3 binary property_map layout.
+func encodePropertyMapBytes(props map[string]model.Value) ([]byte, error) {
 	if len(props) == 0 {
-		return nil, nil
+		return []byte{0x01, 0x00, 0x00, 0x00, 0x00}, nil
 	}
 	keys := make([]string, 0, len(props))
 	for k := range props {
@@ -766,30 +752,79 @@ func buildPropertyStageRows(ord int32, props map[string]model.Value) ([][]any, e
 	}
 	sort.Strings(keys)
 
-	rows := make([][]any, 0, len(keys))
-	for _, k := range keys {
+	n := len(keys)
+	headerSize := 5 + 4*n
+	totalSize := headerSize
+	versionByte := byte(0x01)
+
+	type encodedEntry struct {
+		key string
+		val []byte
+	}
+	entries := make([]encodedEntry, n)
+	for i, k := range keys {
 		v := props[k]
+		var valBytes []byte
 		switch v.Kind {
 		case model.ValNull:
-			rows = append(rows, []any{ord, k, int16(0), nil, nil, nil, nil, nil})
+			versionByte = 0x02
+			valBytes = []byte{0x00}
 		case model.ValBool:
-			rows = append(rows, []any{ord, k, int16(1), v.Bool, nil, nil, nil, nil})
+			if v.Bool {
+				valBytes = []byte{0x11, 0x01}
+			} else {
+				valBytes = []byte{0x11, 0x00}
+			}
 		case model.ValInt64:
-			rows = append(rows, []any{ord, k, int16(2), nil, v.Int64, nil, nil, nil})
+			if v.Int64 >= -2147483647 && v.Int64 <= 2147483647 {
+				var b [5]byte
+				b[0] = 0x12
+				binary.BigEndian.PutUint32(b[1:5], uint32(int32(v.Int64)))
+				valBytes = b[:]
+			} else {
+				s := fmt.Sprintf("%d", v.Int64)
+				valBytes = make([]byte, 1+len(s))
+				valBytes[0] = 0x15
+				copy(valBytes[1:], s)
+			}
 		case model.ValFloat64:
-			rows = append(rows, []any{ord, k, int16(3), nil, nil, v.Float64, nil, nil})
+			var b [9]byte
+			b[0] = 0x13
+			binary.BigEndian.PutUint64(b[1:9], math.Float64bits(v.Float64))
+			valBytes = b[:]
 		case model.ValString:
-			rows = append(rows, []any{ord, k, int16(4), nil, nil, nil, []byte(v.Str), nil})
+			valBytes = make([]byte, 1+len(v.Str))
+			valBytes[0] = 0x14
+			copy(valBytes[1:], v.Str)
 		case model.ValDecimal:
 			decText := DecimalNormalizedText(v.Decimal)
-			rows = append(rows, []any{ord, k, int16(5), nil, nil, nil, nil, decText})
+			valBytes = make([]byte, 1+len(decText))
+			valBytes[0] = 0x15
+			copy(valBytes[1:], decText)
 		case model.ValUnsupported:
 			return nil, fmt.Errorf("property %q has unsupported value type %q", k, v.UnsupportedType)
 		default:
 			return nil, fmt.Errorf("property %q has unknown value kind 0x%02x", k, byte(v.Kind))
 		}
+		entries[i] = encodedEntry{key: k, val: valBytes}
+		totalSize += 4 + len(k) + len(valBytes)
 	}
-	return rows, nil
+
+	buf := make([]byte, totalSize)
+	buf[0] = versionByte
+	binary.BigEndian.PutUint32(buf[1:5], uint32(n))
+
+	pos := headerSize
+	for i, e := range entries {
+		binary.BigEndian.PutUint32(buf[5+4*i:5+4*(i+1)], uint32(pos))
+		binary.BigEndian.PutUint32(buf[pos:pos+4], uint32(len(e.key)))
+		pos += 4
+		copy(buf[pos:pos+len(e.key)], e.key)
+		pos += len(e.key)
+		copy(buf[pos:pos+len(e.val)], e.val)
+		pos += len(e.val)
+	}
+	return buf, nil
 }
 
 // DecimalNormalizedText returns the canonical exact decimal string preserving trailing zeros.

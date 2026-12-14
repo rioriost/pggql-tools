@@ -52,7 +52,7 @@ NEO4J526_URI="${PGGQL_NEO4J526_URI:-bolt://127.0.0.1:7688}"
 NEO4J_AUTH="${PGGQL_NEO4J_AUTH:-neo4j:password}"
 COSMOS_ENDPOINT="${PGGQL_COSMOS_ENDPOINT:-}"
 COSMOS_DATABASE="${PGGQL_COSMOS_DATABASE:-sim_cosmos_db}"
-BATCH_ROWS=10000
+BATCH_ROWS=""
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -76,6 +76,13 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -n "$POD" ] || die "--pod <pod-a|pod-b|pod-c> is required"
+
+if [ -z "$BATCH_ROWS" ]; then
+    case "$WAVE" in
+        wave3|wave4) BATCH_ROWS=50000 ;;
+        *) BATCH_ROWS=10000 ;;
+    esac
+fi
 
 if [ -z "$SCALES_INPUT" ]; then
     case "$WAVE" in
@@ -123,6 +130,11 @@ execute_single_target_lane() {
     local digest_file="${REPORTS_DIR}/${route_id}-rangedigest.json"
     local receipt_file="${WAVE_OUT_DIR}/${route_id}-receipt.json"
 
+    if [ -s "$receipt_file" ] && [ "$(jq -r '.status // empty' "$receipt_file" 2>/dev/null || true)" = "PASS" ]; then
+        log_info "[${route_id}] Already PASS in ${receipt_file}; skipping"
+        return 0
+    fi
+
     local start_ts
     start_ts="$(utc_now)"
     local start_ms
@@ -145,8 +157,12 @@ execute_single_target_lane() {
     export PGGQL_SOURCE_COSMOS_KEY="${PGGQL_COSMOS_KEY:-}"
 
     log_info "[${route_id}] Step 1/5: pggql-tools plan"
-    pggql_sim_jobconfig "$source_kind" "$fixture_dir" "$graph_name" "$cfg_file" "$BATCH_ROWS"
-    "$PGGQL_TOOLS_BIN" plan --config "$cfg_file" --out "$plan_file" > "${REPORTS_DIR}/${route_id}-plan-report.json"
+    if [ ! -s "$cfg_file" ]; then
+        pggql_sim_jobconfig "$source_kind" "$fixture_dir" "$graph_name" "$cfg_file" "$BATCH_ROWS"
+    fi
+    if [ ! -s "$plan_file" ]; then
+        "$PGGQL_TOOLS_BIN" plan --config "$cfg_file" --out "$plan_file" > "${REPORTS_DIR}/${route_id}-plan-report.json"
+    fi
 
     log_info "[${route_id}] Step 2/5: pggql-tools migrate"
     pggql_tools_migrate "$cfg_file" "$plan_file" "$route_id" "$target_dsn" "$migrate_file" "false"
@@ -243,6 +259,10 @@ PY
 )"
     write_json_receipt "$receipt_file" "$receipt_payload"
     log_info "[${route_id}] Route completed -> ${receipt_file}"
+
+    if command -v psql >/dev/null 2>&1; then
+        psql "$target_dsn" -c "DROP SCHEMA IF EXISTS \"${graph_name}\" CASCADE; DELETE FROM pgt_meta.id_map WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${graph_name}'); DELETE FROM pgt_meta.batch_log WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${graph_name}'); DELETE FROM pgt_meta.staging_table WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${graph_name}'); DELETE FROM pgt_meta.migration_job WHERE target_graph = '${graph_name}'; CHECKPOINT;" >/dev/null 2>&1 || true
+    fi
 }
 
 for scale in "${SCALES[@]}"; do

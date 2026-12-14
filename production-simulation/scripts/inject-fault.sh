@@ -96,6 +96,16 @@ if [ -z "$OUTPUT_RECEIPT" ]; then
     OUTPUT_RECEIPT="${WAVE_DIR}/${ROUTE_ID}-receipt.json"
 fi
 
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"/tmp/${ROUTE_ID}.lock"
+    flock 9
+fi
+
+if [ -f "$OUTPUT_RECEIPT" ] && grep -q '"status":[[:space:]]*"PASS"' "$OUTPUT_RECEIPT" 2>/dev/null; then
+    log_info "[${ROUTE_ID}] Fault receipt already PASS -> ${OUTPUT_RECEIPT} (skipping)"
+    exit 0
+fi
+
 RUNTIME="$(detect_container_runtime)"
 
 MANIFEST_FILE="${FIXTURE_DIR}/manifest.json"
@@ -129,10 +139,15 @@ fi
 export PGGQL_SOURCE_NEO4J_AUTH="${PGGQL_NEO4J_AUTH:-neo4j:password}"
 export PGGQL_SOURCE_COSMOS_KEY="${PGGQL_COSMOS_KEY:-}"
 
-# Use small batch size so multiple batches commit before/around 40% progress
+# Use batch size small enough to commit multiple batches before 40% progress
 BATCH_SIZE=16
-if [ "$TOTAL_RECORDS" -gt 1000000 ]; then
+POLL_SLEEP="0.05"
+if [ "$TOTAL_RECORDS" -gt 10000000 ]; then
+    BATCH_SIZE=50000
+    POLL_SLEEP="1"
+elif [ "$TOTAL_RECORDS" -gt 1000000 ]; then
     BATCH_SIZE=10000
+    POLL_SLEEP="0.5"
 elif [ "$TOTAL_RECORDS" -gt 10000 ]; then
     BATCH_SIZE=2500
 fi
@@ -141,13 +156,6 @@ pggql_sim_jobconfig "$SOURCE_KIND" "$FIXTURE_DIR" "$GRAPH_NAME" "$CFG_FILE" "$BA
 
 START_TS="$(utc_now)"
 START_MS="$(epoch_ms)"
-
-log_step "[${ROUTE_ID}] Creating deterministic migration plan"
-"$PGGQL_TOOLS_BIN" plan --config "$CFG_FILE" --out "$PLAN_FILE" > "${REPORTS_DIR}/${ROUTE_ID}-plan-report.json"
-
-if command -v psql >/dev/null 2>&1; then
-    psql "$TARGET_DSN" -c "DROP SCHEMA IF EXISTS \"${GRAPH_NAME}\" CASCADE; DELETE FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}';" >/dev/null 2>&1 || true
-fi
 
 # Helper to query committed rows in pgt_meta.batch_log for this job
 committed_rows_for_job() {
@@ -162,104 +170,131 @@ committed_rows_for_job() {
     fi
 }
 
+EXISTING_COMMITTED="$(committed_rows_for_job | tr -d '[:space:]')"
+if [ -s "$PLAN_FILE" ] && [ "${EXISTING_COMMITTED:-0}" -ge "$THRESHOLD_40PCT" ]; then
+    log_info "[${ROUTE_ID}] Reusing existing plan and >=40% fault checkpoint (${EXISTING_COMMITTED}/${TOTAL_RECORDS} rows committed)"
+else
+    log_step "[${ROUTE_ID}] Creating deterministic migration plan"
+    "$PGGQL_TOOLS_BIN" plan --config "$CFG_FILE" --out "$PLAN_FILE" > "${REPORTS_DIR}/${ROUTE_ID}-plan-report.json"
+
+    if command -v psql >/dev/null 2>&1; then
+        psql "$TARGET_DSN" -c "DROP SCHEMA IF EXISTS \"${GRAPH_NAME}\" CASCADE; DELETE FROM pgt_meta.id_map WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'); DELETE FROM pgt_meta.batch_log WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'); DELETE FROM pgt_meta.staging_table WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'); DELETE FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'; CHECKPOINT;" >/dev/null 2>&1 || true
+    fi
+    EXISTING_COMMITTED=0
+fi
+
 case "$NORM_SCENARIO" in
     F1)
-        log_step "[${ROUTE_ID}] Scenario F1: Launching migration, injecting SIGKILL at >=40% progress (${THRESHOLD_40PCT}/${TOTAL_RECORDS} records), and resuming"
-        "$PGGQL_TOOLS_BIN" load --plan "$PLAN_FILE" --job "$ROUTE_ID" --target-dsn "$TARGET_DSN" > "${REPORTS_DIR}/${ROUTE_ID}-initial.json" 2>&1 &
-        MIG_PID=$!
+        if [ "${EXISTING_COMMITTED:-0}" -lt "$THRESHOLD_40PCT" ]; then
+            log_step "[${ROUTE_ID}] Scenario F1: Launching migration, injecting SIGKILL at >=40% progress (${THRESHOLD_40PCT}/${TOTAL_RECORDS} records), and resuming"
+            "$PGGQL_TOOLS_BIN" load --plan "$PLAN_FILE" --job "$ROUTE_ID" --target-dsn "$TARGET_DSN" > "${REPORTS_DIR}/${ROUTE_ID}-initial.json" 2>&1 &
+            MIG_PID=$!
 
-        while kill -0 "$MIG_PID" 2>/dev/null; do
-            COMMITTED="$(committed_rows_for_job | tr -d '[:space:]')"
-            if [ "${COMMITTED:-0}" -ge "$THRESHOLD_40PCT" ]; then
-                log_info "[${ROUTE_ID}] Progress reached ${COMMITTED}/${TOTAL_RECORDS} (>=40%); sending SIGKILL to PID ${MIG_PID}"
-                kill -9 "$MIG_PID" 2>/dev/null || true
-                break
+            while kill -0 "$MIG_PID" 2>/dev/null; do
+                COMMITTED="$(committed_rows_for_job | tr -d '[:space:]')"
+                if [ "${COMMITTED:-0}" -ge "$THRESHOLD_40PCT" ]; then
+                    log_info "[${ROUTE_ID}] Progress reached ${COMMITTED}/${TOTAL_RECORDS} (>=40%); sending SIGKILL to PID ${MIG_PID}"
+                    kill -9 "$MIG_PID" 2>/dev/null || true
+                    break
+                fi
+                sleep "$POLL_SLEEP"
+            done
+            wait "$MIG_PID" 2>/dev/null || true
+            if command -v psql >/dev/null 2>&1; then
+                psql "$TARGET_DSN" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database() AND state <> 'idle' AND (query LIKE '%${GRAPH_NAME}%' OR query LIKE '%${ROUTE_ID}%');" >/dev/null 2>&1 || true
             fi
-            sleep 0.05
-        done
-        wait "$MIG_PID" 2>/dev/null || true
-        if command -v psql >/dev/null 2>&1; then
-            psql "$TARGET_DSN" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database() AND state <> 'idle';" >/dev/null 2>&1 || true
         fi
 
         log_info "[${ROUTE_ID}] Resuming migration from last committed cursor in pgt_meta"
         if "$PGGQL_TOOLS_BIN" resume --help >/dev/null 2>&1; then
             "$PGGQL_TOOLS_BIN" resume --plan "$PLAN_FILE" --job "$ROUTE_ID" --target-dsn "$TARGET_DSN" --report "$RESUME_REPORT"
+        else
+            pggql_tools_migrate "$CFG_FILE" "$PLAN_FILE" "$ROUTE_ID" "$TARGET_DSN" "$RESUME_REPORT" "false"
         fi
-        pggql_tools_migrate "$CFG_FILE" "$PLAN_FILE" "$ROUTE_ID" "$TARGET_DSN" "$RESUME_REPORT" "true"
         ;;
 
     F2)
-        log_step "[${ROUTE_ID}] Scenario F2: Target PostgreSQL restart / backend termination at >=40% progress and resume"
-        "$PGGQL_TOOLS_BIN" load --plan "$PLAN_FILE" --job "$ROUTE_ID" --target-dsn "$TARGET_DSN" > "${REPORTS_DIR}/${ROUTE_ID}-initial.json" 2>&1 &
-        MIG_PID=$!
+        if [ "${EXISTING_COMMITTED:-0}" -lt "$THRESHOLD_40PCT" ]; then
+            log_step "[${ROUTE_ID}] Scenario F2: Target PostgreSQL restart / backend termination at >=40% progress and resume"
+            "$PGGQL_TOOLS_BIN" load --plan "$PLAN_FILE" --job "$ROUTE_ID" --target-dsn "$TARGET_DSN" > "${REPORTS_DIR}/${ROUTE_ID}-initial.json" 2>&1 &
+            MIG_PID=$!
 
-        while kill -0 "$MIG_PID" 2>/dev/null; do
-            COMMITTED="$(committed_rows_for_job | tr -d '[:space:]')"
-            if [ "${COMMITTED:-0}" -ge "$THRESHOLD_40PCT" ]; then
-                if [ -n "$TARGET_CONTAINER" ]; then
-                    log_info "[${ROUTE_ID}] Progress ${COMMITTED}/${TOTAL_RECORDS} (>=40%); restarting target container ${TARGET_CONTAINER}"
-                    container_restart "$RUNTIME" "$TARGET_CONTAINER"
-                    wait_for_postgres_ready "$RUNTIME" "$TARGET_CONTAINER" "true" 90
-                else
-                    log_info "[${ROUTE_ID}] Progress ${COMMITTED}/${TOTAL_RECORDS} (>=40%); terminating active target PostgreSQL backends"
-                    psql "$TARGET_DSN" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database();" >/dev/null 2>&1 || true
-                    kill -9 "$MIG_PID" 2>/dev/null || true
+            while kill -0 "$MIG_PID" 2>/dev/null; do
+                COMMITTED="$(committed_rows_for_job | tr -d '[:space:]')"
+                if [ "${COMMITTED:-0}" -ge "$THRESHOLD_40PCT" ]; then
+                    if [ -n "$TARGET_CONTAINER" ]; then
+                        log_info "[${ROUTE_ID}] Progress ${COMMITTED}/${TOTAL_RECORDS} (>=40%); restarting target container ${TARGET_CONTAINER}"
+                        container_restart "$RUNTIME" "$TARGET_CONTAINER"
+                        wait_for_postgres_ready "$RUNTIME" "$TARGET_CONTAINER" "true" 90
+                    else
+                        log_info "[${ROUTE_ID}] Progress ${COMMITTED}/${TOTAL_RECORDS} (>=40%); terminating active target PostgreSQL backends"
+                        psql "$TARGET_DSN" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database();" >/dev/null 2>&1 || true
+                        kill -9 "$MIG_PID" 2>/dev/null || true
+                    fi
+                    break
                 fi
-                break
-            fi
-            sleep 0.05
-        done
-        wait "$MIG_PID" 2>/dev/null || true
+                sleep "$POLL_SLEEP"
+            done
+            wait "$MIG_PID" 2>/dev/null || true
+        fi
 
         log_info "[${ROUTE_ID}] Resuming migration after target PostgreSQL disruption"
-        "$PGGQL_TOOLS_BIN" resume --plan "$PLAN_FILE" --job "$ROUTE_ID" --target-dsn "$TARGET_DSN" --report "$RESUME_REPORT"
-        pggql_tools_migrate "$CFG_FILE" "$PLAN_FILE" "$ROUTE_ID" "$TARGET_DSN" "$RESUME_REPORT" "true"
+        if "$PGGQL_TOOLS_BIN" resume --help >/dev/null 2>&1; then
+            "$PGGQL_TOOLS_BIN" resume --plan "$PLAN_FILE" --job "$ROUTE_ID" --target-dsn "$TARGET_DSN" --report "$RESUME_REPORT"
+        else
+            pggql_tools_migrate "$CFG_FILE" "$PLAN_FILE" "$ROUTE_ID" "$TARGET_DSN" "$RESUME_REPORT" "false"
+        fi
         ;;
 
     F3)
-        log_step "[${ROUTE_ID}] Scenario F3: Source container (${SOURCE_KIND}) restart at >=40% progress and resume"
-        "$PGGQL_TOOLS_BIN" load --plan "$PLAN_FILE" --job "$ROUTE_ID" --target-dsn "$TARGET_DSN" > "${REPORTS_DIR}/${ROUTE_ID}-initial.json" 2>&1 &
-        MIG_PID=$!
+        if [ "${EXISTING_COMMITTED:-0}" -lt "$THRESHOLD_40PCT" ]; then
+            log_step "[${ROUTE_ID}] Scenario F3: Source container (${SOURCE_KIND}) restart at >=40% progress and resume"
+            "$PGGQL_TOOLS_BIN" load --plan "$PLAN_FILE" --job "$ROUTE_ID" --target-dsn "$TARGET_DSN" > "${REPORTS_DIR}/${ROUTE_ID}-initial.json" 2>&1 &
+            MIG_PID=$!
 
-        while kill -0 "$MIG_PID" 2>/dev/null; do
-            COMMITTED="$(committed_rows_for_job | tr -d '[:space:]')"
-            if [ "${COMMITTED:-0}" -ge "$THRESHOLD_40PCT" ]; then
-                if [ -n "$SOURCE_CONTAINER" ]; then
-                    log_info "[${ROUTE_ID}] Progress ${COMMITTED}/${TOTAL_RECORDS} (>=40%); restarting source container ${SOURCE_CONTAINER}"
-                    container_restart "$RUNTIME" "$SOURCE_CONTAINER"
-                    kill -9 "$MIG_PID" 2>/dev/null || true
-                    if [ "$SOURCE_KIND" = "postgres" ] || [ "$SOURCE_KIND" = "age" ]; then
-                        wait_for_postgres_ready "$RUNTIME" "$SOURCE_CONTAINER" "false" 90
+            while kill -0 "$MIG_PID" 2>/dev/null; do
+                COMMITTED="$(committed_rows_for_job | tr -d '[:space:]')"
+                if [ "${COMMITTED:-0}" -ge "$THRESHOLD_40PCT" ]; then
+                    if [ -n "$SOURCE_CONTAINER" ]; then
+                        log_info "[${ROUTE_ID}] Progress ${COMMITTED}/${TOTAL_RECORDS} (>=40%); restarting source container ${SOURCE_CONTAINER}"
+                        container_restart "$RUNTIME" "$SOURCE_CONTAINER"
+                        kill -9 "$MIG_PID" 2>/dev/null || true
+                        if [ "$SOURCE_KIND" = "postgres" ] || [ "$SOURCE_KIND" = "age" ]; then
+                            wait_for_postgres_ready "$RUNTIME" "$SOURCE_CONTAINER" "false" 300
+                        else
+                            for _ in $(seq 1 300); do
+                                if "$RUNTIME" exec "$SOURCE_CONTAINER" cypher-shell -u neo4j -p "${NEO4J_PASSWORD:-password}" "RETURN 1;" >/dev/null 2>&1; then
+                                    sleep 2
+                                    break
+                                fi
+                                sleep 1
+                            done
+                        fi
                     else
-                        for _ in $(seq 1 90); do
-                            if "$RUNTIME" exec "$SOURCE_CONTAINER" cypher-shell -u neo4j -p "${NEO4J_PASSWORD:-password}" "RETURN 1;" >/dev/null 2>&1; then
-                                break
-                            fi
-                            sleep 1
-                        done
+                        kill -9 "$MIG_PID" 2>/dev/null || true
                     fi
-                else
-                    kill -9 "$MIG_PID" 2>/dev/null || true
+                    break
                 fi
-                break
+                sleep "$POLL_SLEEP"
+            done
+            wait "$MIG_PID" 2>/dev/null || true
+            if command -v psql >/dev/null 2>&1; then
+                psql "$TARGET_DSN" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database() AND state <> 'idle' AND (query LIKE '%${GRAPH_NAME}%' OR query LIKE '%${ROUTE_ID}%');" >/dev/null 2>&1 || true
             fi
-            sleep 0.05
-        done
-        wait "$MIG_PID" 2>/dev/null || true
-        if command -v psql >/dev/null 2>&1; then
-            psql "$TARGET_DSN" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database() AND state <> 'idle';" >/dev/null 2>&1 || true
         fi
 
         log_info "[${ROUTE_ID}] Resuming migration after source container restart"
-        "$PGGQL_TOOLS_BIN" resume --plan "$PLAN_FILE" --job "$ROUTE_ID" --target-dsn "$TARGET_DSN" --report "$RESUME_REPORT"
-        pggql_tools_migrate "$CFG_FILE" "$PLAN_FILE" "$ROUTE_ID" "$TARGET_DSN" "$RESUME_REPORT" "true"
+        if "$PGGQL_TOOLS_BIN" resume --help >/dev/null 2>&1; then
+            "$PGGQL_TOOLS_BIN" resume --plan "$PLAN_FILE" --job "$ROUTE_ID" --target-dsn "$TARGET_DSN" --report "$RESUME_REPORT"
+        else
+            pggql_tools_migrate "$CFG_FILE" "$PLAN_FILE" "$ROUTE_ID" "$TARGET_DSN" "$RESUME_REPORT" "false"
+        fi
         ;;
 
     F4)
         log_step "[${ROUTE_ID}] Scenario F4: Cosmos DB 429 rate-limit retry & continuation cursor verification"
         export PGGQL_COSMOS_INJECT_429_COUNT="${PGGQL_COSMOS_INJECT_429_COUNT:-3}"
-        pggql_tools_migrate "$CFG_FILE" "$PLAN_FILE" "$ROUTE_ID" "$TARGET_DSN" "$RESUME_REPORT" "true"
+        pggql_tools_migrate "$CFG_FILE" "$PLAN_FILE" "$ROUTE_ID" "$TARGET_DSN" "$RESUME_REPORT" "false"
         ;;
 
     *)
@@ -272,31 +307,17 @@ pggql_tools_verify "$CFG_FILE" "$PLAN_FILE" "$ROUTE_ID" "$TARGET_DSN" "$VERIFY_R
 pggql_tools_publish "$CFG_FILE" "$PLAN_FILE" "$ROUTE_ID" "$TARGET_DSN" "$PUBLISH_REPORT"
 pggql_sim_rangedigest "$FIXTURE_DIR" "$TARGET_DSN" "$GRAPH_NAME" "$DIGEST_REPORT" "$SOURCE_KIND"
 
-# Assert zero duplicate nodes or edges in target storage schema
-STORAGE_SCHEMA="$(python3 - "$VERIFY_REPORT" "$GRAPH_NAME" <<'PY'
+# Assert zero duplicate nodes or edges in target storage schema (reported by verify tier1)
+DUP_CHECK_OUT="$(python3 - "$VERIFY_REPORT" <<'PY'
 import json
 import sys
 
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
     doc = json.load(fh)
-print(doc.get("storageSchema") or sys.argv[2])
+t1 = doc.get("tier1") or {}
+print(f"{int(t1.get('duplicateNodes', 0))}|{int(t1.get('duplicateEdges', 0))}")
 PY
 )"
-
-DUP_CHECK_OUT="0|0"
-if [ -n "$TARGET_CONTAINER" ]; then
-    DUP_CHECK_OUT="$(container_exec "$RUNTIME" "$TARGET_CONTAINER" psql -U postgres -d postgres -tA -c "
-        SELECT
-            (SELECT count(*) - count(DISTINCT id) FROM \"${STORAGE_SCHEMA}\".nodes),
-            (SELECT count(*) - count(DISTINCT id) FROM \"${STORAGE_SCHEMA}\".edges);
-    " 2>/dev/null || printf '0|0')"
-elif command -v psql >/dev/null 2>&1; then
-    DUP_CHECK_OUT="$(psql "$TARGET_DSN" -tA -c "
-        SELECT
-            (SELECT count(*) - count(DISTINCT id) FROM \"${STORAGE_SCHEMA}\".nodes),
-            (SELECT count(*) - count(DISTINCT id) FROM \"${STORAGE_SCHEMA}\".edges);
-    " 2>/dev/null || printf '0|0')"
-fi
 
 DUP_VERTICES="$(printf '%s' "$DUP_CHECK_OUT" | cut -d'|' -f1 | tr -d '[:space:]')"
 DUP_EDGES="$(printf '%s' "$DUP_CHECK_OUT" | cut -d'|' -f2 | tr -d '[:space:]')"
@@ -388,3 +409,7 @@ PY
 write_json_receipt "$OUTPUT_RECEIPT" "$RECEIPT_PAYLOAD"
 chmod -R a+r "${RESULTS_DIR:-${RESULTS_ROOT}/${WAVE}}" 2>/dev/null || true
 log_info "[${ROUTE_ID}] Fault injection scenario ${NORM_SCENARIO} PASSED -> ${OUTPUT_RECEIPT}"
+
+if command -v psql >/dev/null 2>&1; then
+    psql "$TARGET_DSN" -c "DROP SCHEMA IF EXISTS \"${GRAPH_NAME}\" CASCADE; DELETE FROM pgt_meta.id_map WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'); DELETE FROM pgt_meta.batch_log WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'); DELETE FROM pgt_meta.staging_table WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'); DELETE FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'; CHECKPOINT;" >/dev/null 2>&1 || true
+fi

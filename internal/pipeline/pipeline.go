@@ -55,27 +55,29 @@ func RunLoadWithJobID(ctx context.Context, pool *pgxpool.Pool, reader source.Rea
 	}
 	cfg.ApplyDefaults()
 
-	insp, err := reader.Inspect(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("inspect source: %w", err)
-	}
-	if cfg.Mapping.Unsupported == "fail" && len(insp.UnsupportedTypes) > 0 {
-		return nil, fmt.Errorf("%s: source reported unsupported property types: %v", ErrUnsupportedPropertyType, insp.UnsupportedTypes)
-	}
-
-	if planDoc == nil {
-		doc, err := config.NewPlanDocument(*cfg, insp.SnapshotFingerprint, insp.EstimatedNodes, insp.EstimatedEdges, insp.SupportsResume, nil)
+	if planDoc == nil || cfg.Source.Consistency != "frozen" || cfg.Source.Snapshot == "" || planDoc.EstimatedNodes < 10000 {
+		insp, err := reader.Inspect(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("build plan document: %w", err)
+			return nil, fmt.Errorf("inspect source: %w", err)
 		}
-		planDoc = doc
-	} else if planDoc.SourceFingerprint != "" && insp.SnapshotFingerprint != "" && planDoc.SourceFingerprint != insp.SnapshotFingerprint {
-		return nil, fmt.Errorf(
-			"%s: plan fingerprint %q != current source fingerprint %q",
-			ErrSourceFingerprintMismatch,
-			planDoc.SourceFingerprint,
-			insp.SnapshotFingerprint,
-		)
+		if cfg.Mapping.Unsupported == "fail" && len(insp.UnsupportedTypes) > 0 {
+			return nil, fmt.Errorf("%s: source reported unsupported property types: %v", ErrUnsupportedPropertyType, insp.UnsupportedTypes)
+		}
+
+		if planDoc == nil {
+			doc, err := config.NewPlanDocument(*cfg, insp.SnapshotFingerprint, insp.EstimatedNodes, insp.EstimatedEdges, insp.SupportsResume, nil)
+			if err != nil {
+				return nil, fmt.Errorf("build plan document: %w", err)
+			}
+			planDoc = doc
+		} else if planDoc.SourceFingerprint != "" && insp.SnapshotFingerprint != "" && planDoc.SourceFingerprint != insp.SnapshotFingerprint {
+			return nil, fmt.Errorf(
+				"%s: plan fingerprint %q != current source fingerprint %q",
+				ErrSourceFingerprintMismatch,
+				planDoc.SourceFingerprint,
+				insp.SnapshotFingerprint,
+			)
+		}
 	}
 
 	planSHA, err := hex.DecodeString(planDoc.PlanHash)

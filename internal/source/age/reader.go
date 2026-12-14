@@ -303,6 +303,11 @@ func (r *Reader) OpenNodes(ctx context.Context, cursor *model.Cursor) (source.No
 		conn.Release()
 		return nil, fmt.Errorf("begin age node tx: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `SET LOCAL search_path = ag_catalog, "$user", public`); err != nil {
+		_ = tx.Rollback(context.Background())
+		conn.Release()
+		return nil, fmt.Errorf("set age search_path for nodes: %w", err)
+	}
 
 	vLabels, _, err := r.discoverLabels(ctx, tx)
 	if err != nil {
@@ -338,6 +343,11 @@ func (r *Reader) OpenEdges(ctx context.Context, cursor *model.Cursor) (source.Ed
 	if err != nil {
 		conn.Release()
 		return nil, fmt.Errorf("begin age edge tx: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `SET LOCAL search_path = ag_catalog, "$user", public`); err != nil {
+		_ = tx.Rollback(context.Background())
+		conn.Release()
+		return nil, fmt.Errorf("set age search_path for edges: %w", err)
 	}
 
 	_, eLabels, err := r.discoverLabels(ctx, tx)
@@ -498,11 +508,11 @@ func (it *ageNodeIterator) openCurrentTable(ctx context.Context) error {
 	lt := it.labels[it.fileIndex]
 	if it.resumeState.hasCursor && it.fileIndex == it.resumeState.fileIndex && it.resumeState.hasLastInt {
 		sqlStr := fmt.Sprintf(
-			`SELECT id::pg_catalog.text::pg_catalog.int8 AS id,
+			`SELECT id::pg_catalog.text::pg_catalog.int8 AS gid,
 			        properties::pg_catalog.text AS properties
 			 FROM ONLY %s
-			 WHERE id::pg_catalog.text::pg_catalog.int8 > $1
-			 ORDER BY id::pg_catalog.text::pg_catalog.int8 ASC`,
+			 WHERE id OPERATOR(ag_catalog.>) ($1::pg_catalog.int8::pg_catalog.text)::ag_catalog.graphid
+			 ORDER BY id ASC`,
 			lt.relation,
 		)
 		rows, err := it.tx.Query(ctx, sqlStr, it.resumeState.lastInt)
@@ -514,10 +524,10 @@ func (it *ageNodeIterator) openCurrentTable(ctx context.Context) error {
 	}
 
 	sqlStr := fmt.Sprintf(
-		`SELECT id::pg_catalog.text::pg_catalog.int8 AS id,
+		`SELECT id::pg_catalog.text::pg_catalog.int8 AS gid,
 		        properties::pg_catalog.text AS properties
 		 FROM ONLY %s
-		 ORDER BY id::pg_catalog.text::pg_catalog.int8 ASC`,
+		 ORDER BY id ASC`,
 		lt.relation,
 	)
 	rows, err := it.tx.Query(ctx, sqlStr)
@@ -632,13 +642,13 @@ func (it *ageEdgeIterator) openCurrentTable(ctx context.Context) error {
 	lt := it.labels[it.fileIndex]
 	if it.resumeState.hasCursor && it.fileIndex == it.resumeState.fileIndex && it.resumeState.hasLastInt {
 		sqlStr := fmt.Sprintf(
-			`SELECT id::pg_catalog.text::pg_catalog.int8 AS id,
+			`SELECT id::pg_catalog.text::pg_catalog.int8 AS gid,
 			        start_id::pg_catalog.text::pg_catalog.int8 AS start_id,
 			        end_id::pg_catalog.text::pg_catalog.int8 AS end_id,
 			        properties::pg_catalog.text AS properties
 			 FROM ONLY %s
-			 WHERE id::pg_catalog.text::pg_catalog.int8 > $1
-			 ORDER BY id::pg_catalog.text::pg_catalog.int8 ASC`,
+			 WHERE id OPERATOR(ag_catalog.>) ($1::pg_catalog.int8::pg_catalog.text)::ag_catalog.graphid
+			 ORDER BY id ASC`,
 			lt.relation,
 		)
 		rows, err := it.tx.Query(ctx, sqlStr, it.resumeState.lastInt)
@@ -650,12 +660,12 @@ func (it *ageEdgeIterator) openCurrentTable(ctx context.Context) error {
 	}
 
 	sqlStr := fmt.Sprintf(
-		`SELECT id::pg_catalog.text::pg_catalog.int8 AS id,
+		`SELECT id::pg_catalog.text::pg_catalog.int8 AS gid,
 		        start_id::pg_catalog.text::pg_catalog.int8 AS start_id,
 		        end_id::pg_catalog.text::pg_catalog.int8 AS end_id,
 		        properties::pg_catalog.text AS properties
 		 FROM ONLY %s
-		 ORDER BY id::pg_catalog.text::pg_catalog.int8 ASC`,
+		 ORDER BY id ASC`,
 		lt.relation,
 	)
 	rows, err := it.tx.Query(ctx, sqlStr)

@@ -197,7 +197,7 @@ func GenerateJobConfig(opts Options) (*config.JobConfig, error) {
 		}
 		pageSize := opts.CosmosPageSize
 		if pageSize <= 0 {
-			pageSize = 1000
+			pageSize = 10000
 		}
 		cfg.Source.Kind = "cosmos"
 		cfg.Source.URIEnv = uriEnv
@@ -225,7 +225,7 @@ func GenerateJobConfig(opts Options) (*config.JobConfig, error) {
 		}
 		pageSize := opts.CosmosPageSize
 		if pageSize <= 0 {
-			pageSize = 1000
+			pageSize = 10000
 		}
 		cfg.Source.Kind = "cosmos"
 		cfg.Source.URIEnv = uriEnv

@@ -85,6 +85,14 @@ SSH_OPTS=(
     -o ServerAliveInterval=30
     -o LogLevel=ERROR
 )
+if [ -n "${PGGQL_SSH_BIND_ADDRESS:-}" ]; then
+    SSH_OPTS+=(-o "BindAddress=${PGGQL_SSH_BIND_ADDRESS}")
+elif command -v ipconfig >/dev/null 2>&1; then
+    EN0_IP="$(ipconfig getifaddr en0 2>/dev/null || true)"
+    if [ -n "$EN0_IP" ]; then
+        SSH_OPTS+=(-o "BindAddress=${EN0_IP}")
+    fi
+fi
 
 wait_for_ssh() {
     local host="$1"
@@ -137,8 +145,10 @@ if [ "$SKIP_BOOTSTRAP" != "true" ]; then
     log_info "[${POD}] All 3 VMs bootstrapped successfully"
 else
     log_step "[${POD}] Syncing latest binaries and scripts to source-vm (${SRC_PUB_IP})"
+    ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "mkdir -p ~/pggql-sim/bin ~/pggql-sim/production-simulation/scripts ~/pggql-sim/production-simulation/results/${WAVE}"
     scp "${SSH_OPTS[@]}" "$LINUX_TOOLS_BIN" "$LINUX_SIM_BIN" "${ADMIN_USER}@${SRC_PUB_IP}:~/pggql-sim/bin/" >/dev/null
     scp "${SSH_OPTS[@]}" "${PRODSIM_DIR}/scripts/"*.sh "${ADMIN_USER}@${SRC_PUB_IP}:~/pggql-sim/production-simulation/scripts/" >/dev/null
+    ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "chmod +x ~/pggql-sim/bin/* ~/pggql-sim/production-simulation/scripts/*.sh"
 fi
 
 PG18_REMOTE_DSN="postgres://postgres:postgres@${PG18_PRIV_IP}:5432/postgres?sslmode=disable"

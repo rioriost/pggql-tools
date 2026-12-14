@@ -1,0 +1,25 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "plan",
+  "planHash": "afd52e97bd579ab04e54d0069b1e2f260af1b99061061a2928b2895c1441f81a",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-14T09:16:55Z",
+  "sourceKind": "age",
+  "dataset": "prodsim-age",
+  "snapshot": "seed-20260829",
+  "sourceFingerprint": "f27a23f52fb6145b3e48519334af8b823551409c6c040e21376c6f45f0e9edb0",
+  "targetGraph": "p2_age_pg18",
+  "estimatedNodes": 16000000,
+  "estimatedEdges": 40000000,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "p2_age_pg18",
+    "storageSchema": "",
+    "targetGraph": "p2_age_pg18",
+    "walLevel": "replica"
+  },
+  "planPath": "/home/azureuser/pggql-sim/production-simulation/results/wave3/reports/pod-b-p2-age-pg18-plan.json"
+}

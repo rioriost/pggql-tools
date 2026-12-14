@@ -8,20 +8,31 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
 	"os"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
 	"github.com/rioriost/pggql-tools/internal/config"
 	"github.com/rioriost/pggql-tools/internal/model"
 	"github.com/rioriost/pggql-tools/internal/source"
+	"golang.org/x/sync/errgroup"
 )
 
-const defaultPageSize = 1000
+const (
+	defaultPageSize     = 10000
+	cosmosPrefetchPages = 6
+)
 
 var _ source.Reader = (*Reader)(nil)
 
@@ -309,12 +320,39 @@ func NewReader(ctx context.Context, cfg config.CosmosConfig, opts ...Option) (*R
 
 	client := ro.client
 	if client == nil {
+		baseTransport, ok := http.DefaultTransport.(*http.Transport)
+		var tr *http.Transport
+		if ok && baseTransport != nil {
+			tr = baseTransport.Clone()
+		} else {
+			tr = &http.Transport{}
+		}
+		tr.MaxIdleConns = 256
+		tr.MaxIdleConnsPerHost = 256
+		tr.MaxConnsPerHost = 0
+		tr.IdleConnTimeout = 120 * time.Second
+		tr.ReadBufferSize = 256 * 1024
+		tr.WriteBufferSize = 64 * 1024
+		httpClient := &http.Client{
+			Transport: tr,
+			Timeout:   5 * time.Minute,
+		}
+		clientOpts := &azcosmos.ClientOptions{
+			ClientOptions: azcore.ClientOptions{
+				Transport: httpClient,
+				Retry: policy.RetryOptions{
+					MaxRetries:    10,
+					RetryDelay:    200 * time.Millisecond,
+					MaxRetryDelay: 10 * time.Second,
+				},
+			},
+		}
 		if ro.key != "" {
 			cred, err := azcosmos.NewKeyCredential(ro.key)
 			if err != nil {
 				return nil, fmt.Errorf("create cosmos key credential: %w", err)
 			}
-			c, err := azcosmos.NewClientWithKey(ro.endpoint, cred, nil)
+			c, err := azcosmos.NewClientWithKey(ro.endpoint, cred, clientOpts)
 			if err != nil {
 				return nil, fmt.Errorf("create cosmos client with key: %w", err)
 			}
@@ -324,7 +362,7 @@ func NewReader(ctx context.Context, cfg config.CosmosConfig, opts ...Option) (*R
 			if err != nil {
 				return nil, fmt.Errorf("create default azure credential: %w", err)
 			}
-			c, err := azcosmos.NewClient(ro.endpoint, cred, nil)
+			c, err := azcosmos.NewClient(ro.endpoint, cred, clientOpts)
 			if err != nil {
 				return nil, fmt.Errorf("create cosmos client with AAD credential: %w", err)
 			}
@@ -396,15 +434,15 @@ func (r *Reader) Close() error {
 	return nil
 }
 
-var selectStarFromRe = regexp.MustCompile(`(?i)^\s*SELECT\s+\*\s+FROM\b`)
+var selectStarFromRe = regexp.MustCompile(`(?i)^\s*SELECT\s+(\*|c\.id)\s+FROM\b`)
 
 func toIDProjectionQuery(query string) string {
 	q := strings.TrimSpace(query)
 	if q == "" {
-		return "SELECT c.id FROM c"
+		return "SELECT VALUE 1 FROM c"
 	}
 	if selectStarFromRe.MatchString(q) {
-		return selectStarFromRe.ReplaceAllString(q, "SELECT c.id FROM")
+		return selectStarFromRe.ReplaceAllString(q, "SELECT VALUE 1 FROM")
 	}
 	return q
 }
@@ -417,34 +455,61 @@ func (r *Reader) Inspect(ctx context.Context) (*source.Inspection, error) {
 	if r.mode == "gremlin" {
 		containerName := r.cfg.Gremlin.Container
 		containers = append(containers, containerName)
-		nCnt, err := r.queryCountWithParams(ctx, containerName, "SELECT c.id FROM c WHERE NOT IS_DEFINED(c._isEdge) OR c._isEdge = false", nil)
-		if err != nil {
-			return nil, fmt.Errorf("inspect cosmos gremlin vertices: %w", err)
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			nCnt, err := r.queryCountWithParams(gctx, containerName, "SELECT VALUE 1 FROM c WHERE NOT IS_DEFINED(c._isEdge) OR c._isEdge = false", nil)
+			if err != nil {
+				return fmt.Errorf("inspect cosmos gremlin vertices: %w", err)
+			}
+			atomic.AddInt64(&totalNodes, nCnt)
+			return nil
+		})
+		g.Go(func() error {
+			eCnt, err := r.queryCountWithParams(gctx, containerName, "SELECT VALUE 1 FROM c WHERE c._isEdge = true", nil)
+			if err != nil {
+				return fmt.Errorf("inspect cosmos gremlin edges: %w", err)
+			}
+			atomic.AddInt64(&totalEdges, eCnt)
+			return nil
+		})
+		if err := g.Wait(); err != nil {
+			return nil, err
 		}
-		eCnt, err := r.queryCountWithParams(ctx, containerName, "SELECT c.id FROM c WHERE c._isEdge = true", nil)
-		if err != nil {
-			return nil, fmt.Errorf("inspect cosmos gremlin edges: %w", err)
-		}
-		totalNodes = nCnt
-		totalEdges = eCnt
 	} else {
 		for _, nm := range r.nodeMappings {
 			containers = append(containers, nm.Container)
-			q := toIDProjectionQuery(stripOrderBy(nm.Query))
-			cnt, err := r.queryCountWithParams(ctx, nm.Container, q, nm.Parameters)
-			if err != nil {
-				return nil, fmt.Errorf("inspect cosmos vertex container %q: %w", nm.Container, err)
-			}
-			totalNodes += cnt
 		}
 		for _, em := range r.edgeMappings {
 			containers = append(containers, em.Container)
-			q := toIDProjectionQuery(stripOrderBy(em.Query))
-			cnt, err := r.queryCountWithParams(ctx, em.Container, q, em.Parameters)
-			if err != nil {
-				return nil, fmt.Errorf("inspect cosmos edge container %q: %w", em.Container, err)
-			}
-			totalEdges += cnt
+		}
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(8)
+		for _, nm := range r.nodeMappings {
+			nm := nm
+			g.Go(func() error {
+				q := toIDProjectionQuery(stripOrderBy(nm.Query))
+				cnt, err := r.queryCountWithParams(gctx, nm.Container, q, nm.Parameters)
+				if err != nil {
+					return fmt.Errorf("inspect cosmos vertex container %q: %w", nm.Container, err)
+				}
+				atomic.AddInt64(&totalNodes, cnt)
+				return nil
+			})
+		}
+		for _, em := range r.edgeMappings {
+			em := em
+			g.Go(func() error {
+				q := toIDProjectionQuery(stripOrderBy(em.Query))
+				cnt, err := r.queryCountWithParams(gctx, em.Container, q, em.Parameters)
+				if err != nil {
+					return fmt.Errorf("inspect cosmos edge container %q: %w", em.Container, err)
+				}
+				atomic.AddInt64(&totalEdges, cnt)
+				return nil
+			})
+		}
+		if err := g.Wait(); err != nil {
+			return nil, err
 		}
 	}
 
@@ -491,8 +556,13 @@ func (r *Reader) queryCountWithParams(ctx context.Context, containerName, query 
 			Value: p.Value,
 		})
 	}
+	isValueOneProjection := strings.HasPrefix(strings.ToUpper(strings.TrimSpace(query)), "SELECT VALUE 1 ")
+	pageSizeHint := int32(r.pageSize)
+	if isValueOneProjection {
+		pageSizeHint = -1
+	}
 	opts := &azcosmos.QueryOptions{
-		PageSizeHint:                       int32(r.pageSize),
+		PageSizeHint:                       pageSizeHint,
 		QueryParameters:                    params,
 		ResponseContinuationTokenLimitInKB: 8,
 	}
@@ -502,6 +572,10 @@ func (r *Reader) queryCountWithParams(ctx context.Context, containerName, query 
 		page, err := pager.NextPage(ctx)
 		if err != nil {
 			return 0, err
+		}
+		if isValueOneProjection {
+			total += int64(len(page.Items))
+			continue
 		}
 		for _, raw := range page.Items {
 			dec := json.NewDecoder(bytes.NewReader(raw))
@@ -613,15 +687,31 @@ func (r *Reader) OpenEdges(ctx context.Context, cursor *model.Cursor) (source.Ed
 	}, nil
 }
 
+type cosmosPrefetchResult struct {
+	page *cosmosOpenPage
+	err  error
+}
+
 type nodeIterator struct {
-	reader      *Reader
-	mappingIdx  int
-	lastID      string
-	resume      *cosmosResumeState
-	currentPage *cosmosOpenPage
-	buffer      []model.NodeRecord
-	bufIdx      int
-	exhausted   bool
+	reader          *Reader
+	mappingIdx      int
+	lastID          string
+	resume          *cosmosResumeState
+	currentPage     *cosmosOpenPage
+	prefetchCh      chan cosmosPrefetchResult
+	prefetchCancel  context.CancelFunc
+	prefetchMapping int
+	buffer          []model.NodeRecord
+	bufIdx          int
+	exhausted       bool
+}
+
+func (it *nodeIterator) stopPrefetch() {
+	if it.prefetchCancel != nil {
+		it.prefetchCancel()
+		it.prefetchCancel = nil
+	}
+	it.prefetchCh = nil
 }
 
 func (it *nodeIterator) Next(ctx context.Context) (model.NodeRecord, bool, error) {
@@ -639,6 +729,7 @@ func (it *nodeIterator) Next(ctx context.Context) (model.NodeRecord, bool, error
 }
 
 func (it *nodeIterator) Close() error {
+	it.stopPrefetch()
 	it.buffer = nil
 	it.currentPage = nil
 	it.exhausted = true
@@ -748,13 +839,68 @@ func (it *nodeIterator) fetchNextPage(ctx context.Context) error {
 	}
 }
 
+func startCosmosPrefetcher(
+	parentCtx context.Context,
+	reader *Reader,
+	containerName string,
+	baseQuery string,
+	cfgParams []config.CosmosQueryParam,
+	lastID string,
+	startHasCont bool,
+	startCont string,
+	firstSkip int,
+) (chan cosmosPrefetchResult, context.CancelFunc) {
+	pctx, cancel := context.WithCancel(parentCtx)
+	ch := make(chan cosmosPrefetchResult, cosmosPrefetchPages)
+	go func() {
+		defer close(ch)
+		hasCont := startHasCont
+		cont := startCont
+		skip := firstSkip
+		for {
+			page, err := reader.fetchCosmosPage(pctx, containerName, baseQuery, cfgParams, lastID, hasCont, cont)
+			if err != nil {
+				select {
+				case ch <- cosmosPrefetchResult{err: err}:
+				case <-pctx.Done():
+				}
+				return
+			}
+			if skip > 0 {
+				if skip > len(page.docs) {
+					skip = len(page.docs)
+				}
+				page.docIdx = skip
+				skip = 0
+			}
+			if page.docIdx < len(page.docs) {
+				select {
+				case ch <- cosmosPrefetchResult{page: page}:
+				case <-pctx.Done():
+					return
+				}
+			}
+			if !page.hasNextContinuation || page.nextContinuation == "" {
+				return
+			}
+			hasCont = true
+			cont = page.nextContinuation
+		}
+	}()
+	return ch, cancel
+}
+
 func (it *nodeIterator) advanceOrOpenPage(
 	ctx context.Context,
 	containerName string,
 	baseQuery string,
 	cfgParams []config.CosmosQueryParam,
 ) (*cosmosOpenPage, bool, error) {
-	if it.currentPage == nil {
+	if it.currentPage != nil && it.currentPage.docIdx < len(it.currentPage.docs) {
+		return it.currentPage, false, nil
+	}
+	if it.prefetchCh == nil || it.prefetchMapping != it.mappingIdx {
+		it.stopPrefetch()
 		hasCont := false
 		cont := ""
 		skip := 0
@@ -764,45 +910,60 @@ func (it *nodeIterator) advanceOrOpenPage(
 			skip = it.resume.skip
 			it.resume = nil
 		}
-		page, err := it.reader.fetchCosmosPage(ctx, containerName, baseQuery, cfgParams, it.lastID, hasCont, cont)
-		if err != nil {
-			return nil, false, err
-		}
-		if skip > len(page.docs) {
-			skip = len(page.docs)
-		}
-		page.docIdx = skip
-		it.currentPage = page
-		if page.docIdx >= len(page.docs) && !page.hasNextContinuation {
+		it.prefetchCh, it.prefetchCancel = startCosmosPrefetcher(
+			ctx,
+			it.reader,
+			containerName,
+			baseQuery,
+			cfgParams,
+			it.lastID,
+			hasCont,
+			cont,
+			skip,
+		)
+		it.prefetchMapping = it.mappingIdx
+	}
+	select {
+	case res, ok := <-it.prefetchCh:
+		if !ok {
+			it.stopPrefetch()
 			it.currentPage = nil
 			return nil, true, nil
 		}
-		return page, false, nil
-	}
-
-	if it.currentPage.docIdx >= len(it.currentPage.docs) {
-		if !it.currentPage.hasNextContinuation {
+		if res.err != nil {
+			it.stopPrefetch()
 			it.currentPage = nil
-			return nil, true, nil
+			return nil, false, res.err
 		}
-		page, err := it.reader.fetchCosmosPage(ctx, containerName, baseQuery, cfgParams, it.lastID, true, it.currentPage.nextContinuation)
-		if err != nil {
-			return nil, false, err
-		}
-		it.currentPage = page
+		it.currentPage = res.page
+		return it.currentPage, false, nil
+	case <-ctx.Done():
+		it.stopPrefetch()
+		it.currentPage = nil
+		return nil, false, ctx.Err()
 	}
-	return it.currentPage, false, nil
 }
 
 type edgeIterator struct {
-	reader      *Reader
-	mappingIdx  int
-	lastID      string
-	resume      *cosmosResumeState
-	currentPage *cosmosOpenPage
-	buffer      []model.EdgeRecord
-	bufIdx      int
-	exhausted   bool
+	reader          *Reader
+	mappingIdx      int
+	lastID          string
+	resume          *cosmosResumeState
+	currentPage     *cosmosOpenPage
+	prefetchCh      chan cosmosPrefetchResult
+	prefetchCancel  context.CancelFunc
+	prefetchMapping int
+	buffer          []model.EdgeRecord
+	bufIdx          int
+	exhausted       bool
+}
+
+func (it *edgeIterator) stopPrefetch() {
+	if it.prefetchCancel != nil {
+		it.prefetchCancel()
+		it.prefetchCancel = nil
+	}
+	it.prefetchCh = nil
 }
 
 func (it *edgeIterator) Next(ctx context.Context) (model.EdgeRecord, bool, error) {
@@ -820,6 +981,7 @@ func (it *edgeIterator) Next(ctx context.Context) (model.EdgeRecord, bool, error
 }
 
 func (it *edgeIterator) Close() error {
+	it.stopPrefetch()
 	it.buffer = nil
 	it.currentPage = nil
 	it.exhausted = true
@@ -935,7 +1097,11 @@ func (it *edgeIterator) advanceOrOpenPage(
 	baseQuery string,
 	cfgParams []config.CosmosQueryParam,
 ) (*cosmosOpenPage, bool, error) {
-	if it.currentPage == nil {
+	if it.currentPage != nil && it.currentPage.docIdx < len(it.currentPage.docs) {
+		return it.currentPage, false, nil
+	}
+	if it.prefetchCh == nil || it.prefetchMapping != it.mappingIdx {
+		it.stopPrefetch()
 		hasCont := false
 		cont := ""
 		skip := 0
@@ -945,34 +1111,38 @@ func (it *edgeIterator) advanceOrOpenPage(
 			skip = it.resume.skip
 			it.resume = nil
 		}
-		page, err := it.reader.fetchCosmosPage(ctx, containerName, baseQuery, cfgParams, it.lastID, hasCont, cont)
-		if err != nil {
-			return nil, false, err
-		}
-		if skip > len(page.docs) {
-			skip = len(page.docs)
-		}
-		page.docIdx = skip
-		it.currentPage = page
-		if page.docIdx >= len(page.docs) && !page.hasNextContinuation {
+		it.prefetchCh, it.prefetchCancel = startCosmosPrefetcher(
+			ctx,
+			it.reader,
+			containerName,
+			baseQuery,
+			cfgParams,
+			it.lastID,
+			hasCont,
+			cont,
+			skip,
+		)
+		it.prefetchMapping = it.mappingIdx
+	}
+	select {
+	case res, ok := <-it.prefetchCh:
+		if !ok {
+			it.stopPrefetch()
 			it.currentPage = nil
 			return nil, true, nil
 		}
-		return page, false, nil
-	}
-
-	if it.currentPage.docIdx >= len(it.currentPage.docs) {
-		if !it.currentPage.hasNextContinuation {
+		if res.err != nil {
+			it.stopPrefetch()
 			it.currentPage = nil
-			return nil, true, nil
+			return nil, false, res.err
 		}
-		page, err := it.reader.fetchCosmosPage(ctx, containerName, baseQuery, cfgParams, it.lastID, true, it.currentPage.nextContinuation)
-		if err != nil {
-			return nil, false, err
-		}
-		it.currentPage = page
+		it.currentPage = res.page
+		return it.currentPage, false, nil
+	case <-ctx.Done():
+		it.stopPrefetch()
+		it.currentPage = nil
+		return nil, false, ctx.Err()
 	}
-	return it.currentPage, false, nil
 }
 
 func stripOrderBy(query string) string {
@@ -1051,13 +1221,55 @@ func (r *Reader) fetchCosmosPage(
 	if err != nil {
 		return nil, fmt.Errorf("cosmos query %q on %q failed: %w", gatewayQuery, containerName, err)
 	}
-	docs := make([]map[string]any, 0, len(resp.Items))
-	for _, itemBytes := range resp.Items {
-		doc, err := UnmarshalCosmosDocument(itemBytes)
-		if err != nil {
-			return nil, fmt.Errorf("unmarshal cosmos item: %w", err)
+	docs := make([]map[string]any, len(resp.Items))
+	if len(resp.Items) >= 256 {
+		workers := runtime.GOMAXPROCS(0)
+		if workers > 8 {
+			workers = 8
 		}
-		docs = append(docs, doc)
+		if workers < 2 {
+			workers = 2
+		}
+		var wg sync.WaitGroup
+		var firstErr error
+		var errOnce sync.Once
+		chunkSize := (len(resp.Items) + workers - 1) / workers
+		for w := 0; w < workers; w++ {
+			startIdx := w * chunkSize
+			if startIdx >= len(resp.Items) {
+				break
+			}
+			endIdx := startIdx + chunkSize
+			if endIdx > len(resp.Items) {
+				endIdx = len(resp.Items)
+			}
+			wg.Add(1)
+			go func(s, e int) {
+				defer wg.Done()
+				for i := s; i < e; i++ {
+					doc, err := UnmarshalCosmosDocument(resp.Items[i])
+					if err != nil {
+						errOnce.Do(func() {
+							firstErr = fmt.Errorf("unmarshal cosmos item: %w", err)
+						})
+						return
+					}
+					docs[i] = doc
+				}
+			}(startIdx, endIdx)
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return nil, firstErr
+		}
+	} else {
+		for i, itemBytes := range resp.Items {
+			doc, err := UnmarshalCosmosDocument(itemBytes)
+			if err != nil {
+				return nil, fmt.Errorf("unmarshal cosmos item: %w", err)
+			}
+			docs[i] = doc
+		}
 	}
 	page := &cosmosOpenPage{
 		docs:                docs,

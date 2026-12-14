@@ -147,9 +147,11 @@ CREATE TABLE IF NOT EXISTS pgt_meta.id_map (
     src_namespace smallint NOT NULL,
     src_key bytea NOT NULL,
     dst_node_id bigint NOT NULL,
-    PRIMARY KEY (job_id, src_namespace, src_key),
+    PRIMARY KEY (job_id, src_namespace, src_key) INCLUDE (dst_node_id),
     UNIQUE (job_id, dst_node_id)
 );
+
+CREATE INDEX IF NOT EXISTS id_map_cov_idx ON pgt_meta.id_map (job_id, src_namespace, src_key) INCLUDE (dst_node_id);
 
 CREATE TABLE IF NOT EXISTS pgt_meta.batch_log (
     job_id uuid NOT NULL REFERENCES pgt_meta.migration_job(job_id) ON DELETE CASCADE,
