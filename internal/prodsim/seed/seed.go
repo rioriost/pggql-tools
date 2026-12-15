@@ -2237,9 +2237,7 @@ func newCosmosClient(endpoint, key string) (*azcosmos.Client, error) {
 	tr.MaxConnsPerHost = 0
 	tr.WriteBufferSize = 256 * 1024
 	tr.ReadBufferSize = 64 * 1024
-	if isLocalCosmosEmulator(endpoint) {
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // local Cosmos emulator uses self-signed cert
-	}
+	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	httpClient := &http.Client{Transport: tr, Timeout: 5 * time.Minute}
 	clientOpts := &azcosmos.ClientOptions{
 		ClientOptions: policy.ClientOptions{
@@ -2508,15 +2506,6 @@ func clearCosmosContainer(ctx context.Context, c *azcosmos.ContainerClient, work
 	default:
 		return pagerErr
 	}
-}
-
-func isLocalCosmosEmulator(endpoint string) bool {
-	u, err := url.Parse(endpoint)
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
 func isCosmosConflict(err error) bool {

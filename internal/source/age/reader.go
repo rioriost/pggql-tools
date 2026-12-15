@@ -773,9 +773,9 @@ func fetchAGENodeRange(
 	}
 	defer rows.Close()
 
-	capHint := int(hi - lo + 1)
-	if capHint > ageParallelStep {
-		capHint = ageParallelStep
+	capHint := ageParallelStep
+	if lo >= 0 && hi >= lo && hi-lo < int64(ageParallelStep) {
+		capHint = int(hi-lo) + 1
 	}
 	out := make([]model.NodeRecord, 0, capHint)
 	var staticLabels []string
@@ -798,7 +798,7 @@ func fetchAGENodeRange(
 		}
 		labels := staticLabels
 		if len(extraLabels) > 0 {
-			rawLabels := make([]string, 0, len(staticLabels)+len(extraLabels))
+			var rawLabels []string
 			if lt.name != internalVertexLabel && lt.name != "" {
 				rawLabels = append(rawLabels, lt.name)
 			}
@@ -1197,9 +1197,9 @@ func fetchAGEEdgeRange(
 	}
 	defer rows.Close()
 
-	capHint := int(hi - lo + 1)
-	if capHint > ageParallelStep {
-		capHint = ageParallelStep
+	capHint := ageParallelStep
+	if lo >= 0 && hi >= lo && hi-lo < int64(ageParallelStep) {
+		capHint = int(hi-lo) + 1
 	}
 	out := make([]model.EdgeRecord, 0, capHint)
 	label := lt.name

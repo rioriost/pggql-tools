@@ -997,9 +997,9 @@ func fetchNeo4jNodeRange(
 		return neo4jNodeChunkResult{err: fmt.Errorf("neo4j node range query for label %q [%d..%d] failed: %w", label, lo, hi, err)}
 	}
 
-	capHint := int(hi - lo + 1)
-	if capHint > neo4jParallelStep {
-		capHint = neo4jParallelStep
+	capHint := neo4jParallelStep
+	if lo >= 0 && hi >= lo && hi-lo < int64(neo4jParallelStep) {
+		capHint = int(hi-lo) + 1
 	}
 	var out neo4jNodeChunkResult
 	out.records = make([]model.NodeRecord, 0, capHint)
@@ -1604,9 +1604,9 @@ func fetchNeo4jEdgeRange(
 		return neo4jEdgeChunkResult{err: fmt.Errorf("neo4j edge range query for type %q [%d..%d] failed: %w", edgeType, lo, hi, err)}
 	}
 
-	capHint := int(hi - lo + 1)
-	if capHint > neo4jParallelStep {
-		capHint = neo4jParallelStep
+	capHint := neo4jParallelStep
+	if lo >= 0 && hi >= lo && hi-lo < int64(neo4jParallelStep) {
+		capHint = int(hi-lo) + 1
 	}
 	var out neo4jEdgeChunkResult
 	out.records = make([]model.EdgeRecord, 0, capHint)

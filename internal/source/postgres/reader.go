@@ -1098,9 +1098,9 @@ func fetchPGNodeRange(
 		return nil, fmt.Errorf("postgres node mapping[%d]: %w", fileIdx, err)
 	}
 
-	capHint := int(hi - lo + 1)
-	if capHint > pgParallelStep {
-		capHint = pgParallelStep
+	capHint := pgParallelStep
+	if lo >= 0 && hi >= lo && hi-lo < int64(pgParallelStep) {
+		capHint = int(hi-lo) + 1
 	}
 	out := make([]pgNodeEntry, 0, capHint)
 	for rows.Next() {
@@ -1504,9 +1504,9 @@ func fetchPGEdgeRange(
 		return nil, fmt.Errorf("postgres edge mapping[%d]: %w", fileIdx, err)
 	}
 
-	capHint := int(hi - lo + 1)
-	if capHint > pgParallelStep {
-		capHint = pgParallelStep
+	capHint := pgParallelStep
+	if lo >= 0 && hi >= lo && hi-lo < int64(pgParallelStep) {
+		capHint = int(hi-lo) + 1
 	}
 	out := make([]pgEdgeEntry, 0, capHint)
 	for rows.Next() {
