@@ -1,0 +1,167 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "planHash": "3749ee127ad4c5410af7f5b602ff29df570fd0127e58fc613fc24c7780ba2e6d",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-15T12:42:35Z",
+  "config": {
+    "apiVersion": "pggql.tools/v1alpha1",
+    "source": {
+      "kind": "cosmos",
+      "uriEnv": "PGGQL_SOURCE_COSMOS_ENDPOINT",
+      "authEnv": "PGGQL_SOURCE_COSMOS_KEY",
+      "database": "sim_cosmos_db",
+      "dataset": "prodsim-cosmos",
+      "snapshot": "seed-20260829",
+      "consistency": "frozen",
+      "cosmos": {
+        "endpointEnv": "PGGQL_SOURCE_COSMOS_ENDPOINT",
+        "database": "sim_cosmos_db",
+        "pageSize": 5000,
+        "mode": "nosql",
+        "nodes": [
+          {
+            "container": "nosql_graph,nosql_graph_1,nosql_graph_2,nosql_graph_3,nosql_graph_4,nosql_graph_5,nosql_graph_6,nosql_graph_7",
+            "query": "SELECT * FROM c WHERE c.kind = 'node'",
+            "keyPointer": "/id",
+            "keyType": "string",
+            "labelsPointer": "/label",
+            "properties": {
+              "active": {
+                "pointer": "/active",
+                "type": "bool"
+              },
+              "created_at": {
+                "pointer": "/created_at",
+                "type": "string"
+              },
+              "description": {
+                "pointer": "/description",
+                "type": "string"
+              },
+              "external_id": {
+                "pointer": "/external_id",
+                "type": "string"
+              },
+              "global_seq": {
+                "pointer": "/global_seq",
+                "type": "int64"
+              },
+              "name": {
+                "pointer": "/name",
+                "type": "string"
+              },
+              "region": {
+                "pointer": "/region",
+                "type": "string"
+              },
+              "score": {
+                "pointer": "/score",
+                "type": "float64"
+              },
+              "source_key": {
+                "pointer": "/source_key",
+                "type": "int64"
+              },
+              "status": {
+                "pointer": "/status",
+                "type": "string"
+              },
+              "tier_rank": {
+                "pointer": "/tier_rank",
+                "type": "int64"
+              },
+              "unit_cost": {
+                "pointer": "/unit_cost",
+                "type": "decimal"
+              }
+            }
+          }
+        ],
+        "edges": [
+          {
+            "container": "nosql_graph,nosql_graph_1,nosql_graph_2,nosql_graph_3,nosql_graph_4,nosql_graph_5,nosql_graph_6,nosql_graph_7",
+            "query": "SELECT * FROM c WHERE c.kind = 'edge'",
+            "keyPointer": "/id",
+            "keyType": "string",
+            "fromPointer": "/from",
+            "fromKeyType": "string",
+            "toPointer": "/to",
+            "toKeyType": "string",
+            "labelPointer": "/label",
+            "directed": true,
+            "properties": {
+              "batch_epoch": {
+                "pointer": "/batch_epoch",
+                "type": "int64"
+              },
+              "distance_km": {
+                "pointer": "/distance_km",
+                "type": "float64"
+              },
+              "expedited": {
+                "pointer": "/expedited",
+                "type": "bool"
+              },
+              "freight_cost": {
+                "pointer": "/freight_cost",
+                "type": "decimal"
+              },
+              "notes": {
+                "pointer": "/notes",
+                "type": "string"
+              },
+              "occurred_at": {
+                "pointer": "/occurred_at",
+                "type": "string"
+              },
+              "quantity": {
+                "pointer": "/quantity",
+                "type": "int64"
+              },
+              "relationship_id": {
+                "pointer": "/relationship_id",
+                "type": "string"
+              },
+              "source_key": {
+                "pointer": "/source_key",
+                "type": "int64"
+              },
+              "status": {
+                "pointer": "/status",
+                "type": "string"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "target": {
+      "dsnEnv": "PGGQL_TARGET_DSN",
+      "graph": "flt_f4_p3_cosmos_pg18",
+      "mode": "create",
+      "storage": "native-typed-v3"
+    },
+    "mapping": {
+      "unsupported": "fail",
+      "labels": "deduplicate"
+    },
+    "limits": {
+      "batchRows": 50000,
+      "batchBytes": 102400000,
+      "memoryBytes": 268435456
+    }
+  },
+  "sourceFingerprint": "seed-20260829",
+  "estimatedNodes": 160000000,
+  "estimatedEdges": 400000000,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "flt_f4_p3_cosmos_pg18",
+    "storageSchema": "",
+    "targetGraph": "flt_f4_p3_cosmos_pg18",
+    "walLevel": "replica"
+  }
+}

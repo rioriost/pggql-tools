@@ -1,0 +1,79 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "planHash": "0067ebf245a31977dbf7cb63c4c700c80efeadf16d35f930cc10b8430f633e55",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-15T09:41:24Z",
+  "config": {
+    "apiVersion": "pggql.tools/v1alpha1",
+    "source": {
+      "kind": "cosmos",
+      "uriEnv": "PGGQL_SOURCE_COSMOS_ENDPOINT",
+      "authEnv": "PGGQL_SOURCE_COSMOS_KEY",
+      "database": "sim_cosmos_db",
+      "dataset": "prodsim-gremlin",
+      "snapshot": "seed-20260829",
+      "consistency": "frozen",
+      "cosmos": {
+        "endpointEnv": "PGGQL_SOURCE_COSMOS_ENDPOINT",
+        "database": "sim_cosmos_db",
+        "pageSize": 5000,
+        "mode": "gremlin",
+        "gremlin": {
+          "container": "gremlin_graph",
+          "containers": [
+            "gremlin_graph",
+            "gremlin_graph_1",
+            "gremlin_graph_2",
+            "gremlin_graph_3",
+            "gremlin_graph_4",
+            "gremlin_graph_5",
+            "gremlin_graph_6",
+            "gremlin_graph_7"
+          ],
+          "partitionKeyProperty": "partitionKey",
+          "propertyTypes": {
+            "active": "bool",
+            "batch_epoch": "int64",
+            "distance_km": "float64",
+            "expedited": "bool",
+            "freight_cost": "decimal",
+            "global_seq": "int64",
+            "quantity": "int64",
+            "score": "float64",
+            "source_key": "int64",
+            "tier_rank": "int64",
+            "unit_cost": "decimal"
+          }
+        }
+      }
+    },
+    "target": {
+      "dsnEnv": "PGGQL_TARGET_DSN",
+      "graph": "p3_gremlin_pg18",
+      "mode": "create",
+      "storage": "native-typed-v3"
+    },
+    "mapping": {
+      "unsupported": "fail",
+      "labels": "deduplicate"
+    },
+    "limits": {
+      "batchRows": 50000,
+      "batchBytes": 102400000,
+      "memoryBytes": 268435456
+    }
+  },
+  "sourceFingerprint": "seed-20260829",
+  "estimatedNodes": 160000000,
+  "estimatedEdges": 400000000,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "p3_gremlin_pg18",
+    "storageSchema": "",
+    "targetGraph": "p3_gremlin_pg18",
+    "walLevel": "replica"
+  }
+}

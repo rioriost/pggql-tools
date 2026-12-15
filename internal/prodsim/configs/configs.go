@@ -197,7 +197,7 @@ func GenerateJobConfig(opts Options) (*config.JobConfig, error) {
 		}
 		pageSize := opts.CosmosPageSize
 		if pageSize <= 0 {
-			pageSize = 10000
+			pageSize = 5000
 		}
 		cfg.Source.Kind = "cosmos"
 		cfg.Source.URIEnv = uriEnv
@@ -223,9 +223,13 @@ func GenerateJobConfig(opts Options) (*config.JobConfig, error) {
 		if container == "" {
 			container = "gremlin_graph"
 		}
+		gContainers := seed.SplitCosmosContainers(container)
+		if len(gContainers) == 0 {
+			gContainers = []string{"gremlin_graph"}
+		}
 		pageSize := opts.CosmosPageSize
 		if pageSize <= 0 {
-			pageSize = 10000
+			pageSize = 5000
 		}
 		cfg.Source.Kind = "cosmos"
 		cfg.Source.URIEnv = uriEnv
@@ -237,7 +241,8 @@ func GenerateJobConfig(opts Options) (*config.JobConfig, error) {
 			Mode:        "gremlin",
 			PageSize:    pageSize,
 			Gremlin: &config.CosmosGremlinSpec{
-				Container:            container,
+				Container:            gContainers[0],
+				Containers:           gContainers,
 				PartitionKeyProperty: "partitionKey",
 				PropertyTypes: map[string]string{
 					"source_key":   "int64",
@@ -472,7 +477,7 @@ func buildPostgresSourceConfig(schemaName string, plan fixture.Plan, fetchRows i
 	}
 }
 
-func buildCosmosNoSQLConfig(dbName, container string, plan fixture.Plan, pageSize int) *config.CosmosConfig {
+func buildCosmosNoSQLConfig(dbName, container string, _ fixture.Plan, pageSize int) *config.CosmosConfig {
 	vertexProps := map[string]config.CosmosPropertySpec{
 		"source_key":  {Pointer: "/source_key", Type: "int64"},
 		"external_id": {Pointer: "/external_id", Type: "string"},

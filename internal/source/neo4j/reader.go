@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
@@ -16,7 +17,13 @@ import (
 	"github.com/rioriost/pggql-tools/internal/source"
 )
 
-const defaultFetchRows = 10000
+const (
+	defaultFetchRows     = 10000
+	neo4jParallelMinSpan = 50000
+	neo4jParallelStep    = 50000
+	neo4jParallelWorkers = 8
+	neo4jParallelWindow  = 16
+)
 
 var _ source.Reader = (*Reader)(nil)
 
@@ -549,20 +556,44 @@ func (r *Reader) OpenEdges(ctx context.Context, cursor *model.Cursor) (source.Ed
 	return it, nil
 }
 
+type neo4jNodeChunkResult struct {
+	records     []model.NodeRecord
+	lastCursor  any
+	lastInt     int64
+	hasLastInt  bool
+	err         error
+}
+
 type neo4jNodeIterator = nodeIterator
 
 type nodeIterator struct {
-	reader      *Reader
-	batchRows   int
-	labelIndex  int
-	lastID      any
-	hasLastInt  bool
-	lastInt     int64
-	lastPropVal any
-	buffer      []model.NodeRecord
-	index       int
-	exhausted   bool
-	customRan   bool
+	reader             *Reader
+	batchRows          int
+	labelIndex         int
+	lastID             any
+	hasLastInt         bool
+	lastInt            int64
+	lastPropVal        any
+	buffer             []model.NodeRecord
+	index              int
+	exhausted          bool
+	customRan          bool
+	triedRangeForLabel bool
+	orderedCh          <-chan chan neo4jNodeChunkResult
+	rangeCancel        context.CancelFunc
+	rangeDone          <-chan struct{}
+}
+
+func (it *nodeIterator) closeRangeStream() {
+	if it.rangeCancel != nil {
+		it.rangeCancel()
+		it.rangeCancel = nil
+	}
+	if it.rangeDone != nil {
+		<-it.rangeDone
+		it.rangeDone = nil
+	}
+	it.orderedCh = nil
 }
 
 func (it *nodeIterator) Next(ctx context.Context) (model.NodeRecord, bool, error) {
@@ -584,9 +615,20 @@ func (it *nodeIterator) Next(ctx context.Context) (model.NodeRecord, bool, error
 }
 
 func (it *nodeIterator) Close() error {
+	it.closeRangeStream()
 	it.buffer = nil
 	it.exhausted = true
 	return nil
+}
+
+func (it *nodeIterator) advanceLabel() {
+	it.closeRangeStream()
+	it.labelIndex++
+	it.triedRangeForLabel = false
+	it.lastID = nil
+	it.hasLastInt = false
+	it.lastInt = -1
+	it.lastPropVal = nil
 }
 
 func (it *nodeIterator) fetchNextBatch(ctx context.Context) error {
@@ -596,6 +638,66 @@ func (it *nodeIterator) fetchNextBatch(ctx context.Context) error {
 	if strings.TrimSpace(it.reader.cfg.NodeQuery) == "" && len(it.reader.cfg.NodeLabels) > 0 {
 		for it.labelIndex < len(it.reader.cfg.NodeLabels) {
 			label := it.reader.cfg.NodeLabels[it.labelIndex]
+
+			if it.orderedCh == nil && !it.triedRangeForLabel {
+				it.triedRangeForLabel = true
+				started, empty, err := it.tryStartLabelRangeStream(ctx, label)
+				if err != nil {
+					return err
+				}
+				if empty {
+					it.advanceLabel()
+					continue
+				}
+				_ = started
+			}
+
+			if it.orderedCh != nil {
+				advanced := false
+				for {
+					var (
+						resCh chan neo4jNodeChunkResult
+						ok    bool
+					)
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case resCh, ok = <-it.orderedCh:
+					}
+					if !ok {
+						it.advanceLabel()
+						advanced = true
+						break
+					}
+					var chunk neo4jNodeChunkResult
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case chunk = <-resCh:
+					}
+					if chunk.err != nil {
+						it.closeRangeStream()
+						return chunk.err
+					}
+					if len(chunk.records) == 0 {
+						continue
+					}
+					if chunk.hasLastInt {
+						it.hasLastInt = true
+						it.lastInt = chunk.lastInt
+					}
+					if chunk.lastCursor != nil {
+						it.lastPropVal = chunk.lastCursor
+						it.lastID = chunk.lastCursor
+					}
+					it.buffer = chunk.records
+					return nil
+				}
+				if advanced {
+					continue
+				}
+			}
+
 			cypher, params := it.reader.buildNodeLabelQuery(label, it.lastID, it.batchRows)
 
 			session := it.reader.driver.NewSession(ctx, neo4j.SessionConfig{
@@ -633,11 +735,7 @@ func (it *nodeIterator) fetchNextBatch(ctx context.Context) error {
 			_ = session.Close(ctx)
 
 			if len(batch) == 0 {
-				it.labelIndex++
-				it.lastID = nil
-				it.hasLastInt = false
-				it.lastInt = -1
-				it.lastPropVal = nil
+				it.advanceLabel()
 				continue
 			}
 
@@ -716,6 +814,215 @@ func (r *Reader) buildNodeLabelQuery(label string, lastID any, batchRows int) (s
 	params["last_id"] = lastID
 	cypher := "MATCH (n:" + lblIdent + ") WHERE id(n) > $last_id RETURN id(n) AS _internal_id, labels(n) AS labels, properties(n) AS props, id(n) AS _key ORDER BY _key ASC LIMIT $batch_rows"
 	return cypher, params
+}
+
+func (it *nodeIterator) tryStartLabelRangeStream(ctx context.Context, label string) (started bool, empty bool, err error) {
+	if it.lastID != nil {
+		if _, ok := asInt64(it.lastID); !ok {
+			return false, false, nil
+		}
+	}
+
+	lblIdent := cypherBacktickIdent(label)
+	keyExpr := "id(n)"
+	if it.reader.usePropertyNodeKey() {
+		keyExpr = "n." + cypherBacktickIdent(it.reader.nodeKeyProperty)
+	}
+
+	session := it.reader.driver.NewSession(ctx, neo4j.SessionConfig{
+		DatabaseName: it.reader.database,
+		AccessMode:   neo4j.AccessModeRead,
+	})
+	defer session.Close(ctx)
+
+	var labelCount int64
+	cntRes, err := session.Run(ctx, "MATCH (n:"+lblIdent+") RETURN count(n) AS c", nil)
+	if err != nil {
+		return false, false, nil
+	}
+	if cntRes.Next(ctx) {
+		if rawC, ok := cntRes.Record().Get("c"); ok {
+			labelCount, _ = asInt64(rawC)
+		}
+	}
+	if cntRes.Err() != nil {
+		return false, false, nil
+	}
+	if labelCount == 0 {
+		return false, true, nil
+	}
+	if labelCount < neo4jParallelMinSpan {
+		return false, false, nil
+	}
+
+	var minCypher string
+	var minParams map[string]any
+	if it.lastID != nil {
+		minCypher = "MATCH (n:" + lblIdent + ") WHERE " + keyExpr + " > $last_id RETURN " + keyExpr + " AS _k ORDER BY _k ASC LIMIT 1"
+		minParams = map[string]any{"last_id": it.lastID}
+	} else if it.reader.usePropertyNodeKey() {
+		minCypher = "MATCH (n:" + lblIdent + ") WHERE " + keyExpr + " IS NOT NULL RETURN " + keyExpr + " AS _k ORDER BY _k ASC LIMIT 1"
+	} else {
+		minCypher = "MATCH (n:" + lblIdent + ") RETURN " + keyExpr + " AS _k ORDER BY _k ASC LIMIT 1"
+	}
+	minRes, err := session.Run(ctx, minCypher, minParams)
+	if err != nil {
+		return false, false, nil
+	}
+	if !minRes.Next(ctx) {
+		if minRes.Err() == nil {
+			return false, true, nil
+		}
+		return false, false, nil
+	}
+	rawMin, _ := minRes.Record().Get("_k")
+	if minRes.Err() != nil {
+		return false, false, nil
+	}
+	minInt, ok := asInt64(rawMin)
+	if !ok {
+		return false, false, nil
+	}
+
+	var maxCypher string
+	if it.reader.usePropertyNodeKey() {
+		maxCypher = "MATCH (n:" + lblIdent + ") WHERE " + keyExpr + " IS NOT NULL RETURN " + keyExpr + " AS _k ORDER BY _k DESC LIMIT 1"
+	} else {
+		maxCypher = "MATCH (n:" + lblIdent + ") RETURN " + keyExpr + " AS _k ORDER BY _k DESC LIMIT 1"
+	}
+	maxRes, err := session.Run(ctx, maxCypher, nil)
+	if err != nil {
+		return false, false, nil
+	}
+	if !maxRes.Next(ctx) {
+		return false, false, nil
+	}
+	rawMax, _ := maxRes.Record().Get("_k")
+	if maxRes.Err() != nil {
+		return false, false, nil
+	}
+	maxInt, ok := asInt64(rawMax)
+	if !ok || maxInt < minInt {
+		return false, false, nil
+	}
+
+	span := maxInt - minInt + 1
+	if span < neo4jParallelMinSpan || span > labelCount*16 {
+		return false, false, nil
+	}
+
+	step := int64(neo4jParallelStep)
+	if int64(it.batchRows) > step {
+		step = int64(it.batchRows)
+	}
+	if span/step > 8192 {
+		step = span/8192 + 1
+	}
+
+	rangeCypher := "MATCH (n:" + lblIdent + ") WHERE " + keyExpr + " >= $lo AND " + keyExpr + " <= $hi RETURN id(n) AS _internal_id, labels(n) AS labels, properties(n) AS props, " + keyExpr + " AS _key ORDER BY _key ASC"
+	labelIdx := it.labelIndex
+	reader := it.reader
+
+	rangeCtx, rangeCancel := context.WithCancel(context.Background())
+	orderedCh := make(chan chan neo4jNodeChunkResult, neo4jParallelWindow)
+	doneCh := make(chan struct{})
+
+	go func() {
+		defer close(doneCh)
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, neo4jParallelWorkers)
+
+		for lo := minInt; lo <= maxInt; {
+			hi := lo + step - 1
+			if hi > maxInt || hi < lo {
+				hi = maxInt
+			}
+			select {
+			case <-rangeCtx.Done():
+				lo = maxInt + 1
+				continue
+			case sem <- struct{}{}:
+			}
+
+			resCh := make(chan neo4jNodeChunkResult, 1)
+			select {
+			case <-rangeCtx.Done():
+				<-sem
+				lo = maxInt + 1
+				continue
+			case orderedCh <- resCh:
+			}
+
+			chunkLo, chunkHi := lo, hi
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+
+				resCh <- fetchNeo4jNodeRange(rangeCtx, reader, label, labelIdx, rangeCypher, chunkLo, chunkHi)
+			}()
+
+			if hi == maxInt {
+				break
+			}
+			lo = hi + 1
+		}
+
+		wg.Wait()
+		close(orderedCh)
+	}()
+
+	it.orderedCh = orderedCh
+	it.rangeCancel = rangeCancel
+	it.rangeDone = doneCh
+	return true, false, nil
+}
+
+func fetchNeo4jNodeRange(
+	ctx context.Context,
+	reader *Reader,
+	label string,
+	labelIdx int,
+	rangeCypher string,
+	lo, hi int64,
+) neo4jNodeChunkResult {
+	session := reader.driver.NewSession(ctx, neo4j.SessionConfig{
+		DatabaseName: reader.database,
+		AccessMode:   neo4j.AccessModeRead,
+	})
+	defer session.Close(ctx)
+
+	res, err := session.Run(ctx, rangeCypher, map[string]any{"lo": lo, "hi": hi})
+	if err != nil {
+		return neo4jNodeChunkResult{err: fmt.Errorf("neo4j node range query for label %q [%d..%d] failed: %w", label, lo, hi, err)}
+	}
+
+	capHint := int(hi - lo + 1)
+	if capHint > neo4jParallelStep {
+		capHint = neo4jParallelStep
+	}
+	var out neo4jNodeChunkResult
+	out.records = make([]model.NodeRecord, 0, capHint)
+
+	for res.Next(ctx) {
+		rec := res.Record()
+		nodeRec, rawCursorVal, rawIntID, hasIntID, pErr := reader.parseNodeRecordWithLabelIndex(rec, labelIdx, true)
+		if pErr != nil {
+			return neo4jNodeChunkResult{err: pErr}
+		}
+		if hasIntID {
+			out.hasLastInt = true
+			out.lastInt = rawIntID
+		}
+		if rawCursorVal != nil {
+			out.lastCursor = rawCursorVal
+		}
+		out.records = append(out.records, nodeRec)
+	}
+	if err := res.Err(); err != nil {
+		return neo4jNodeChunkResult{err: fmt.Errorf("neo4j node range stream error for label %q [%d..%d]: %w", label, lo, hi, err)}
+	}
+	return out
 }
 
 func (r *Reader) buildNodeBatchQuery(hasLastInt bool, lastInt int64, lastPropVal any, batchRows int) (string, map[string]any, bool) {
@@ -844,18 +1151,42 @@ func (r *Reader) parseNodeRecordWithLabelIndex(rec *neo4j.Record, labelIndex int
 
 type neo4jEdgeIterator = edgeIterator
 
-type edgeIterator struct {
-	reader      *Reader
-	batchRows   int
-	typeIndex   int
-	lastID      any
-	hasLastInt  bool
+type neo4jEdgeChunkResult struct {
+	records     []model.EdgeRecord
+	lastCursor  any
 	lastInt     int64
-	lastPropVal any
-	buffer      []model.EdgeRecord
-	index       int
-	exhausted   bool
-	customRan   bool
+	hasLastInt  bool
+	err         error
+}
+
+type edgeIterator struct {
+	reader            *Reader
+	batchRows         int
+	typeIndex         int
+	lastID            any
+	hasLastInt        bool
+	lastInt           int64
+	lastPropVal       any
+	buffer            []model.EdgeRecord
+	index             int
+	exhausted         bool
+	customRan         bool
+	triedRangeForType bool
+	orderedCh         <-chan chan neo4jEdgeChunkResult
+	rangeCancel       context.CancelFunc
+	rangeDone         <-chan struct{}
+}
+
+func (it *edgeIterator) closeRangeStream() {
+	if it.rangeCancel != nil {
+		it.rangeCancel()
+		it.rangeCancel = nil
+	}
+	if it.rangeDone != nil {
+		<-it.rangeDone
+		it.rangeDone = nil
+	}
+	it.orderedCh = nil
 }
 
 func (it *edgeIterator) Next(ctx context.Context) (model.EdgeRecord, bool, error) {
@@ -877,9 +1208,20 @@ func (it *edgeIterator) Next(ctx context.Context) (model.EdgeRecord, bool, error
 }
 
 func (it *edgeIterator) Close() error {
+	it.closeRangeStream()
 	it.buffer = nil
 	it.exhausted = true
 	return nil
+}
+
+func (it *edgeIterator) advanceType() {
+	it.closeRangeStream()
+	it.typeIndex++
+	it.triedRangeForType = false
+	it.lastID = nil
+	it.hasLastInt = false
+	it.lastInt = -1
+	it.lastPropVal = nil
 }
 
 func (it *edgeIterator) fetchNextBatch(ctx context.Context) error {
@@ -889,6 +1231,66 @@ func (it *edgeIterator) fetchNextBatch(ctx context.Context) error {
 	if strings.TrimSpace(it.reader.cfg.EdgeQuery) == "" && len(it.reader.cfg.EdgeTypes) > 0 {
 		for it.typeIndex < len(it.reader.cfg.EdgeTypes) {
 			edgeType := it.reader.cfg.EdgeTypes[it.typeIndex]
+
+			if it.orderedCh == nil && !it.triedRangeForType {
+				it.triedRangeForType = true
+				started, empty, err := it.tryStartTypeRangeStream(ctx, edgeType)
+				if err != nil {
+					return err
+				}
+				if empty {
+					it.advanceType()
+					continue
+				}
+				_ = started
+			}
+
+			if it.orderedCh != nil {
+				advanced := false
+				for {
+					var (
+						resCh chan neo4jEdgeChunkResult
+						ok    bool
+					)
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case resCh, ok = <-it.orderedCh:
+					}
+					if !ok {
+						it.advanceType()
+						advanced = true
+						break
+					}
+					var chunk neo4jEdgeChunkResult
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case chunk = <-resCh:
+					}
+					if chunk.err != nil {
+						it.closeRangeStream()
+						return chunk.err
+					}
+					if len(chunk.records) == 0 {
+						continue
+					}
+					if chunk.hasLastInt {
+						it.hasLastInt = true
+						it.lastInt = chunk.lastInt
+					}
+					if chunk.lastCursor != nil {
+						it.lastPropVal = chunk.lastCursor
+						it.lastID = chunk.lastCursor
+					}
+					it.buffer = chunk.records
+					return nil
+				}
+				if advanced {
+					continue
+				}
+			}
+
 			cypher, params := it.reader.buildEdgeTypeQuery(edgeType, it.lastID, it.batchRows)
 
 			session := it.reader.driver.NewSession(ctx, neo4j.SessionConfig{
@@ -926,11 +1328,7 @@ func (it *edgeIterator) fetchNextBatch(ctx context.Context) error {
 			_ = session.Close(ctx)
 
 			if len(batch) == 0 {
-				it.typeIndex++
-				it.lastID = nil
-				it.hasLastInt = false
-				it.lastInt = -1
-				it.lastPropVal = nil
+				it.advanceType()
 				continue
 			}
 
@@ -1016,6 +1414,222 @@ func (r *Reader) buildEdgeTypeQuery(edgeType string, lastID any, batchRows int) 
 	params["last_id"] = lastID
 	cypher := "MATCH (a)-[r:" + etIdent + "]->(b) WHERE id(r) > $last_id RETURN id(r) AS _internal_id, type(r) AS label, properties(r) AS props, id(r) AS _key, " + fromKeyExpr + " AS _from_key, " + toKeyExpr + " AS _to_key ORDER BY _key ASC LIMIT $batch_rows"
 	return cypher, params
+}
+
+func (it *edgeIterator) tryStartTypeRangeStream(ctx context.Context, edgeType string) (started bool, empty bool, err error) {
+	if it.lastID != nil {
+		if _, ok := asInt64(it.lastID); !ok {
+			return false, false, nil
+		}
+	}
+
+	etIdent := cypherBacktickIdent(edgeType)
+	edgeKeyExpr := "id(r)"
+	if it.reader.edgeKeyProperty != "" {
+		edgeKeyExpr = "r." + cypherBacktickIdent(it.reader.edgeKeyProperty)
+	}
+	fromKeyExpr := "id(a)"
+	toKeyExpr := "id(b)"
+	if it.reader.usePropertyNodeKey() {
+		propIdent := cypherBacktickIdent(it.reader.nodeKeyProperty)
+		fromKeyExpr = "a." + propIdent
+		toKeyExpr = "b." + propIdent
+	}
+
+	session := it.reader.driver.NewSession(ctx, neo4j.SessionConfig{
+		DatabaseName: it.reader.database,
+		AccessMode:   neo4j.AccessModeRead,
+	})
+	defer session.Close(ctx)
+
+	var typeCount int64
+	cntRes, err := session.Run(ctx, "MATCH ()-[r:"+etIdent+"]->() RETURN count(r) AS c", nil)
+	if err != nil {
+		return false, false, nil
+	}
+	if cntRes.Next(ctx) {
+		if rawC, ok := cntRes.Record().Get("c"); ok {
+			typeCount, _ = asInt64(rawC)
+		}
+	}
+	if cntRes.Err() != nil {
+		return false, false, nil
+	}
+	if typeCount == 0 {
+		return false, true, nil
+	}
+	if typeCount < neo4jParallelMinSpan {
+		return false, false, nil
+	}
+
+	var minCypher string
+	var minParams map[string]any
+	if it.lastID != nil {
+		minCypher = "MATCH ()-[r:" + etIdent + "]->() WHERE " + edgeKeyExpr + " > $last_id RETURN " + edgeKeyExpr + " AS _k ORDER BY _k ASC LIMIT 1"
+		minParams = map[string]any{"last_id": it.lastID}
+	} else if it.reader.edgeKeyProperty != "" {
+		minCypher = "MATCH ()-[r:" + etIdent + "]->() WHERE " + edgeKeyExpr + " IS NOT NULL RETURN " + edgeKeyExpr + " AS _k ORDER BY _k ASC LIMIT 1"
+	} else {
+		minCypher = "MATCH ()-[r:" + etIdent + "]->() RETURN " + edgeKeyExpr + " AS _k ORDER BY _k ASC LIMIT 1"
+	}
+	minRes, err := session.Run(ctx, minCypher, minParams)
+	if err != nil {
+		return false, false, nil
+	}
+	if !minRes.Next(ctx) {
+		if minRes.Err() == nil {
+			return false, true, nil
+		}
+		return false, false, nil
+	}
+	rawMin, _ := minRes.Record().Get("_k")
+	if minRes.Err() != nil {
+		return false, false, nil
+	}
+	minInt, ok := asInt64(rawMin)
+	if !ok {
+		return false, false, nil
+	}
+
+	var maxCypher string
+	if it.reader.edgeKeyProperty != "" {
+		maxCypher = "MATCH ()-[r:" + etIdent + "]->() WHERE " + edgeKeyExpr + " IS NOT NULL RETURN " + edgeKeyExpr + " AS _k ORDER BY _k DESC LIMIT 1"
+	} else {
+		maxCypher = "MATCH ()-[r:" + etIdent + "]->() RETURN " + edgeKeyExpr + " AS _k ORDER BY _k DESC LIMIT 1"
+	}
+	maxRes, err := session.Run(ctx, maxCypher, nil)
+	if err != nil {
+		return false, false, nil
+	}
+	if !maxRes.Next(ctx) {
+		return false, false, nil
+	}
+	rawMax, _ := maxRes.Record().Get("_k")
+	if maxRes.Err() != nil {
+		return false, false, nil
+	}
+	maxInt, ok := asInt64(rawMax)
+	if !ok || maxInt < minInt {
+		return false, false, nil
+	}
+
+	span := maxInt - minInt + 1
+	if span < neo4jParallelMinSpan || span > typeCount*16 {
+		return false, false, nil
+	}
+
+	step := int64(neo4jParallelStep)
+	if int64(it.batchRows) > step {
+		step = int64(it.batchRows)
+	}
+	if span/step > 16384 {
+		step = span/16384 + 1
+	}
+
+	rangeCypher := "MATCH (a)-[r:" + etIdent + "]->(b) WHERE " + edgeKeyExpr + " >= $lo AND " + edgeKeyExpr + " <= $hi RETURN id(r) AS _internal_id, type(r) AS label, properties(r) AS props, " + edgeKeyExpr + " AS _key, " + fromKeyExpr + " AS _from_key, " + toKeyExpr + " AS _to_key ORDER BY _key ASC"
+	typeIdx := it.typeIndex
+	reader := it.reader
+
+	rangeCtx, rangeCancel := context.WithCancel(context.Background())
+	orderedCh := make(chan chan neo4jEdgeChunkResult, neo4jParallelWindow)
+	doneCh := make(chan struct{})
+
+	go func() {
+		defer close(doneCh)
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, neo4jParallelWorkers)
+
+		for lo := minInt; lo <= maxInt; {
+			hi := lo + step - 1
+			if hi > maxInt || hi < lo {
+				hi = maxInt
+			}
+			select {
+			case <-rangeCtx.Done():
+				lo = maxInt + 1
+				continue
+			case sem <- struct{}{}:
+			}
+
+			resCh := make(chan neo4jEdgeChunkResult, 1)
+			select {
+			case <-rangeCtx.Done():
+				<-sem
+				lo = maxInt + 1
+				continue
+			case orderedCh <- resCh:
+			}
+
+			chunkLo, chunkHi := lo, hi
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+
+				resCh <- fetchNeo4jEdgeRange(rangeCtx, reader, edgeType, typeIdx, rangeCypher, chunkLo, chunkHi)
+			}()
+
+			if hi == maxInt {
+				break
+			}
+			lo = hi + 1
+		}
+
+		wg.Wait()
+		close(orderedCh)
+	}()
+
+	it.orderedCh = orderedCh
+	it.rangeCancel = rangeCancel
+	it.rangeDone = doneCh
+	return true, false, nil
+}
+
+func fetchNeo4jEdgeRange(
+	ctx context.Context,
+	reader *Reader,
+	edgeType string,
+	typeIdx int,
+	rangeCypher string,
+	lo, hi int64,
+) neo4jEdgeChunkResult {
+	session := reader.driver.NewSession(ctx, neo4j.SessionConfig{
+		DatabaseName: reader.database,
+		AccessMode:   neo4j.AccessModeRead,
+	})
+	defer session.Close(ctx)
+
+	res, err := session.Run(ctx, rangeCypher, map[string]any{"lo": lo, "hi": hi})
+	if err != nil {
+		return neo4jEdgeChunkResult{err: fmt.Errorf("neo4j edge range query for type %q [%d..%d] failed: %w", edgeType, lo, hi, err)}
+	}
+
+	capHint := int(hi - lo + 1)
+	if capHint > neo4jParallelStep {
+		capHint = neo4jParallelStep
+	}
+	var out neo4jEdgeChunkResult
+	out.records = make([]model.EdgeRecord, 0, capHint)
+
+	for res.Next(ctx) {
+		rec := res.Record()
+		edgeRec, rawCursorVal, rawIntID, hasIntID, pErr := reader.parseEdgeRecordWithTypeIndex(rec, typeIdx, true)
+		if pErr != nil {
+			return neo4jEdgeChunkResult{err: pErr}
+		}
+		if hasIntID {
+			out.hasLastInt = true
+			out.lastInt = rawIntID
+		}
+		if rawCursorVal != nil {
+			out.lastCursor = rawCursorVal
+		}
+		out.records = append(out.records, edgeRec)
+	}
+	if err := res.Err(); err != nil {
+		return neo4jEdgeChunkResult{err: fmt.Errorf("neo4j edge range stream error for type %q [%d..%d]: %w", edgeType, lo, hi, err)}
+	}
+	return out
 }
 
 func (r *Reader) buildEdgeBatchQuery(hasLastInt bool, lastInt int64, lastPropVal any, batchRows int) (string, map[string]any, bool) {

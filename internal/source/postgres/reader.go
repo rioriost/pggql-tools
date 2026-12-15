@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,7 +26,13 @@ import (
 	"github.com/rioriost/pggql-tools/internal/source"
 )
 
-const defaultFetchRows = 4096
+const (
+	defaultFetchRows    = 4096
+	pgParallelMinSpan   = 50000
+	pgParallelStep      = 100000
+	pgParallelWorkers   = 8
+	pgParallelWindow    = 16
+)
 
 var simpleTableRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$`)
 
@@ -139,7 +146,7 @@ func NewReader(ctx context.Context, cfg config.PostgresConfig, opts ...Option) (
 		deduplicateLabels: ro.deduplicateLabels,
 	}
 	if r.pool == nil && r.dsn != "" {
-		pool, err := pgxpool.New(ctx, r.dsn)
+		pool, err := newPostgresPool(ctx, r.dsn)
 		if err != nil {
 			return nil, fmt.Errorf("create postgres pool: %w", err)
 		}
@@ -147,6 +154,17 @@ func NewReader(ctx context.Context, cfg config.PostgresConfig, opts ...Option) (
 		r.ownsPool = true
 	}
 	return r, nil
+}
+
+func newPostgresPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if poolCfg.MaxConns < 16 {
+		poolCfg.MaxConns = 16
+	}
+	return pgxpool.NewWithConfig(ctx, poolCfg)
 }
 
 func NewReaderWithDSN(ctx context.Context, dsn string, cfg config.PostgresConfig) (*Reader, error) {
@@ -177,7 +195,7 @@ func (r *Reader) ensurePool(ctx context.Context) (*pgxpool.Pool, error) {
 	if dsn == "" {
 		return nil, errors.New("postgres source DSN is not configured")
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := newPostgresPool(ctx, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("connect postgres source: %w", err)
 	}
@@ -264,11 +282,15 @@ func (r *Reader) OpenNodes(ctx context.Context, cursor *model.Cursor) (source.No
 		return nil, fmt.Errorf("begin postgres node tx: %w", err)
 	}
 
+	var snapshotID string
+	_ = tx.QueryRow(ctx, "SELECT pg_catalog.pg_export_snapshot()").Scan(&snapshotID)
+
 	res := parsePostgresCursor(cursor)
 	return &pgNodeIterator{
 		reader:      r,
 		conn:        conn,
 		tx:          tx,
+		snapshotID:  snapshotID,
 		fileIndex:   res.fileIndex,
 		resumeState: res,
 	}, nil
@@ -292,11 +314,15 @@ func (r *Reader) OpenEdges(ctx context.Context, cursor *model.Cursor) (source.Ed
 		return nil, fmt.Errorf("begin postgres edge tx: %w", err)
 	}
 
+	var snapshotID string
+	_ = tx.QueryRow(ctx, "SELECT pg_catalog.pg_export_snapshot()").Scan(&snapshotID)
+
 	res := parsePostgresCursor(cursor)
 	return &pgEdgeIterator{
 		reader:      r,
 		conn:        conn,
 		tx:          tx,
+		snapshotID:  snapshotID,
 		fileIndex:   res.fileIndex,
 		resumeState: res,
 	}, nil
@@ -378,17 +404,415 @@ func (st pgResumeState) shouldSkip(fileIndex int, rowNumber int64, key model.Key
 	return false
 }
 
+type pgNodeEntry struct {
+	rec       model.NodeRecord
+	rawKeyStr string
+}
+
+type pgNodeChunkResult struct {
+	entries []pgNodeEntry
+	err     error
+}
+
+type pgEdgeEntry struct {
+	rec       model.EdgeRecord
+	rawKeyStr string
+}
+
+type pgEdgeChunkResult struct {
+	entries []pgEdgeEntry
+	err     error
+}
+
+type pgPropBinding struct {
+	propName     string
+	colIdx       int
+	typeOverride string
+}
+
+func compilePropBindings(
+	fields []pgconn.FieldDescription,
+	colMap map[string]int,
+	reserved map[string]bool,
+	configured map[string]string,
+) ([]pgPropBinding, error) {
+	bindings := make([]pgPropBinding, 0, len(fields))
+	handledCols := make(map[string]bool, len(configured))
+
+	if len(configured) > 0 {
+		keys := make([]string, 0, len(configured))
+		for k := range configured {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+
+		for _, key := range keys {
+			target := configured[key]
+			if reserved[key] && isTypeKeyword(target) {
+				continue
+			}
+			var propName, colName, typeOverride string
+			if _, keyIsCol := colMap[key]; keyIsCol && isTypeKeyword(target) {
+				propName = key
+				colName = key
+				typeOverride = target
+			} else if _, targetIsCol := colMap[target]; targetIsCol {
+				propName = key
+				colName = target
+			} else if isTypeKeyword(target) {
+				return nil, fmt.Errorf("configured column %q not found in query result", key)
+			} else {
+				return nil, fmt.Errorf("property %q references missing column %q", key, target)
+			}
+
+			if err := model.ValidateIdentifier(propName); err != nil {
+				return nil, fmt.Errorf("invalid property name %q: %w", propName, err)
+			}
+			handledCols[colName] = true
+			bindings = append(bindings, pgPropBinding{
+				propName:     propName,
+				colIdx:       colMap[colName],
+				typeOverride: typeOverride,
+			})
+		}
+	}
+
+	for idx, fd := range fields {
+		colName := fd.Name
+		if reserved[colName] || handledCols[colName] {
+			continue
+		}
+		if err := model.ValidateIdentifier(colName); err != nil {
+			return nil, fmt.Errorf("invalid column identifier %q: %w", colName, err)
+		}
+		bindings = append(bindings, pgPropBinding{
+			propName: colName,
+			colIdx:   idx,
+		})
+	}
+	return bindings, nil
+}
+
+func evalPropBindings(bindings []pgPropBinding, vals []any) (map[string]model.Value, error) {
+	props := make(map[string]model.Value, len(bindings))
+	for _, b := range bindings {
+		val, ok, err := ConvertPostgresValue(vals[b.colIdx], b.typeOverride)
+		if err != nil {
+			if b.typeOverride != "" || b.propName != "" {
+				return nil, fmt.Errorf("property %q: %w", b.propName, err)
+			}
+			return nil, err
+		}
+		if ok {
+			props[b.propName] = val
+		}
+	}
+	return props, nil
+}
+
+type compiledNodeDecoder struct {
+	spec         config.PostgresNodeMapping
+	keyIdx       int
+	keyOverride  string
+	lblIdx       int
+	staticLabels []string
+	dedup        bool
+	bindings     []pgPropBinding
+}
+
+func compileNodeDecoder(fields []pgconn.FieldDescription, spec config.PostgresNodeMapping, dedup bool) (*compiledNodeDecoder, error) {
+	colMap := make(map[string]int, len(fields))
+	for i, fd := range fields {
+		colMap[fd.Name] = i
+	}
+	keyIdx, ok := colMap[spec.KeyColumn]
+	if !ok {
+		return nil, fmt.Errorf("keyColumn %q not found in query result", spec.KeyColumn)
+	}
+	lblIdx := -1
+	if spec.LabelsColumn != "" {
+		idx, ok := colMap[spec.LabelsColumn]
+		if !ok {
+			return nil, fmt.Errorf("labelsColumn %q not found in query result", spec.LabelsColumn)
+		}
+		lblIdx = idx
+	}
+	var staticLabels []string
+	if lblIdx < 0 {
+		var err error
+		staticLabels, err = model.NormalizeNodeLabels(spec.Labels, dedup)
+		if err != nil {
+			return nil, err
+		}
+	}
+	reserved := map[string]bool{spec.KeyColumn: true}
+	if spec.LabelsColumn != "" {
+		reserved[spec.LabelsColumn] = true
+	}
+	bindings, err := compilePropBindings(fields, colMap, reserved, spec.Properties)
+	if err != nil {
+		return nil, err
+	}
+	return &compiledNodeDecoder{
+		spec:         spec,
+		keyIdx:       keyIdx,
+		keyOverride:  spec.Properties[spec.KeyColumn],
+		lblIdx:       lblIdx,
+		staticLabels: staticLabels,
+		dedup:        dedup,
+		bindings:     bindings,
+	}, nil
+}
+
+func (d *compiledNodeDecoder) decode(vals []any) (model.NodeRecord, string, error) {
+	key, rawKeyStr, err := convertKeyColumn(model.KindNode, d.spec.Scope, vals[d.keyIdx], d.keyOverride)
+	if err != nil {
+		return model.NodeRecord{}, "", fmt.Errorf("keyColumn %q: %w", d.spec.KeyColumn, err)
+	}
+	labels := d.staticLabels
+	if d.lblIdx >= 0 {
+		dynLabels, err := extractDynamicLabels(vals[d.lblIdx])
+		if err != nil {
+			return model.NodeRecord{}, "", fmt.Errorf("labelsColumn %q: %w", d.spec.LabelsColumn, err)
+		}
+		rawLabels := make([]string, 0, len(d.spec.Labels)+len(dynLabels))
+		rawLabels = append(rawLabels, d.spec.Labels...)
+		rawLabels = append(rawLabels, dynLabels...)
+		labels, err = model.NormalizeNodeLabels(rawLabels, d.dedup)
+		if err != nil {
+			return model.NodeRecord{}, "", err
+		}
+	}
+	props, err := evalPropBindings(d.bindings, vals)
+	if err != nil {
+		return model.NodeRecord{}, "", err
+	}
+	if err := model.ValidateProperties(props); err != nil {
+		return model.NodeRecord{}, "", err
+	}
+	return model.NodeRecord{
+		Key:        key,
+		Labels:     labels,
+		Properties: props,
+	}, rawKeyStr, nil
+}
+
+type compiledEdgeDecoder struct {
+	spec         config.PostgresEdgeMapping
+	fromIdx      int
+	fromScope    string
+	fromOverride string
+	toIdx        int
+	toScope      string
+	toOverride   string
+	lblIdx       int
+	keyIdx       int
+	keyOverride  string
+	dirIdx       int
+	defaultDir   bool
+	bindings     []pgPropBinding
+}
+
+func compileEdgeDecoder(fields []pgconn.FieldDescription, spec config.PostgresEdgeMapping) (*compiledEdgeDecoder, error) {
+	colMap := make(map[string]int, len(fields))
+	for i, fd := range fields {
+		colMap[fd.Name] = i
+	}
+	fromIdx, ok := colMap[spec.FromColumn]
+	if !ok {
+		return nil, fmt.Errorf("fromColumn %q not found in query result", spec.FromColumn)
+	}
+	toIdx, ok := colMap[spec.ToColumn]
+	if !ok {
+		return nil, fmt.Errorf("toColumn %q not found in query result", spec.ToColumn)
+	}
+	lblIdx := -1
+	if spec.LabelColumn != "" {
+		idx, ok := colMap[spec.LabelColumn]
+		if !ok {
+			return nil, fmt.Errorf("labelColumn %q not found in query result", spec.LabelColumn)
+		}
+		lblIdx = idx
+	} else if err := model.ValidateIdentifier(spec.Label); err != nil {
+		return nil, fmt.Errorf("invalid edge label %q: %w", spec.Label, err)
+	}
+	keyIdx := -1
+	if spec.KeyColumn != "" {
+		idx, ok := colMap[spec.KeyColumn]
+		if !ok {
+			return nil, fmt.Errorf("keyColumn %q not found in query result", spec.KeyColumn)
+		}
+		keyIdx = idx
+	}
+	dirIdx := -1
+	if spec.DirectedColumn != "" {
+		idx, ok := colMap[spec.DirectedColumn]
+		if !ok {
+			return nil, fmt.Errorf("directedColumn %q not found in query result", spec.DirectedColumn)
+		}
+		dirIdx = idx
+	}
+	fromScope := spec.FromScope
+	if fromScope == "" {
+		fromScope = spec.Scope
+	}
+	toScope := spec.ToScope
+	if toScope == "" {
+		toScope = spec.Scope
+	}
+	defaultDir := true
+	if spec.Directed != nil {
+		defaultDir = *spec.Directed
+	}
+	reserved := map[string]bool{
+		spec.FromColumn: true,
+		spec.ToColumn:   true,
+	}
+	if spec.KeyColumn != "" {
+		reserved[spec.KeyColumn] = true
+	}
+	if spec.LabelColumn != "" {
+		reserved[spec.LabelColumn] = true
+	}
+	if spec.DirectedColumn != "" {
+		reserved[spec.DirectedColumn] = true
+	}
+	bindings, err := compilePropBindings(fields, colMap, reserved, spec.Properties)
+	if err != nil {
+		return nil, err
+	}
+	return &compiledEdgeDecoder{
+		spec:         spec,
+		fromIdx:      fromIdx,
+		fromScope:    fromScope,
+		fromOverride: spec.Properties[spec.FromColumn],
+		toIdx:        toIdx,
+		toScope:      toScope,
+		toOverride:   spec.Properties[spec.ToColumn],
+		lblIdx:       lblIdx,
+		keyIdx:       keyIdx,
+		keyOverride:  spec.Properties[spec.KeyColumn],
+		dirIdx:       dirIdx,
+		defaultDir:   defaultDir,
+		bindings:     bindings,
+	}, nil
+}
+
+func (d *compiledEdgeDecoder) decode(vals []any, fileIndex int, rowNumber int64) (model.EdgeRecord, string, error) {
+	fromKey, rawFromStr, err := convertKeyColumn(model.KindNode, d.fromScope, vals[d.fromIdx], d.fromOverride)
+	if err != nil {
+		return model.EdgeRecord{}, "", fmt.Errorf("fromColumn %q: %w", d.spec.FromColumn, err)
+	}
+	toKey, rawToStr, err := convertKeyColumn(model.KindNode, d.toScope, vals[d.toIdx], d.toOverride)
+	if err != nil {
+		return model.EdgeRecord{}, "", fmt.Errorf("toColumn %q: %w", d.spec.ToColumn, err)
+	}
+	label := d.spec.Label
+	if d.lblIdx >= 0 {
+		if vals[d.lblIdx] != nil {
+			s := strings.TrimSpace(fmt.Sprint(vals[d.lblIdx]))
+			if s != "" {
+				label = s
+			}
+		}
+		if err := model.ValidateIdentifier(label); err != nil {
+			return model.EdgeRecord{}, "", fmt.Errorf("invalid edge label %q: %w", label, err)
+		}
+	}
+	var edgeKey model.Key
+	var rawKeyStr string
+	if d.keyIdx >= 0 && vals[d.keyIdx] != nil {
+		edgeKey, rawKeyStr, err = convertKeyColumn(model.KindEdge, d.spec.Scope, vals[d.keyIdx], d.keyOverride)
+		if err != nil {
+			return model.EdgeRecord{}, "", fmt.Errorf("keyColumn %q: %w", d.spec.KeyColumn, err)
+		}
+	}
+	if rawKeyStr == "" {
+		rawKeyStr = fmt.Sprintf("%s:%s->%s:%s:%s:%d:%d",
+			d.fromScope, rawFromStr, d.toScope, rawToStr, label, fileIndex, rowNumber)
+		edgeKey = model.NewUTF8Key(model.KindEdge, d.spec.Scope, rawKeyStr)
+	}
+	directed := d.defaultDir
+	if d.dirIdx >= 0 && vals[d.dirIdx] != nil {
+		switch b := vals[d.dirIdx].(type) {
+		case bool:
+			directed = b
+		case string:
+			parsed, err := strconv.ParseBool(strings.TrimSpace(b))
+			if err != nil {
+				return model.EdgeRecord{}, "", fmt.Errorf("invalid directed boolean %q: %w", b, err)
+			}
+			directed = parsed
+		default:
+			return model.EdgeRecord{}, "", fmt.Errorf("unsupported directedColumn type %T", vals[d.dirIdx])
+		}
+	}
+	props, err := evalPropBindings(d.bindings, vals)
+	if err != nil {
+		return model.EdgeRecord{}, "", err
+	}
+	if err := model.ValidateProperties(props); err != nil {
+		return model.EdgeRecord{}, "", err
+	}
+	return model.EdgeRecord{
+		Key:        edgeKey,
+		FromKey:    fromKey,
+		ToKey:      toKey,
+		Label:      label,
+		Directed:   directed,
+		Properties: props,
+	}, rawKeyStr, nil
+}
+
+func pgScalarInt64(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case int64:
+		return v, true
+	case int32:
+		return int64(v), true
+	case int16:
+		return int64(v), true
+	case int8:
+		return int64(v), true
+	case int:
+		return int64(v), true
+	default:
+		return 0, false
+	}
+}
+
 type pgNodeIterator struct {
 	reader      *Reader
 	conn        *pgxpool.Conn
 	tx          pgx.Tx
+	snapshotID  string
 	fileIndex   int
 	rowNumber   int64
 	resumeState pgResumeState
 
-	rows   pgx.Rows
-	fields []pgconn.FieldDescription
-	closed bool
+	rows        pgx.Rows
+	fields      []pgconn.FieldDescription
+	decoder     *compiledNodeDecoder
+	buf         []pgNodeEntry
+	bufIdx      int
+	orderedCh   <-chan chan pgNodeChunkResult
+	rangeCancel context.CancelFunc
+	rangeDone   <-chan struct{}
+	closed      bool
+}
+
+func (it *pgNodeIterator) closeRangeStream() {
+	if it.rangeCancel != nil {
+		it.rangeCancel()
+		it.rangeCancel = nil
+	}
+	if it.rangeDone != nil {
+		<-it.rangeDone
+		it.rangeDone = nil
+	}
+	it.orderedCh = nil
+	it.buf = nil
+	it.bufIdx = 0
 }
 
 func (it *pgNodeIterator) Next(ctx context.Context) (model.NodeRecord, bool, error) {
@@ -399,9 +823,64 @@ func (it *pgNodeIterator) Next(ctx context.Context) (model.NodeRecord, bool, err
 		if err := ctx.Err(); err != nil {
 			return model.NodeRecord{}, false, err
 		}
+		if it.orderedCh != nil {
+			for it.bufIdx >= len(it.buf) {
+				var (
+					resCh chan pgNodeChunkResult
+					ok    bool
+				)
+				select {
+				case <-ctx.Done():
+					return model.NodeRecord{}, false, ctx.Err()
+				case resCh, ok = <-it.orderedCh:
+				}
+				if !ok {
+					it.closeRangeStream()
+					it.fileIndex++
+					it.rowNumber = 0
+					break
+				}
+				var chunk pgNodeChunkResult
+				select {
+				case <-ctx.Done():
+					return model.NodeRecord{}, false, ctx.Err()
+				case chunk = <-resCh:
+				}
+				if chunk.err != nil {
+					it.closeRangeStream()
+					return model.NodeRecord{}, false, chunk.err
+				}
+				it.buf = chunk.entries
+				it.bufIdx = 0
+			}
+			if it.orderedCh == nil {
+				continue
+			}
+			entry := it.buf[it.bufIdx]
+			it.bufIdx++
+			it.rowNumber++
+			entry.rec.Cursor = buildPostgresCursor(it.reader.snapshot, model.PhaseNodes, it.fileIndex, it.rowNumber, entry.rec.Key, entry.rawKeyStr)
+			if it.resumeState.shouldSkip(it.fileIndex, it.rowNumber, entry.rec.Key, entry.rawKeyStr) {
+				continue
+			}
+			return entry.rec, true, nil
+		}
+
 		if it.rows == nil {
 			if it.fileIndex >= len(it.reader.cfg.Nodes) {
 				return model.NodeRecord{}, false, nil
+			}
+			started, empty, err := it.tryStartRangeStream(ctx)
+			if err != nil {
+				return model.NodeRecord{}, false, err
+			}
+			if empty {
+				it.fileIndex++
+				it.rowNumber = 0
+				continue
+			}
+			if started {
+				continue
 			}
 			if err := it.openCurrentQuery(ctx); err != nil {
 				return model.NodeRecord{}, false, err
@@ -412,6 +891,7 @@ func (it *pgNodeIterator) Next(ctx context.Context) (model.NodeRecord, bool, err
 			err := it.rows.Err()
 			it.rows.Close()
 			it.rows = nil
+			it.decoder = nil
 			if err != nil {
 				return model.NodeRecord{}, false, fmt.Errorf("iterate postgres node query[%d]: %w", it.fileIndex, err)
 			}
@@ -438,6 +918,208 @@ func (it *pgNodeIterator) Next(ctx context.Context) (model.NodeRecord, bool, err
 	}
 }
 
+func (it *pgNodeIterator) tryStartRangeStream(ctx context.Context) (started bool, empty bool, err error) {
+	spec := it.reader.cfg.Nodes[it.fileIndex]
+	if it.snapshotID == "" || it.reader.pool == nil || !canKeysetSeekQuery(spec.Query, spec.KeyColumn) {
+		return false, false, nil
+	}
+	if strings.TrimSpace(spec.Properties[spec.KeyColumn]) != "" {
+		return false, false, nil
+	}
+
+	base := normalizeSubquery(spec.Query)
+	colIdent := quoteIdent(spec.KeyColumn)
+
+	var dummy int
+	nullSQL := fmt.Sprintf("SELECT 1 FROM (%s) AS _pggql_src WHERE _pggql_src.%s IS NULL LIMIT 1", base, colIdent)
+	if qErr := it.tx.QueryRow(ctx, nullSQL).Scan(&dummy); qErr == nil {
+		return false, false, nil
+	} else if !errors.Is(qErr, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+
+	canSeek := it.resumeState.hasCursor &&
+		it.fileIndex == it.resumeState.fileIndex &&
+		it.resumeState.hasLastKey
+
+	var rawMin any
+	if canSeek {
+		minSQL := fmt.Sprintf("SELECT _pggql_src.%s FROM (%s) AS _pggql_src WHERE _pggql_src.%s > $1 ORDER BY _pggql_src.%s ASC LIMIT 1", colIdent, base, colIdent, colIdent)
+		if qErr := it.tx.QueryRow(ctx, minSQL, it.resumeState.lastKey).Scan(&rawMin); qErr != nil {
+			if errors.Is(qErr, pgx.ErrNoRows) {
+				return false, true, nil
+			}
+			return false, false, nil
+		}
+	} else {
+		minSQL := fmt.Sprintf("SELECT _pggql_src.%s FROM (%s) AS _pggql_src ORDER BY _pggql_src.%s ASC LIMIT 1", colIdent, base, colIdent)
+		if qErr := it.tx.QueryRow(ctx, minSQL).Scan(&rawMin); qErr != nil {
+			if errors.Is(qErr, pgx.ErrNoRows) {
+				return false, true, nil
+			}
+			return false, false, nil
+		}
+	}
+	minID, ok := pgScalarInt64(rawMin)
+	if !ok {
+		return false, false, nil
+	}
+
+	var rawMax any
+	maxSQL := fmt.Sprintf("SELECT _pggql_src.%s FROM (%s) AS _pggql_src ORDER BY _pggql_src.%s DESC LIMIT 1", colIdent, base, colIdent)
+	if qErr := it.tx.QueryRow(ctx, maxSQL).Scan(&rawMax); qErr != nil {
+		if errors.Is(qErr, pgx.ErrNoRows) {
+			return false, true, nil
+		}
+		return false, false, nil
+	}
+	maxID, ok := pgScalarInt64(rawMax)
+	if !ok || maxID < minID {
+		return false, false, nil
+	}
+	span := maxID - minID + 1
+	if span < pgParallelMinSpan || span > 2_000_000_000 {
+		return false, false, nil
+	}
+
+	if canSeek {
+		it.rowNumber = it.resumeState.rowOffset
+	} else {
+		it.rowNumber = 0
+	}
+
+	step := int64(pgParallelStep)
+	if span/step > 8192 {
+		step = span/8192 + 1
+	}
+
+	snapSQL := fmt.Sprintf("SET TRANSACTION SNAPSHOT '%s'", strings.ReplaceAll(it.snapshotID, "'", "''"))
+	rangeSQL := fmt.Sprintf(
+		"SELECT * FROM (%s) AS _pggql_src WHERE _pggql_src.%s >= $1 AND _pggql_src.%s <= $2 ORDER BY _pggql_src.%s ASC",
+		base, colIdent, colIdent, colIdent,
+	)
+	dedup := it.reader.deduplicateLabels
+	fileIdx := it.fileIndex
+	pool := it.reader.pool
+
+	rangeCtx, rangeCancel := context.WithCancel(context.Background())
+	orderedCh := make(chan chan pgNodeChunkResult, pgParallelWindow)
+	doneCh := make(chan struct{})
+
+	go func() {
+		defer close(doneCh)
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, pgParallelWorkers)
+
+		for lo := minID; lo <= maxID; {
+			hi := lo + step - 1
+			if hi > maxID || hi < lo {
+				hi = maxID
+			}
+			select {
+			case <-rangeCtx.Done():
+				lo = maxID + 1
+				continue
+			case sem <- struct{}{}:
+			}
+
+			resCh := make(chan pgNodeChunkResult, 1)
+			select {
+			case <-rangeCtx.Done():
+				<-sem
+				lo = maxID + 1
+				continue
+			case orderedCh <- resCh:
+			}
+
+			chunkLo, chunkHi := lo, hi
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+
+				entries, wErr := fetchPGNodeRange(rangeCtx, pool, snapSQL, rangeSQL, spec, dedup, fileIdx, chunkLo, chunkHi)
+				resCh <- pgNodeChunkResult{entries: entries, err: wErr}
+			}()
+
+			if hi == maxID {
+				break
+			}
+			lo = hi + 1
+		}
+
+		wg.Wait()
+		close(orderedCh)
+	}()
+
+	it.orderedCh = orderedCh
+	it.rangeCancel = rangeCancel
+	it.rangeDone = doneCh
+	return true, false, nil
+}
+
+func fetchPGNodeRange(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	snapSQL string,
+	rangeSQL string,
+	spec config.PostgresNodeMapping,
+	dedup bool,
+	fileIdx int,
+	lo, hi int64,
+) ([]pgNodeEntry, error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("acquire postgres node range worker conn: %w", err)
+	}
+	defer conn.Release()
+
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("begin postgres node range worker tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	if _, err := tx.Exec(ctx, snapSQL); err != nil {
+		return nil, fmt.Errorf("set postgres node worker snapshot: %w", err)
+	}
+
+	rows, err := tx.Query(ctx, rangeSQL, lo, hi)
+	if err != nil {
+		return nil, fmt.Errorf("query postgres node mapping[%d] range [%d..%d]: %w", fileIdx, lo, hi, err)
+	}
+	defer rows.Close()
+
+	dec, err := compileNodeDecoder(rows.FieldDescriptions(), spec, dedup)
+	if err != nil {
+		return nil, fmt.Errorf("postgres node mapping[%d]: %w", fileIdx, err)
+	}
+
+	capHint := int(hi - lo + 1)
+	if capHint > pgParallelStep {
+		capHint = pgParallelStep
+	}
+	out := make([]pgNodeEntry, 0, capHint)
+	for rows.Next() {
+		vals, err := rows.Values()
+		if err != nil {
+			return nil, fmt.Errorf("read postgres node row in mapping[%d]: %w", fileIdx, err)
+		}
+		rec, rawKeyStr, err := dec.decode(vals)
+		if err != nil {
+			return nil, fmt.Errorf("postgres node mapping[%d]: %w", fileIdx, err)
+		}
+		out = append(out, pgNodeEntry{rec: rec, rawKeyStr: rawKeyStr})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate postgres node mapping[%d] range [%d..%d]: %w", fileIdx, lo, hi, err)
+	}
+	return out, nil
+}
+
 func (it *pgNodeIterator) openCurrentQuery(ctx context.Context) error {
 	spec := it.reader.cfg.Nodes[it.fileIndex]
 	canSeek := it.resumeState.hasCursor &&
@@ -461,6 +1143,7 @@ func (it *pgNodeIterator) openCurrentQuery(ctx context.Context) error {
 	}
 	it.rows = rows
 	it.fields = rows.FieldDescriptions()
+	it.decoder = nil
 	if canSeek {
 		it.rowNumber = it.resumeState.rowOffset
 	} else {
@@ -470,63 +1153,19 @@ func (it *pgNodeIterator) openCurrentQuery(ctx context.Context) error {
 }
 
 func (it *pgNodeIterator) buildNodeRecord(vals []any) (model.NodeRecord, string, error) {
-	spec := it.reader.cfg.Nodes[it.fileIndex]
-	colMap := make(map[string]int, len(it.fields))
-	for i, fd := range it.fields {
-		colMap[fd.Name] = i
-	}
-
-	keyIdx, ok := colMap[spec.KeyColumn]
-	if !ok {
-		return model.NodeRecord{}, "", fmt.Errorf("keyColumn %q not found in query result", spec.KeyColumn)
-	}
-	key, rawKeyStr, err := convertKeyColumn(model.KindNode, spec.Scope, vals[keyIdx], spec.Properties[spec.KeyColumn])
-	if err != nil {
-		return model.NodeRecord{}, "", fmt.Errorf("keyColumn %q: %w", spec.KeyColumn, err)
-	}
-
-	var rawLabels []string
-	if len(spec.Labels) > 0 {
-		rawLabels = append(rawLabels, spec.Labels...)
-	}
-	if spec.LabelsColumn != "" {
-		lblIdx, ok := colMap[spec.LabelsColumn]
-		if !ok {
-			return model.NodeRecord{}, "", fmt.Errorf("labelsColumn %q not found in query result", spec.LabelsColumn)
-		}
-		dynLabels, err := extractDynamicLabels(vals[lblIdx])
+	if it.decoder == nil {
+		dec, err := compileNodeDecoder(it.fields, it.reader.cfg.Nodes[it.fileIndex], it.reader.deduplicateLabels)
 		if err != nil {
-			return model.NodeRecord{}, "", fmt.Errorf("labelsColumn %q: %w", spec.LabelsColumn, err)
+			return model.NodeRecord{}, "", err
 		}
-		rawLabels = append(rawLabels, dynLabels...)
+		it.decoder = dec
 	}
-	labels, err := model.NormalizeNodeLabels(rawLabels, it.reader.deduplicateLabels)
+	rec, rawKeyStr, err := it.decoder.decode(vals)
 	if err != nil {
 		return model.NodeRecord{}, "", err
 	}
-
-	reserved := map[string]bool{
-		spec.KeyColumn: true,
-	}
-	if spec.LabelsColumn != "" {
-		reserved[spec.LabelsColumn] = true
-	}
-
-	props, err := extractRowProperties(it.fields, vals, colMap, reserved, spec.Properties)
-	if err != nil {
-		return model.NodeRecord{}, "", err
-	}
-	if err := model.ValidateProperties(props); err != nil {
-		return model.NodeRecord{}, "", err
-	}
-
-	cursor := buildPostgresCursor(it.reader.snapshot, model.PhaseNodes, it.fileIndex, it.rowNumber, key, rawKeyStr)
-	return model.NodeRecord{
-		Key:        key,
-		Labels:     labels,
-		Properties: props,
-		Cursor:     cursor,
-	}, rawKeyStr, nil
+	rec.Cursor = buildPostgresCursor(it.reader.snapshot, model.PhaseNodes, it.fileIndex, it.rowNumber, rec.Key, rawKeyStr)
+	return rec, rawKeyStr, nil
 }
 
 func (it *pgNodeIterator) Close() error {
@@ -534,6 +1173,7 @@ func (it *pgNodeIterator) Close() error {
 		return nil
 	}
 	it.closed = true
+	it.closeRangeStream()
 	if it.rows != nil {
 		it.rows.Close()
 		it.rows = nil
@@ -553,13 +1193,34 @@ type pgEdgeIterator struct {
 	reader      *Reader
 	conn        *pgxpool.Conn
 	tx          pgx.Tx
+	snapshotID  string
 	fileIndex   int
 	rowNumber   int64
 	resumeState pgResumeState
 
-	rows   pgx.Rows
-	fields []pgconn.FieldDescription
-	closed bool
+	rows        pgx.Rows
+	fields      []pgconn.FieldDescription
+	decoder     *compiledEdgeDecoder
+	buf         []pgEdgeEntry
+	bufIdx      int
+	orderedCh   <-chan chan pgEdgeChunkResult
+	rangeCancel context.CancelFunc
+	rangeDone   <-chan struct{}
+	closed      bool
+}
+
+func (it *pgEdgeIterator) closeRangeStream() {
+	if it.rangeCancel != nil {
+		it.rangeCancel()
+		it.rangeCancel = nil
+	}
+	if it.rangeDone != nil {
+		<-it.rangeDone
+		it.rangeDone = nil
+	}
+	it.orderedCh = nil
+	it.buf = nil
+	it.bufIdx = 0
 }
 
 func (it *pgEdgeIterator) Next(ctx context.Context) (model.EdgeRecord, bool, error) {
@@ -570,9 +1231,64 @@ func (it *pgEdgeIterator) Next(ctx context.Context) (model.EdgeRecord, bool, err
 		if err := ctx.Err(); err != nil {
 			return model.EdgeRecord{}, false, err
 		}
+		if it.orderedCh != nil {
+			for it.bufIdx >= len(it.buf) {
+				var (
+					resCh chan pgEdgeChunkResult
+					ok    bool
+				)
+				select {
+				case <-ctx.Done():
+					return model.EdgeRecord{}, false, ctx.Err()
+				case resCh, ok = <-it.orderedCh:
+				}
+				if !ok {
+					it.closeRangeStream()
+					it.fileIndex++
+					it.rowNumber = 0
+					break
+				}
+				var chunk pgEdgeChunkResult
+				select {
+				case <-ctx.Done():
+					return model.EdgeRecord{}, false, ctx.Err()
+				case chunk = <-resCh:
+				}
+				if chunk.err != nil {
+					it.closeRangeStream()
+					return model.EdgeRecord{}, false, chunk.err
+				}
+				it.buf = chunk.entries
+				it.bufIdx = 0
+			}
+			if it.orderedCh == nil {
+				continue
+			}
+			entry := it.buf[it.bufIdx]
+			it.bufIdx++
+			it.rowNumber++
+			entry.rec.Cursor = buildPostgresCursor(it.reader.snapshot, model.PhaseEdges, it.fileIndex, it.rowNumber, entry.rec.Key, entry.rawKeyStr)
+			if it.resumeState.shouldSkip(it.fileIndex, it.rowNumber, entry.rec.Key, entry.rawKeyStr) {
+				continue
+			}
+			return entry.rec, true, nil
+		}
+
 		if it.rows == nil {
 			if it.fileIndex >= len(it.reader.cfg.Edges) {
 				return model.EdgeRecord{}, false, nil
+			}
+			started, empty, err := it.tryStartRangeStream(ctx)
+			if err != nil {
+				return model.EdgeRecord{}, false, err
+			}
+			if empty {
+				it.fileIndex++
+				it.rowNumber = 0
+				continue
+			}
+			if started {
+				continue
 			}
 			if err := it.openCurrentQuery(ctx); err != nil {
 				return model.EdgeRecord{}, false, err
@@ -583,6 +1299,7 @@ func (it *pgEdgeIterator) Next(ctx context.Context) (model.EdgeRecord, bool, err
 			err := it.rows.Err()
 			it.rows.Close()
 			it.rows = nil
+			it.decoder = nil
 			if err != nil {
 				return model.EdgeRecord{}, false, fmt.Errorf("iterate postgres edge query[%d]: %w", it.fileIndex, err)
 			}
@@ -609,6 +1326,206 @@ func (it *pgEdgeIterator) Next(ctx context.Context) (model.EdgeRecord, bool, err
 	}
 }
 
+func (it *pgEdgeIterator) tryStartRangeStream(ctx context.Context) (started bool, empty bool, err error) {
+	spec := it.reader.cfg.Edges[it.fileIndex]
+	if it.snapshotID == "" || it.reader.pool == nil || !canKeysetSeekQuery(spec.Query, spec.KeyColumn) {
+		return false, false, nil
+	}
+	if strings.TrimSpace(spec.Properties[spec.KeyColumn]) != "" {
+		return false, false, nil
+	}
+
+	base := normalizeSubquery(spec.Query)
+	colIdent := quoteIdent(spec.KeyColumn)
+
+	var dummy int
+	nullSQL := fmt.Sprintf("SELECT 1 FROM (%s) AS _pggql_src WHERE _pggql_src.%s IS NULL LIMIT 1", base, colIdent)
+	if qErr := it.tx.QueryRow(ctx, nullSQL).Scan(&dummy); qErr == nil {
+		return false, false, nil
+	} else if !errors.Is(qErr, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+
+	canSeek := it.resumeState.hasCursor &&
+		it.fileIndex == it.resumeState.fileIndex &&
+		it.resumeState.hasLastKey
+
+	var rawMin any
+	if canSeek {
+		minSQL := fmt.Sprintf("SELECT _pggql_src.%s FROM (%s) AS _pggql_src WHERE _pggql_src.%s > $1 ORDER BY _pggql_src.%s ASC LIMIT 1", colIdent, base, colIdent, colIdent)
+		if qErr := it.tx.QueryRow(ctx, minSQL, it.resumeState.lastKey).Scan(&rawMin); qErr != nil {
+			if errors.Is(qErr, pgx.ErrNoRows) {
+				return false, true, nil
+			}
+			return false, false, nil
+		}
+	} else {
+		minSQL := fmt.Sprintf("SELECT _pggql_src.%s FROM (%s) AS _pggql_src ORDER BY _pggql_src.%s ASC LIMIT 1", colIdent, base, colIdent)
+		if qErr := it.tx.QueryRow(ctx, minSQL).Scan(&rawMin); qErr != nil {
+			if errors.Is(qErr, pgx.ErrNoRows) {
+				return false, true, nil
+			}
+			return false, false, nil
+		}
+	}
+	minID, ok := pgScalarInt64(rawMin)
+	if !ok {
+		return false, false, nil
+	}
+
+	var rawMax any
+	maxSQL := fmt.Sprintf("SELECT _pggql_src.%s FROM (%s) AS _pggql_src ORDER BY _pggql_src.%s DESC LIMIT 1", colIdent, base, colIdent)
+	if qErr := it.tx.QueryRow(ctx, maxSQL).Scan(&rawMax); qErr != nil {
+		if errors.Is(qErr, pgx.ErrNoRows) {
+			return false, true, nil
+		}
+		return false, false, nil
+	}
+	maxID, ok := pgScalarInt64(rawMax)
+	if !ok || maxID < minID {
+		return false, false, nil
+	}
+	span := maxID - minID + 1
+	if span < pgParallelMinSpan || span > 2_000_000_000 {
+		return false, false, nil
+	}
+
+	if canSeek {
+		it.rowNumber = it.resumeState.rowOffset
+	} else {
+		it.rowNumber = 0
+	}
+
+	step := int64(pgParallelStep)
+	if span/step > 16384 {
+		step = span/16384 + 1
+	}
+
+	snapSQL := fmt.Sprintf("SET TRANSACTION SNAPSHOT '%s'", strings.ReplaceAll(it.snapshotID, "'", "''"))
+	rangeSQL := fmt.Sprintf(
+		"SELECT * FROM (%s) AS _pggql_src WHERE _pggql_src.%s >= $1 AND _pggql_src.%s <= $2 ORDER BY _pggql_src.%s ASC",
+		base, colIdent, colIdent, colIdent,
+	)
+	fileIdx := it.fileIndex
+	pool := it.reader.pool
+
+	rangeCtx, rangeCancel := context.WithCancel(context.Background())
+	orderedCh := make(chan chan pgEdgeChunkResult, pgParallelWindow)
+	doneCh := make(chan struct{})
+
+	go func() {
+		defer close(doneCh)
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, pgParallelWorkers)
+
+		for lo := minID; lo <= maxID; {
+			hi := lo + step - 1
+			if hi > maxID || hi < lo {
+				hi = maxID
+			}
+			select {
+			case <-rangeCtx.Done():
+				lo = maxID + 1
+				continue
+			case sem <- struct{}{}:
+			}
+
+			resCh := make(chan pgEdgeChunkResult, 1)
+			select {
+			case <-rangeCtx.Done():
+				<-sem
+				lo = maxID + 1
+				continue
+			case orderedCh <- resCh:
+			}
+
+			chunkLo, chunkHi := lo, hi
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+
+				entries, wErr := fetchPGEdgeRange(rangeCtx, pool, snapSQL, rangeSQL, spec, fileIdx, chunkLo, chunkHi)
+				resCh <- pgEdgeChunkResult{entries: entries, err: wErr}
+			}()
+
+			if hi == maxID {
+				break
+			}
+			lo = hi + 1
+		}
+
+		wg.Wait()
+		close(orderedCh)
+	}()
+
+	it.orderedCh = orderedCh
+	it.rangeCancel = rangeCancel
+	it.rangeDone = doneCh
+	return true, false, nil
+}
+
+func fetchPGEdgeRange(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	snapSQL string,
+	rangeSQL string,
+	spec config.PostgresEdgeMapping,
+	fileIdx int,
+	lo, hi int64,
+) ([]pgEdgeEntry, error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("acquire postgres edge range worker conn: %w", err)
+	}
+	defer conn.Release()
+
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("begin postgres edge range worker tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	if _, err := tx.Exec(ctx, snapSQL); err != nil {
+		return nil, fmt.Errorf("set postgres edge worker snapshot: %w", err)
+	}
+
+	rows, err := tx.Query(ctx, rangeSQL, lo, hi)
+	if err != nil {
+		return nil, fmt.Errorf("query postgres edge mapping[%d] range [%d..%d]: %w", fileIdx, lo, hi, err)
+	}
+	defer rows.Close()
+
+	dec, err := compileEdgeDecoder(rows.FieldDescriptions(), spec)
+	if err != nil {
+		return nil, fmt.Errorf("postgres edge mapping[%d]: %w", fileIdx, err)
+	}
+
+	capHint := int(hi - lo + 1)
+	if capHint > pgParallelStep {
+		capHint = pgParallelStep
+	}
+	out := make([]pgEdgeEntry, 0, capHint)
+	for rows.Next() {
+		vals, err := rows.Values()
+		if err != nil {
+			return nil, fmt.Errorf("read postgres edge row in mapping[%d]: %w", fileIdx, err)
+		}
+		rec, rawKeyStr, err := dec.decode(vals, fileIdx, 0)
+		if err != nil {
+			return nil, fmt.Errorf("postgres edge mapping[%d]: %w", fileIdx, err)
+		}
+		out = append(out, pgEdgeEntry{rec: rec, rawKeyStr: rawKeyStr})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate postgres edge mapping[%d] range [%d..%d]: %w", fileIdx, lo, hi, err)
+	}
+	return out, nil
+}
+
 func (it *pgEdgeIterator) openCurrentQuery(ctx context.Context) error {
 	spec := it.reader.cfg.Edges[it.fileIndex]
 	canSeek := it.resumeState.hasCursor &&
@@ -632,6 +1549,7 @@ func (it *pgEdgeIterator) openCurrentQuery(ctx context.Context) error {
 	}
 	it.rows = rows
 	it.fields = rows.FieldDescriptions()
+	it.decoder = nil
 	if canSeek {
 		it.rowNumber = it.resumeState.rowOffset
 	} else {
@@ -641,132 +1559,19 @@ func (it *pgEdgeIterator) openCurrentQuery(ctx context.Context) error {
 }
 
 func (it *pgEdgeIterator) buildEdgeRecord(vals []any) (model.EdgeRecord, string, error) {
-	spec := it.reader.cfg.Edges[it.fileIndex]
-	colMap := make(map[string]int, len(it.fields))
-	for i, fd := range it.fields {
-		colMap[fd.Name] = i
-	}
-
-	fromIdx, ok := colMap[spec.FromColumn]
-	if !ok {
-		return model.EdgeRecord{}, "", fmt.Errorf("fromColumn %q not found in query result", spec.FromColumn)
-	}
-	fromScope := spec.FromScope
-	if fromScope == "" {
-		fromScope = spec.Scope
-	}
-	fromKey, rawFromStr, err := convertKeyColumn(model.KindNode, fromScope, vals[fromIdx], spec.Properties[spec.FromColumn])
-	if err != nil {
-		return model.EdgeRecord{}, "", fmt.Errorf("fromColumn %q: %w", spec.FromColumn, err)
-	}
-
-	toIdx, ok := colMap[spec.ToColumn]
-	if !ok {
-		return model.EdgeRecord{}, "", fmt.Errorf("toColumn %q not found in query result", spec.ToColumn)
-	}
-	toScope := spec.ToScope
-	if toScope == "" {
-		toScope = spec.Scope
-	}
-	toKey, rawToStr, err := convertKeyColumn(model.KindNode, toScope, vals[toIdx], spec.Properties[spec.ToColumn])
-	if err != nil {
-		return model.EdgeRecord{}, "", fmt.Errorf("toColumn %q: %w", spec.ToColumn, err)
-	}
-
-	label := spec.Label
-	if spec.LabelColumn != "" {
-		lblIdx, ok := colMap[spec.LabelColumn]
-		if !ok {
-			return model.EdgeRecord{}, "", fmt.Errorf("labelColumn %q not found in query result", spec.LabelColumn)
+	if it.decoder == nil {
+		dec, err := compileEdgeDecoder(it.fields, it.reader.cfg.Edges[it.fileIndex])
+		if err != nil {
+			return model.EdgeRecord{}, "", err
 		}
-		if vals[lblIdx] != nil {
-			s := strings.TrimSpace(fmt.Sprint(vals[lblIdx]))
-			if s != "" {
-				label = s
-			}
-		}
+		it.decoder = dec
 	}
-	if err := model.ValidateIdentifier(label); err != nil {
-		return model.EdgeRecord{}, "", fmt.Errorf("invalid edge label %q: %w", label, err)
-	}
-
-	var edgeKey model.Key
-	var rawKeyStr string
-	if spec.KeyColumn != "" {
-		keyIdx, ok := colMap[spec.KeyColumn]
-		if !ok {
-			return model.EdgeRecord{}, "", fmt.Errorf("keyColumn %q not found in query result", spec.KeyColumn)
-		}
-		if vals[keyIdx] != nil {
-			edgeKey, rawKeyStr, err = convertKeyColumn(model.KindEdge, spec.Scope, vals[keyIdx], spec.Properties[spec.KeyColumn])
-			if err != nil {
-				return model.EdgeRecord{}, "", fmt.Errorf("keyColumn %q: %w", spec.KeyColumn, err)
-			}
-		}
-	}
-	if rawKeyStr == "" {
-		rawKeyStr = fmt.Sprintf("%s:%s->%s:%s:%s:%d:%d",
-			fromScope, rawFromStr, toScope, rawToStr, label, it.fileIndex, it.rowNumber)
-		edgeKey = model.NewUTF8Key(model.KindEdge, spec.Scope, rawKeyStr)
-	}
-
-	directed := true
-	if spec.Directed != nil {
-		directed = *spec.Directed
-	}
-	if spec.DirectedColumn != "" {
-		dirIdx, ok := colMap[spec.DirectedColumn]
-		if !ok {
-			return model.EdgeRecord{}, "", fmt.Errorf("directedColumn %q not found in query result", spec.DirectedColumn)
-		}
-		if vals[dirIdx] != nil {
-			switch b := vals[dirIdx].(type) {
-			case bool:
-				directed = b
-			case string:
-				parsed, err := strconv.ParseBool(strings.TrimSpace(b))
-				if err != nil {
-					return model.EdgeRecord{}, "", fmt.Errorf("invalid directed boolean %q: %w", b, err)
-				}
-				directed = parsed
-			default:
-				return model.EdgeRecord{}, "", fmt.Errorf("unsupported directedColumn type %T", vals[dirIdx])
-			}
-		}
-	}
-
-	reserved := map[string]bool{
-		spec.FromColumn: true,
-		spec.ToColumn:   true,
-	}
-	if spec.KeyColumn != "" {
-		reserved[spec.KeyColumn] = true
-	}
-	if spec.LabelColumn != "" {
-		reserved[spec.LabelColumn] = true
-	}
-	if spec.DirectedColumn != "" {
-		reserved[spec.DirectedColumn] = true
-	}
-
-	props, err := extractRowProperties(it.fields, vals, colMap, reserved, spec.Properties)
+	rec, rawKeyStr, err := it.decoder.decode(vals, it.fileIndex, it.rowNumber)
 	if err != nil {
 		return model.EdgeRecord{}, "", err
 	}
-	if err := model.ValidateProperties(props); err != nil {
-		return model.EdgeRecord{}, "", err
-	}
-
-	cursor := buildPostgresCursor(it.reader.snapshot, model.PhaseEdges, it.fileIndex, it.rowNumber, edgeKey, rawKeyStr)
-	return model.EdgeRecord{
-		Key:        edgeKey,
-		FromKey:    fromKey,
-		ToKey:      toKey,
-		Label:      label,
-		Directed:   directed,
-		Properties: props,
-		Cursor:     cursor,
-	}, rawKeyStr, nil
+	rec.Cursor = buildPostgresCursor(it.reader.snapshot, model.PhaseEdges, it.fileIndex, it.rowNumber, rec.Key, rawKeyStr)
+	return rec, rawKeyStr, nil
 }
 
 func (it *pgEdgeIterator) Close() error {
@@ -774,6 +1579,7 @@ func (it *pgEdgeIterator) Close() error {
 		return nil
 	}
 	it.closed = true
+	it.closeRangeStream()
 	if it.rows != nil {
 		it.rows.Close()
 		it.rows = nil
@@ -911,81 +1717,6 @@ func isTypeKeyword(s string) bool {
 	default:
 		return false
 	}
-}
-
-func extractRowProperties(
-	fields []pgconn.FieldDescription,
-	vals []any,
-	colMap map[string]int,
-	reserved map[string]bool,
-	configured map[string]string,
-) (map[string]model.Value, error) {
-	props := make(map[string]model.Value)
-	handledCols := make(map[string]bool)
-
-	if len(configured) > 0 {
-		keys := make([]string, 0, len(configured))
-		for k := range configured {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-
-		for _, key := range keys {
-			target := configured[key]
-			if reserved[key] && isTypeKeyword(target) {
-				continue
-			}
-			// Determine whether configured[key] is a type override for column `key`
-			// or a column mapping `propName (key) -> sourceCol (target)`.
-			var propName, colName, typeOverride string
-			if idx, keyIsCol := colMap[key]; keyIsCol && isTypeKeyword(target) {
-				_ = idx
-				propName = key
-				colName = key
-				typeOverride = target
-			} else if _, targetIsCol := colMap[target]; targetIsCol {
-				propName = key
-				colName = target
-			} else if isTypeKeyword(target) {
-				return nil, fmt.Errorf("configured column %q not found in query result", key)
-			} else {
-				return nil, fmt.Errorf("property %q references missing column %q", key, target)
-			}
-
-			if err := model.ValidateIdentifier(propName); err != nil {
-				return nil, fmt.Errorf("invalid property name %q: %w", propName, err)
-			}
-			colIdx := colMap[colName]
-			handledCols[colName] = true
-
-			val, ok, err := ConvertPostgresValue(vals[colIdx], typeOverride)
-			if err != nil {
-				return nil, fmt.Errorf("property %q (column %q): %w", propName, colName, err)
-			}
-			if ok {
-				props[propName] = val
-			}
-		}
-	}
-
-	for idx, fd := range fields {
-		colName := fd.Name
-		if reserved[colName] || handledCols[colName] {
-			continue
-		}
-		if err := model.ValidateIdentifier(colName); err != nil {
-			return nil, fmt.Errorf("invalid column identifier %q: %w", colName, err)
-		}
-		val, ok, err := ConvertPostgresValue(vals[idx], "")
-		if err != nil {
-			return nil, fmt.Errorf("column %q: %w", colName, err)
-		}
-		if ok {
-			props[colName] = val
-		}
-	}
-
-	return props, nil
 }
 
 // ConvertPostgresValue converts a decoded pgx value into a model.Value.

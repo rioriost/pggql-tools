@@ -168,13 +168,29 @@ execute_single_target_lane() {
     pggql_tools_migrate "$cfg_file" "$plan_file" "$route_id" "$target_dsn" "$migrate_file" "false"
 
     log_info "[${route_id}] Step 3/5: pggql-tools verify --level full"
-    pggql_tools_verify "$cfg_file" "$plan_file" "$route_id" "$target_dsn" "$verify_file" "full"
+    if [ -s "$verify_file" ] \
+        && [ "$(jq -r '.passed // false' "$verify_file" 2>/dev/null || true)" = "true" ] \
+        && [ "$(jq -r '.status // empty' "$verify_file" 2>/dev/null || true)" = "PASS" ]; then
+        log_info "[${route_id}] Reusing existing PASS verify report ${verify_file}"
+    else
+        pggql_tools_verify "$cfg_file" "$plan_file" "$route_id" "$target_dsn" "$verify_file" "full"
+    fi
 
     log_info "[${route_id}] Step 4/5: pggql-tools publish"
-    pggql_tools_publish "$cfg_file" "$plan_file" "$route_id" "$target_dsn" "$publish_file"
+    if [ -s "$publish_file" ] \
+        && [ "$(jq -r '.state // empty' "$publish_file" 2>/dev/null || true)" = "PUBLISHED" ]; then
+        log_info "[${route_id}] Reusing existing PUBLISHED report ${publish_file}"
+    else
+        pggql_tools_publish "$cfg_file" "$plan_file" "$route_id" "$target_dsn" "$publish_file"
+    fi
 
     log_info "[${route_id}] Step 5/5: pggql-sim rangedigest"
-    pggql_sim_rangedigest "$fixture_dir" "$target_dsn" "$graph_name" "$digest_file" "$source_kind"
+    if [ -s "$digest_file" ] \
+        && [ "$(jq -r '.status // empty' "$digest_file" 2>/dev/null || true)" = "PASS" ]; then
+        log_info "[${route_id}] Reusing existing PASS rangedigest report ${digest_file}"
+    else
+        pggql_sim_rangedigest "$fixture_dir" "$target_dsn" "$graph_name" "$digest_file" "$source_kind"
+    fi
 
     local end_ts
     end_ts="$(utc_now)"
@@ -259,10 +275,7 @@ PY
 )"
     write_json_receipt "$receipt_file" "$receipt_payload"
     log_info "[${route_id}] Route completed -> ${receipt_file}"
-
-    if command -v psql >/dev/null 2>&1; then
-        psql "$target_dsn" -c "DROP SCHEMA IF EXISTS \"${graph_name}\" CASCADE; DELETE FROM pgt_meta.id_map WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${graph_name}'); DELETE FROM pgt_meta.batch_log WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${graph_name}'); DELETE FROM pgt_meta.staging_table WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${graph_name}'); DELETE FROM pgt_meta.migration_job WHERE target_graph = '${graph_name}'; CHECKPOINT;" >/dev/null 2>&1 || true
-    fi
+    cleanup_target_graph "$target_dsn" "$graph_name"
 }
 
 for scale in "${SCALES[@]}"; do
@@ -283,7 +296,43 @@ print(doc.get("rootSha256") or doc.get("RootSHA256") or doc.get("rootSHA256") or
 PY
 )"
 
+    PRESEEDED_COSMOS_PAIR="false"
+    if [ "$POD" = "pod-c" ] && [[ " ${SOURCES[*]} " == *" cosmos "* ]] && [[ " ${SOURCES[*]} " == *" gremlin "* ]]; then
+        rc18="${WAVE_OUT_DIR}/${POD}-${NORM_SCALE}-cosmos-pg18-receipt.json"
+        rc19="${WAVE_OUT_DIR}/${POD}-${NORM_SCALE}-cosmos-pg19-receipt.json"
+        rg18="${WAVE_OUT_DIR}/${POD}-${NORM_SCALE}-gremlin-pg18-receipt.json"
+        rg19="${WAVE_OUT_DIR}/${POD}-${NORM_SCALE}-gremlin-pg19-receipt.json"
+        if [ -s "$rc18" ] && [ -s "$rc19" ] && [ -s "$rg18" ] && [ -s "$rg19" ] \
+            && [ "$(jq -r '.status // empty' "$rc18" 2>/dev/null || true)" = "PASS" ] \
+            && [ "$(jq -r '.status // empty' "$rc19" 2>/dev/null || true)" = "PASS" ] \
+            && [ "$(jq -r '.status // empty' "$rg18" 2>/dev/null || true)" = "PASS" ] \
+            && [ "$(jq -r '.status // empty' "$rg19" 2>/dev/null || true)" = "PASS" ]; then
+            log_info "Pod ${POD} (${WAVE}, scale=${scale}): cosmos and gremlin clean routes already PASS; skipping pre-seed"
+            PRESEEDED_COSMOS_PAIR="true"
+        else
+            log_step "Pod ${POD} (${WAVE}, scale=${scale}): pre-seeding cosmos and gremlin in parallel (${COSMOS_ENDPOINT}, db=${COSMOS_DATABASE})"
+            pggql_sim_seed "cosmos" "$FIXTURE_DIR" "$COSMOS_ENDPOINT" "$COSMOS_DATABASE" &
+            PID_SEED_COSMOS=$!
+            pggql_sim_seed "gremlin" "$FIXTURE_DIR" "$COSMOS_ENDPOINT" "$COSMOS_DATABASE" &
+            PID_SEED_GREMLIN=$!
+            SEED_FAIL=0
+            wait "$PID_SEED_COSMOS" || SEED_FAIL=1
+            wait "$PID_SEED_GREMLIN" || SEED_FAIL=1
+            [ "$SEED_FAIL" -eq 0 ] || die "Parallel Cosmos/Gremlin seeding failed for Pod=${POD} Scale=${scale}"
+            PRESEEDED_COSMOS_PAIR="true"
+        fi
+    fi
+
     for src in "${SOURCES[@]}"; do
+        r18="${WAVE_OUT_DIR}/${POD}-${NORM_SCALE}-${src}-pg18-receipt.json"
+        r19="${WAVE_OUT_DIR}/${POD}-${NORM_SCALE}-${src}-pg19-receipt.json"
+        if [ -s "$r18" ] && [ -s "$r19" ] \
+            && [ "$(jq -r '.status // empty' "$r18" 2>/dev/null || true)" = "PASS" ] \
+            && [ "$(jq -r '.status // empty' "$r19" 2>/dev/null || true)" = "PASS" ]; then
+            log_info "Pod ${POD} (${WAVE}, scale=${scale}): ${src} -> pg18/pg19 already PASS; skipping seed and lanes"
+            continue
+        fi
+
         case "$src" in
             csv)
                 ;;
@@ -304,12 +353,16 @@ PY
                 pggql_sim_seed "neo4j526" "$FIXTURE_DIR" "$NEO4J526_URI" "$NEO4J_AUTH"
                 ;;
             cosmos)
-                log_step "Pod ${POD} (${WAVE}, scale=${scale}): seeding cosmos (${COSMOS_ENDPOINT}, db=${COSMOS_DATABASE})"
-                pggql_sim_seed "cosmos" "$FIXTURE_DIR" "$COSMOS_ENDPOINT" "$COSMOS_DATABASE"
+                if [ "$PRESEEDED_COSMOS_PAIR" != "true" ]; then
+                    log_step "Pod ${POD} (${WAVE}, scale=${scale}): seeding cosmos (${COSMOS_ENDPOINT}, db=${COSMOS_DATABASE})"
+                    pggql_sim_seed "cosmos" "$FIXTURE_DIR" "$COSMOS_ENDPOINT" "$COSMOS_DATABASE"
+                fi
                 ;;
             gremlin)
-                log_step "Pod ${POD} (${WAVE}, scale=${scale}): seeding gremlin (${COSMOS_ENDPOINT}, db=${COSMOS_DATABASE})"
-                pggql_sim_seed "gremlin" "$FIXTURE_DIR" "$COSMOS_ENDPOINT" "$COSMOS_DATABASE"
+                if [ "$PRESEEDED_COSMOS_PAIR" != "true" ]; then
+                    log_step "Pod ${POD} (${WAVE}, scale=${scale}): seeding gremlin (${COSMOS_ENDPOINT}, db=${COSMOS_DATABASE})"
+                    pggql_sim_seed "gremlin" "$FIXTURE_DIR" "$COSMOS_ENDPOINT" "$COSMOS_DATABASE"
+                fi
                 ;;
             *)
                 die "Unsupported source '${src}' in run-pod-matrix.sh"

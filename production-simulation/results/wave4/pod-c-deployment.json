@@ -1,0 +1,60 @@
+{
+  "apiVersion": "pggql.tools/sim-v1",
+  "kind": "PodDeploymentReceipt",
+  "mode": "azure",
+  "pod": "pod-c",
+  "wave": "wave4",
+  "resourceGroup": "rg-pggql-sim-pod-c-wus2",
+  "location": "westus2",
+  "deploymentId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-c-wus2/providers/Microsoft.Resources/deployments/pod-c-wave1-deploy",
+  "deploymentName": "pod-c-wave1-deploy",
+  "provisioningState": "Succeeded",
+  "startedAt": "2026-12-15T00:25:16Z",
+  "completedAt": "2026-12-15T00:25:16Z",
+  "durationMs": 737595,
+  "network": {
+    "vnetId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-c-wus2/providers/Microsoft.Network/virtualNetworks/vnet-pod-c-wave1",
+    "subnetId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-c-wus2/providers/Microsoft.Network/virtualNetworks/vnet-pod-c-wave1/subnets/snet-pod-c",
+    "nsgId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-c-wus2/providers/Microsoft.Network/networkSecurityGroups/nsg-pod-c-wave1"
+  },
+  "sourceVm": {
+    "dataDiskId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-c-wus2/providers/Microsoft.Compute/disks/source-vm-data-pv2",
+    "privateIp": "10.42.1.4",
+    "publicIp": "20.57.163.102",
+    "vmId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-c-wus2/providers/Microsoft.Compute/virtualMachines/source-vm",
+    "vmName": "source-vm"
+  },
+  "targetPg18Vm": {
+    "dataDiskId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-c-wus2/providers/Microsoft.Compute/disks/target-pg18-vm-data-pv2",
+    "privateIp": "10.42.1.5",
+    "publicIp": "20.120.171.222",
+    "vmId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-c-wus2/providers/Microsoft.Compute/virtualMachines/target-pg18-vm",
+    "vmName": "target-pg18-vm"
+  },
+  "targetPg19Vm": {
+    "dataDiskId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-c-wus2/providers/Microsoft.Compute/disks/target-pg19-vm-data-pv2",
+    "privateIp": "10.42.1.6",
+    "publicIp": "20.64.154.100",
+    "vmId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-c-wus2/providers/Microsoft.Compute/virtualMachines/target-pg19-vm",
+    "vmName": "target-pg19-vm"
+  },
+  "cosmos": {
+    "deployed": true,
+    "accountId": "/subscriptions/67c417f3-5a13-446c-afb9-40cd87f2fdb7/resourceGroups/rg-pggql-sim-pod-c-wus2/providers/Microsoft.DocumentDB/databaseAccounts/pgtpodcmc4czrsgregp4",
+    "accountName": "pgtpodcmc4czrsgregp4",
+    "endpoint": "https://pgtpodcmc4czrsgregp4.documents.azure.com:443/",
+    "databaseName": "sim_cosmos_db",
+    "verticesContainer": "nosql_graph,nosql_graph_1,nosql_graph_2,nosql_graph_3,nosql_graph_4,nosql_graph_5,nosql_graph_6,nosql_graph_7",
+    "edgesContainer": "nosql_graph,nosql_graph_1,nosql_graph_2,nosql_graph_3,nosql_graph_4,nosql_graph_5,nosql_graph_6,nosql_graph_7",
+    "gremlinContainer": "gremlin_graph,gremlin_graph_1,gremlin_graph_2,gremlin_graph_3,gremlin_graph_4,gremlin_graph_5,gremlin_graph_6,gremlin_graph_7",
+    "totalAutoscaleMaxRU": 1600000
+  },
+  "vmSku": "Standard_E32ds_v5 (32 vCPU / 256 GiB RAM)",
+  "dataDisk": {
+    "sku": "PremiumV2_LRS",
+    "sizeGiB": 2048,
+    "iops": 50000,
+    "mbps": 1200
+  },
+  "receiptSHA256": "16ef6b1c3ca0538bac6b533be708fff79e3f4917cecc4ec6e9d41fa1183df4be"
+}

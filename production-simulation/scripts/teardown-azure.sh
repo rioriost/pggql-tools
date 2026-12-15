@@ -60,6 +60,18 @@ STARTED_AT="$(utc_now)"
 START_MS="$(epoch_ms)"
 
 if [ "$DRY_RUN" != "true" ]; then
+    log_step "Detaching any Network Security Perimeters before Resource Group deletion"
+    for rg in "${TARGET_RGS[@]}"; do
+        if [ "$(az group exists --name "$rg" --output tsv)" = "true" ]; then
+            NSP_IDS="$(az resource list --resource-group "$rg" --resource-type "Microsoft.Network/networkSecurityPerimeters" --query "[].id" -o tsv 2>/dev/null || true)"
+            for nsp_id in $NSP_IDS; do
+                log_info "Force-deleting Network Security Perimeter ${nsp_id}"
+                az rest --method delete --url "https://management.azure.com${nsp_id}?forceDeletion=true&api-version=2025-07-01" >/dev/null 2>&1 || \
+                    az rest --method delete --url "https://management.azure.com${nsp_id}?forceDeletion=true&api-version=2024-07-01" >/dev/null 2>&1 || true
+            done
+        fi
+    done
+
     log_step "Initiating deletion of production-simulation Azure Resource Groups"
     for rg in "${TARGET_RGS[@]}"; do
         if [ "$(az group exists --name "$rg" --output tsv)" = "true" ]; then

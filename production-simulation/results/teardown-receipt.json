@@ -1,0 +1,36 @@
+{
+  "apiVersion": "pggql.tools/sim-v1",
+  "kind": "AzureTeardownReceipt",
+  "mode": "azure",
+  "wave": "all",
+  "startedAt": "2026-12-15T18:41:40Z",
+  "completedAt": "2026-12-15T18:45:56Z",
+  "durationMs": 256203,
+  "resourceGroups": [
+    {
+      "name": "rg-pggql-sim-pod-a-jpe",
+      "location": "japaneast",
+      "existsAfterTeardown": false,
+      "remainingResources": 0
+    },
+    {
+      "name": "rg-pggql-sim-pod-b-eus2",
+      "location": "eastus2",
+      "existsAfterTeardown": false,
+      "remainingResources": 0
+    },
+    {
+      "name": "rg-pggql-sim-pod-c-wus2",
+      "location": "westus2",
+      "existsAfterTeardown": false,
+      "remainingResources": 0
+    }
+  ],
+  "allGroupsDeleted": true,
+  "remainingTaggedResourceCount": 0,
+  "zeroOrphanVerified": true,
+  "host": "macstudio2025.rio.st",
+  "signatureAlgorithm": "SHA256-Canonical-JSON",
+  "signatureSHA256": "9cbe36513fc886bade571836f6201f2086f13b42afafa1593a81f73274e206d8",
+  "receiptSHA256": "86ca63d70c3673e03989be443d92db4e3b3111ede5f8a514bbcda8d73d0c98cb"
+}

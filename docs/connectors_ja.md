@@ -12,7 +12,7 @@
 2. [コネクタ 1: CSV (`kind: csv`)](#2-コネクタ-1-csv-kind-csv)
 3. [コネクタ 2: PostgreSQL リレーショナル (`kind: postgres`)](#3-コネクタ-2-postgresql-リレーショナル-kind-postgres)
 4. [コネクタ 3: Apache AGE (`kind: age`)](#4-コネクタ-3-apache-age-kind-age)
-5. [コネクタ 4: Neo4j 5 (`kind: neo4j`)](#5-コネクタ-4-neo4j-5-kind-neo4j)
+5. [コネクタ 4: Neo4j 4.4 & 5.x (`kind: neo4j`)](#5-コネクタ-4-neo4j-44--5x-kind-neo4j)
 6. [コネクタ 5: Azure Cosmos DB (`kind: cosmos`)](#6-コネクタ-5-azure-cosmos-db-kind-cosmos)
    - [モード A: NoSQL ドキュメント + RFC 6901 JSON Pointer モード (`mode: nosql`)](#モード-a-nosql-ドキュメント--rfc-6901-json-pointer-モード-mode-nosql)
    - [モード B: Cosmos DB Gremlin グラフモード (`mode: gremlin`)](#モード-b-cosmos-db-gremlin-グラフモード-mode-gremlin)
@@ -30,13 +30,13 @@
 - **`OpenNodes(ctx, cursor)`**: 永続化された JSON カーソルトークン（`pgt_meta.migration_job.last_node_cursor`）の直後から読み出しを開始する決定論的な `NodeIterator` を開きます。
 - **`OpenEdges(ctx, cursor)`**: 永続化された JSON カーソルトークン（`pgt_meta.migration_job.last_edge_cursor`）の直後から読み出しを開始する決定論的な `EdgeIterator` を開きます。
 
-| ソース種別 (`kind`) | パッケージ | ドライバ／通信方式 | レジューム用カーソル機構 |
+| ソース種別 (`kind`) | パッケージ | ドライバ／通信方式 | レジューム用カーソル＆並列パーティション機構 |
 | :--- | :--- | :--- | :--- |
-| **`csv`** | `internal/source/csv` | ローカル UTF-8 CSV ストリーミング (`encoding/csv`) | `{"mappingIndex": i, "rowNumber": r}`（ヘッダー解析＋行番号／オフセット再開） |
-| **`postgres`** | `internal/source/postgres` | `pgx/v5` (`REPEATABLE READ READ ONLY`) | キーセットページネーション (`WHERE (pk) > ($1) ORDER BY pk ASC LIMIT $2`) |
-| **`age`** | `internal/source/age` | `pgx/v5` (`ag_catalog` 検査＋実テーブル直接走査) | 64ビット `graphid` キーセットページネーション (`WHERE id::text::int8 > $1`) |
-| **`neo4j`** | `internal/source/neo4j` | `neo4j-go-driver/v5` (Bolt v5 `bolt://`, `neo4j+s://`) | 決定論的 Cypher キーセットページネーション (`elementId(n) > $after` / `id(n) > $last_id`) |
-| **`cosmos`** | `internal/source/cosmos` | `azcosmos` + `azidentity` (NoSQL & Gremlin デュアルモード) | クロスパーティション Gateway 射影 (`cosmosOpenPage` / `stripOrderBy`) + `ContinuationToken` & キーセットカーソル |
+| **`csv`** | `internal/source/csv` | ローカル UTF-8 CSV ストリーミング (`encoding/csv`) | ファイル単位並列ユニット読み取り + `{"mappingIndex": i, "rowNumber": r}` カーソル |
+| **`postgres`** | `internal/source/postgres` | `pgx/v5` (`REPEATABLE READ READ ONLY`) | 主キー範囲並列スライス (`pk_range`) + キーセットページネーション (`WHERE (pk) > ($1) ORDER BY pk ASC LIMIT $2`) |
+| **`age`** | `internal/source/age` | `pgx/v5` (`ag_catalog` 検査＋実テーブル直接走査) | 64ビット `graphid` 範囲並列スライス + キーセットページネーション (`WHERE id::text::int8 > $1`) |
+| **`neo4j`** | `internal/source/neo4j` | `neo4j-go-driver/v5` (Bolt v4.4 & v5 `bolt://`, `neo4j+s://`) | ラベル別インデックス並列スライス (`id_prefix`) + Cypher カーソル (`elementId(n) > $after` / `id(n) > $last_id`) |
+| **`cosmos`** | `internal/source/cosmos` | `azcosmos` + `azidentity` (NoSQL & Gremlin デュアルモード) | マルチコンテナ物理 `PartitionKeyRanges` ラウンドロビン並列ユニット + `ContinuationToken` & キーセットカーソル |
 
 ---
 
@@ -260,18 +260,18 @@ mapping:
 
 ---
 
-## 5. コネクタ 4: Neo4j 5 (`kind: neo4j`)
+## 5. コネクタ 4: Neo4j 4.4 & 5.x (`kind: neo4j`)
 
-Neo4j 5 コネクタ（`internal/source/neo4j/reader.go`）は、公式 Neo4j Go Driver v5（`github.com/neo4j/neo4j-go-driver/v5`）を用いて Bolt v5 プロトコル（`bolt://`、`bolt+s://`、`neo4j://`、`neo4j+s://`）で接続します。
+Neo4j コネクタ（`internal/source/neo4j/reader.go`）は、公式 Neo4j Go Driver v5（`github.com/neo4j/neo4j-go-driver/v5`）を用いて **Neo4j 4.4+** および **Neo4j 5.x**（Community / Enterprise）へ Bolt v4.4 / v5 プロトコル（`bolt://`、`bolt+s://`、`neo4j://`、`neo4j+s://`）で接続します。
 
 ### 主な機能
 
-1. **Bolt v5 読み取り専用セッション**:
+1. **Bolt v4.4 / v5 読み取り専用セッション**:
    - 指定された `database`（省略時は `"neo4j"`）に対して `neo4j.AccessModeRead` セッションを開きます。
    - パスワードは `job.yaml` の `password` または環境変数 `NEO4J_PASSWORD` から取得します。
-2. **決定論的キーセットページネーション**:
-   - ビジネスキー属性によるページネーション（`n.<nodeKeyProperty> > $last_id ORDER BY n.<nodeKeyProperty> ASC LIMIT $limit`）と、内部ID／要素IDによるページネーション（`elementId(n) > $after ORDER BY elementId(n) ASC LIMIT $limit` / `id(n) > $last_id ORDER BY id(n) ASC LIMIT $limit`）の双方に対応しています。
-   - バッチごとに `{"lastId": ...}` を `pgt_meta.migration_job` に保存し、中断時には正確な頂点・リレーションシップ位置から再開します。
+2. **決定論的キーセットページネーションとラベル別並列スライス**:
+   - ビジネスキー属性によるページネーション（`n.<nodeKeyProperty> > $last_id ORDER BY n.<nodeKeyProperty> ASC LIMIT $limit`）、ラベル別プレフィックス範囲による並列ユニット分割（`PartitionedReader`）、および内部ID／要素IDによるページネーション（Neo4j 5.x の `elementId(n) > $after`、Neo4j 4.4 の `id(n) > $last_id`）に対応しています。
+   - ユニット単位のカーソルを `pgt_meta.unit_progress` および `pgt_meta.migration_job` に保存し、中断時には正確な頂点・リレーションシップ境界から再開します。
 3. **マルチラベル頂点と有向リレーションシップの抽出**:
    - 頂点の全ラベル `labels(n)`（1〜16個、`model.NormalizeNodeLabels` により辞書順ソート）と `properties(n)` を抽出します。
    - 有向リレーションシップ `MATCH (s)-[r]->(t)` のタイプ `type(r)`、両端点、および `properties(r)` を抽出します。

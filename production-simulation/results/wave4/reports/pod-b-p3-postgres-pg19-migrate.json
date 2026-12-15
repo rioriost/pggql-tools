@@ -1,0 +1,18 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "load",
+  "jobId": "cf524bdc-d8ad-53be-b789-041326189547",
+  "planHash": "fc4967c65bbb7e58d4350ffb32090b3edfc3da320f0442c51faf94fff31d02cf",
+  "targetGraph": "p3_postgres_pg19",
+  "shadowGraph": "p3_postgres_pg19",
+  "storageSchema": "p3_postgres_pg19",
+  "state": "FINALIZE_GRAPH",
+  "nodeBatches": 0,
+  "nodeRows": 0,
+  "skippedNodeBatches": 0,
+  "edgeBatches": 0,
+  "edgeRows": 0,
+  "skippedEdgeBatches": 0,
+  "compactedAdjacencyRows": 0,
+  "durationMs": 105
+}

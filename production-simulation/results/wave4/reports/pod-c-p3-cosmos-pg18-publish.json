@@ -1,0 +1,10 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "publish",
+  "jobId": "72ee87de-adc8-55b3-86b6-8ad1ba256de0",
+  "targetGraph": "p3_cosmos_pg18",
+  "shadowGraph": "p3_cosmos_pg18",
+  "storageSchema": "p3_cosmos_pg18",
+  "state": "PUBLISHED",
+  "updatedAt": "2026-12-15T09:21:35Z"
+}

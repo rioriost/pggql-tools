@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -524,7 +527,360 @@ LIMIT 1
 	return true, nil
 }
 
-// FinalizeGraph builds compressed _adj_base slices directly from <storageSchema>.edges in one set-based pass,
+// CommitNodeBatchWorker stages and commits a single batch of nodes on a dedicated worker connection,
+// recording the batch in pgt_meta.batch_log without locking pgt_meta.migration_job.
+func CommitNodeBatchWorker(ctx context.Context, conn *pgxpool.Conn, jobID string, storageSchema string, batch model.Batch, deduplicateLabels bool) (bool, error) {
+	jobUUID := ledger.NormalizeJobUUID(jobID)
+
+	nodeRows := make([][]any, 0, len(batch.Nodes))
+	for i := range batch.Nodes {
+		ord := int32(i + 1)
+		n := &batch.Nodes[i]
+		normLabels, err := model.NormalizeNodeLabels(n.Labels, deduplicateLabels)
+		if err != nil {
+			return false, fmt.Errorf("node batch %d ord %d (%s): %w", batch.Seq, ord, n.Key, err)
+		}
+		n.Labels = normLabels
+		if err := model.ValidateProperties(n.Properties); err != nil {
+			return false, fmt.Errorf("node batch %d ord %d (%s): %w", batch.Seq, ord, n.Key, err)
+		}
+		propsHex, err := encodePropertyMapHex(n.Properties)
+		if err != nil {
+			return false, fmt.Errorf("node batch %d ord %d (%s): %w", batch.Seq, ord, n.Key, err)
+		}
+		nodeRows = append(nodeRows, []any{
+			ord,
+			ledger.NamespaceForKey(n.Key),
+			n.Key.CanonicalBytes(),
+			normLabels,
+			propsHex,
+		})
+	}
+
+	digest := batch.Digest()
+
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin node batch %d tx: %w", batch.Seq, err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	alreadyCommitted, err := ledger.CheckBatchInTx(ctx, tx, jobUUID, ledger.PhaseNodes, batch.Seq, digest[:])
+	if err != nil {
+		return false, err
+	}
+	if alreadyCommitted {
+		if err := tx.Commit(ctx); err != nil {
+			return false, fmt.Errorf("commit skipped node batch %d: %w", batch.Seq, err)
+		}
+		return false, nil
+	}
+
+	if len(nodeRows) > 0 {
+		const stageDDL = `
+CREATE TEMP TABLE IF NOT EXISTS _pgt_stage_nodes (
+    ord integer NOT NULL,
+    src_namespace smallint NOT NULL,
+    src_key bytea NOT NULL,
+    labels text[] NOT NULL,
+    props_hex text NOT NULL
+) ON COMMIT DELETE ROWS;
+TRUNCATE _pgt_stage_nodes;
+`
+		if _, err := tx.Exec(ctx, stageDDL); err != nil {
+			return false, fmt.Errorf("prepare node staging temp tables: %w", err)
+		}
+
+		if _, err := tx.CopyFrom(
+			ctx,
+			pgx.Identifier{"_pgt_stage_nodes"},
+			[]string{"ord", "src_namespace", "src_key", "labels", "props_hex"},
+			pgx.CopyFromRows(nodeRows),
+		); err != nil {
+			return false, fmt.Errorf("copy _pgt_stage_nodes (batch %d): %w", batch.Seq, err)
+		}
+
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica; SET LOCAL jit = off; SET LOCAL work_mem = '128MB';`); err != nil {
+			return false, fmt.Errorf("configure session for _pgt_stage_nodes (batch %d): %w", batch.Seq, err)
+		}
+
+		schemaIdent := pgx.Identifier{storageSchema}.Sanitize()
+
+		insertSQL := fmt.Sprintf(`
+WITH reserved AS (
+    INSERT INTO %s._ids (kind)
+    SELECT 'n' FROM _pgt_stage_nodes ORDER BY ord
+    RETURNING id::bigint AS dst_node_id
+),
+numbered_ids AS (
+    SELECT row_number() OVER (ORDER BY dst_node_id) AS rn, dst_node_id
+    FROM reserved
+),
+numbered_stage AS (
+    SELECT row_number() OVER (ORDER BY ord) AS rn,
+           ord, src_namespace, src_key, labels, props_hex
+    FROM _pgt_stage_nodes
+),
+allocated AS (
+    SELECT s.ord, s.src_namespace, s.src_key, s.labels, s.props_hex, i.dst_node_id
+    FROM numbered_stage s
+    JOIN numbered_ids i USING (rn)
+),
+ins_nodes AS (
+    INSERT INTO %s.nodes (id, labels, properties, _incarnation)
+    SELECT a.dst_node_id::gql.graphid,
+           a.labels,
+           a.props_hex::gql.property_map,
+           pg_catalog.gen_random_uuid()
+    FROM allocated a
+    ORDER BY a.dst_node_id
+)
+INSERT INTO pgt_meta.id_map (job_id, src_namespace, src_key, dst_node_id)
+SELECT $1::uuid, a.src_namespace, a.src_key, a.dst_node_id
+FROM allocated a
+ORDER BY a.src_namespace, a.src_key
+`, schemaIdent, schemaIdent)
+		if _, err := tx.Exec(ctx, insertSQL, jobUUID); err != nil {
+			return false, fmt.Errorf("insert nodes and id_map (batch %d): %w", batch.Seq, err)
+		}
+	}
+
+	if err := ledger.RecordBatchLogOnlyInTx(ctx, tx, jobUUID, ledger.PhaseNodes, batch, digest[:]); err != nil {
+		return false, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit node batch %d: %w", batch.Seq, err)
+	}
+	return true, nil
+}
+
+// CommitEdgeBatchWorker stages and commits a single batch of edges on a dedicated worker connection,
+// recording the batch in pgt_meta.batch_log without locking pgt_meta.migration_job.
+func CommitEdgeBatchWorker(ctx context.Context, conn *pgxpool.Conn, jobID string, storageSchema string, batch model.Batch) (bool, error) {
+	jobUUID := ledger.NormalizeJobUUID(jobID)
+
+	edgeRows := make([][]any, 0, len(batch.Edges))
+	for i := range batch.Edges {
+		ord := int32(i + 1)
+		e := &batch.Edges[i]
+		if err := model.ValidateIdentifier(e.Label); err != nil {
+			return false, fmt.Errorf("edge batch %d ord %d (%s) invalid label %q: %w", batch.Seq, ord, e.Key, e.Label, err)
+		}
+		if err := model.ValidateProperties(e.Properties); err != nil {
+			return false, fmt.Errorf("edge batch %d ord %d (%s): %w", batch.Seq, ord, e.Key, err)
+		}
+		propsHex, err := encodePropertyMapHex(e.Properties)
+		if err != nil {
+			return false, fmt.Errorf("edge batch %d ord %d (%s): %w", batch.Seq, ord, e.Key, err)
+		}
+		edgeRows = append(edgeRows, []any{
+			ord,
+			ledger.NamespaceForKey(e.Key),
+			e.Key.CanonicalBytes(),
+			ledger.NamespaceForKey(e.FromKey),
+			e.FromKey.CanonicalBytes(),
+			ledger.NamespaceForKey(e.ToKey),
+			e.ToKey.CanonicalBytes(),
+			e.Label,
+			e.Directed,
+			propsHex,
+		})
+	}
+
+	digest := batch.Digest()
+
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin edge batch %d tx: %w", batch.Seq, err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	alreadyCommitted, err := ledger.CheckBatchInTx(ctx, tx, jobUUID, ledger.PhaseEdges, batch.Seq, digest[:])
+	if err != nil {
+		return false, err
+	}
+	if alreadyCommitted {
+		if err := tx.Commit(ctx); err != nil {
+			return false, fmt.Errorf("commit skipped edge batch %d: %w", batch.Seq, err)
+		}
+		return false, nil
+	}
+
+	if len(edgeRows) > 0 {
+		const stageDDL = `
+CREATE TEMP TABLE IF NOT EXISTS _pgt_stage_edges (
+    ord integer NOT NULL,
+    src_namespace smallint NOT NULL,
+    src_edge_key bytea NOT NULL,
+    src_from_ns smallint NOT NULL,
+    src_from_key bytea NOT NULL,
+    src_to_ns smallint NOT NULL,
+    src_to_key bytea NOT NULL,
+    label text NOT NULL,
+    directed boolean NOT NULL,
+    props_hex text NOT NULL
+) ON COMMIT DELETE ROWS;
+TRUNCATE _pgt_stage_edges;
+`
+		if _, err := tx.Exec(ctx, stageDDL); err != nil {
+			return false, fmt.Errorf("prepare edge staging temp tables: %w", err)
+		}
+
+		if _, err := tx.CopyFrom(
+			ctx,
+			pgx.Identifier{"_pgt_stage_edges"},
+			[]string{"ord", "src_namespace", "src_edge_key", "src_from_ns", "src_from_key", "src_to_ns", "src_to_key", "label", "directed", "props_hex"},
+			pgx.CopyFromRows(edgeRows),
+		); err != nil {
+			return false, fmt.Errorf("copy _pgt_stage_edges (batch %d): %w", batch.Seq, err)
+		}
+
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica; SET LOCAL jit = off; SET LOCAL work_mem = '256MB'; ANALYZE _pgt_stage_edges;`); err != nil {
+			return false, fmt.Errorf("configure session and analyze _pgt_stage_edges (batch %d): %w", batch.Seq, err)
+		}
+
+		schemaIdent := pgx.Identifier{storageSchema}.Sanitize()
+
+		edgeSQL := fmt.Sprintf(`
+WITH resolved AS MATERIALIZED (
+    SELECT s.ord,
+           s.src_edge_key,
+           s.src_from_key,
+           s.src_to_key,
+           s.label,
+           s.directed,
+           s.props_hex,
+           mf.dst_node_id AS from_id,
+           mt.dst_node_id AS to_id
+    FROM _pgt_stage_edges s
+    LEFT JOIN pgt_meta.id_map mf
+      ON mf.job_id = $1::uuid AND mf.src_namespace = s.src_from_ns AND mf.src_key = s.src_from_key
+    LEFT JOIN pgt_meta.id_map mt
+      ON mt.job_id = $1::uuid AND mt.src_namespace = s.src_to_ns AND mt.src_key = s.src_to_key
+),
+counts AS (
+    SELECT count(*) AS total_cnt,
+           count(*) FILTER (WHERE from_id IS NOT NULL AND to_id IS NOT NULL) AS valid_cnt
+    FROM resolved
+),
+reserved AS (
+    INSERT INTO %s._ids (kind)
+    SELECT 'e'
+    FROM resolved, counts
+    WHERE counts.valid_cnt = counts.total_cnt
+    ORDER BY resolved.ord
+    RETURNING id::bigint AS dst_edge_id
+),
+numbered_ids AS (
+    SELECT row_number() OVER (ORDER BY dst_edge_id) AS rn, dst_edge_id
+    FROM reserved
+),
+numbered_stage AS (
+    SELECT row_number() OVER (ORDER BY resolved.ord) AS rn,
+           resolved.ord,
+           resolved.from_id,
+           resolved.to_id,
+           resolved.label,
+           resolved.directed,
+           resolved.props_hex
+    FROM resolved, counts
+    WHERE counts.valid_cnt = counts.total_cnt
+),
+ins_edges AS (
+    INSERT INTO %s.edges (id, source, target, label, directed, properties, _incarnation)
+    SELECT i.dst_edge_id::gql.graphid,
+           s.from_id::gql.graphid,
+           s.to_id::gql.graphid,
+           s.label,
+           s.directed,
+           s.props_hex::gql.property_map,
+           pg_catalog.gen_random_uuid()
+    FROM numbered_stage s
+    JOIN numbered_ids i USING (rn)
+    ORDER BY i.dst_edge_id
+)
+SELECT ord, src_edge_key, src_from_key, src_to_key,
+       (from_id IS NULL) AS missing_from,
+       (to_id IS NULL) AS missing_to
+FROM resolved
+WHERE from_id IS NULL OR to_id IS NULL
+ORDER BY ord
+LIMIT 1
+`, schemaIdent, schemaIdent)
+
+		var badOrd int32
+		var badEdgeKey, badFromKey, badToKey []byte
+		var missingFrom, missingTo bool
+		err := tx.QueryRow(ctx, edgeSQL, jobUUID).Scan(&badOrd, &badEdgeKey, &badFromKey, &badToKey, &missingFrom, &missingTo)
+		if err == nil {
+			edgeK, _ := model.DecodeKey(badEdgeKey)
+			fromK, _ := model.DecodeKey(badFromKey)
+			toK, _ := model.DecodeKey(badToKey)
+			return false, fmt.Errorf(
+				"%s: edge batch %d ord %d (edge=%s) has unresolved endpoint (from=%s missing=%v, to=%s missing=%v)",
+				ErrDanglingEdgeEndpoint,
+				batch.Seq,
+				badOrd,
+				edgeK,
+				fromK,
+				missingFrom,
+				toK,
+				missingTo,
+			)
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return false, fmt.Errorf("insert edges into %s.edges (batch %d): %w", storageSchema, batch.Seq, err)
+		}
+	}
+
+	if err := ledger.RecordBatchLogOnlyInTx(ctx, tx, jobUUID, ledger.PhaseEdges, batch, digest[:]); err != nil {
+		return false, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit edge batch %d: %w", batch.Seq, err)
+	}
+	return true, nil
+}
+
+const (
+	finalizeGraphWorkers     = 8
+	finalizeMinChunkIDs      = 65536
+	finalizeMaxRangeSegments = 256
+)
+
+func buildGraphIDRanges(minID, maxID int64) [][2]int64 {
+	if maxID < minID {
+		return nil
+	}
+	span := uint64(maxID) - uint64(minID)
+	if span < finalizeMinChunkIDs {
+		return [][2]int64{{minID, maxID}}
+	}
+	n := int(span/finalizeMinChunkIDs) + 1
+	if n > finalizeMaxRangeSegments {
+		n = finalizeMaxRangeSegments
+	}
+	step := span / uint64(n)
+	ranges := make([][2]int64, 0, n)
+	cur := minID
+	for i := 0; i < n; i++ {
+		if i == n-1 || uint64(maxID)-uint64(cur) <= step {
+			ranges = append(ranges, [2]int64{cur, maxID})
+			break
+		}
+		hi := int64(uint64(cur) + step)
+		ranges = append(ranges, [2]int64{cur, hi})
+		cur = hi + 1
+	}
+	return ranges
+}
+
+// FinalizeGraph builds compressed _adj_base slices from <storageSchema>.edges using parallel covering-index range scans,
 // drains any remaining _adj_delta entries via gql.compact, runs ANALYZE on graph tables, and transitions the job state to FINALIZE_GRAPH.
 func FinalizeGraph(ctx context.Context, pool *pgxpool.Pool, jobID string, storageSchema string, chunkSize int) (int, error) {
 	if chunkSize <= 0 {
@@ -535,115 +891,215 @@ func FinalizeGraph(ctx context.Context, pool *pgxpool.Pool, jobID string, storag
 	}
 
 	schemaIdent := pgx.Identifier{storageSchema}.Sanitize()
-	totalCompacted := 0
 
-	tx, err := pool.Begin(ctx)
+	workMem := "256MB"
+	var sharedBufSetting string
+	if err := pool.QueryRow(ctx, `SHOW shared_buffers`).Scan(&sharedBufSetting); err == nil {
+		s := strings.TrimSpace(sharedBufSetting)
+		if strings.HasSuffix(s, "GB") {
+			if gb, pErr := strconv.Atoi(strings.TrimSuffix(s, "GB")); pErr == nil && gb >= 16 {
+				workMem = "512MB"
+			}
+		}
+	}
+
+	initTx, err := pool.Begin(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("begin FinalizeGraph tx: %w", err)
+		return 0, fmt.Errorf("begin FinalizeGraph init tx: %w", err)
 	}
-	defer func() {
-		_ = tx.Rollback(ctx)
-	}()
-
-	if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica; SET LOCAL maintenance_work_mem = '2GB'; SET LOCAL work_mem = '512MB'; SET LOCAL jit = off;`); err != nil {
-		return 0, fmt.Errorf("configure FinalizeGraph session: %w", err)
+	if _, err := initTx.Exec(ctx, `SET LOCAL session_replication_role = replica;`); err != nil {
+		_ = initTx.Rollback(ctx)
+		return 0, fmt.Errorf("configure FinalizeGraph init tx: %w", err)
+	}
+	var generation int64
+	if err := initTx.QueryRow(ctx, fmt.Sprintf(`UPDATE %s._graph SET generation = generation + 1 RETURNING generation::bigint`, schemaIdent)).Scan(&generation); err != nil {
+		_ = initTx.Rollback(ctx)
+		return 0, fmt.Errorf("advance %s._graph generation: %w", storageSchema, err)
+	}
+	if _, err := initTx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s._adj_delta; DELETE FROM %s._adj_base;`, schemaIdent, schemaIdent)); err != nil {
+		_ = initTx.Rollback(ctx)
+		return 0, fmt.Errorf("clear %s adjacency tables: %w", storageSchema, err)
+	}
+	if err := initTx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit FinalizeGraph init tx: %w", err)
 	}
 
-	rebuildSQL := fmt.Sprintf(`
-WITH gen AS (
-    UPDATE %s._graph SET generation = generation + 1 RETURNING generation
-),
-del_delta AS (
-    DELETE FROM %s._adj_delta
-),
-del_base AS (
-    DELETE FROM %s._adj_base
-),
-out_ranked AS (
-    SELECT source AS node_id,
+	// Set visibility-map bits and planner stats on nodes and edges so Index Only Scans on outgoing/incoming avoid heap fetches.
+	for _, rel := range []string{"nodes", "edges"} {
+		if _, err := pool.Exec(ctx, fmt.Sprintf(`VACUUM (ANALYZE) %s.%s`, schemaIdent, rel)); err != nil {
+			return 0, fmt.Errorf("vacuum analyze %s.%s: %w", storageSchema, rel, err)
+		}
+	}
+
+	boundsSQL := fmt.Sprintf(`
+SELECT
+    (SELECT e.source::bigint FROM %s.edges e ORDER BY e.source USING OPERATOR(gql.<) LIMIT 1),
+    (SELECT e.source::bigint FROM %s.edges e ORDER BY e.source USING OPERATOR(gql.>) LIMIT 1),
+    (SELECT e.target::bigint FROM %s.edges e ORDER BY e.target USING OPERATOR(gql.<) LIMIT 1),
+    (SELECT e.target::bigint FROM %s.edges e ORDER BY e.target USING OPERATOR(gql.>) LIMIT 1)
+`, schemaIdent, schemaIdent, schemaIdent, schemaIdent)
+
+	var minSrc, maxSrc, minDst, maxDst *int64
+	if err := pool.QueryRow(ctx, boundsSQL).Scan(&minSrc, &maxSrc, &minDst, &maxDst); err != nil {
+		return 0, fmt.Errorf("query %s.edges endpoint bounds: %w", storageSchema, err)
+	}
+
+	var totalCompacted atomic.Int64
+
+	runDirectionPass := func(incoming bool, minBound, maxBound *int64) error {
+		if minBound == nil || maxBound == nil {
+			return nil
+		}
+		ranges := buildGraphIDRanges(*minBound, *maxBound)
+		if len(ranges) == 0 {
+			return nil
+		}
+
+		endpointCol := "source"
+		neighborCol := "target"
+		incomingLit := "false"
+		dirLabel := "outgoing"
+		if incoming {
+			endpointCol = "target"
+			neighborCol = "source"
+			incomingLit = "true"
+			dirLabel = "incoming"
+		}
+
+		chunkSQL := fmt.Sprintf(`
+WITH ranked AS (
+    SELECT %[1]s AS node_id,
            id,
-           target AS neighbor_id,
-           (row_number() OVER (PARTITION BY source ORDER BY id) - 1) / 256 AS part,
-           count(*) OVER (PARTITION BY source) AS population
-    FROM %s.edges
+           %[2]s AS neighbor_id,
+           (row_number() OVER (PARTITION BY %[1]s ORDER BY id USING OPERATOR(gql.<)) - 1) / 256 AS part
+    FROM %[3]s.edges
+    WHERE %[1]s OPERATOR(gql.>=) $2::bigint::gql.graphid
+      AND %[1]s OPERATOR(gql.<=) $3::bigint::gql.graphid
 ),
-out_batches AS (
+batches AS (
     SELECT node_id,
-           false AS incoming,
            part,
-           population,
-           array_agg(id ORDER BY id) AS ids,
-           array_agg(neighbor_id ORDER BY id) AS neighbors
-    FROM out_ranked
-    GROUP BY node_id, part, population
-),
-in_ranked AS (
-    SELECT target AS node_id,
-           id,
-           source AS neighbor_id,
-           (row_number() OVER (PARTITION BY target ORDER BY id) - 1) / 256 AS part,
-           count(*) OVER (PARTITION BY target) AS population
-    FROM %s.edges
-),
-in_batches AS (
-    SELECT node_id,
-           true AS incoming,
-           part,
-           population,
-           array_agg(id ORDER BY id) AS ids,
-           array_agg(neighbor_id ORDER BY id) AS neighbors
-    FROM in_ranked
-    GROUP BY node_id, part, population
+           array_agg(id) AS ids,
+           array_agg(neighbor_id) AS neighbors,
+           lead(part) OVER (PARTITION BY node_id ORDER BY part) AS next_part
+    FROM (SELECT * FROM ranked ORDER BY node_id USING OPERATOR(gql.<), part, id USING OPERATOR(gql.<)) r
+    GROUP BY node_id, part
 )
-INSERT INTO %s._adj_base (node_id, incoming, upper_id, generation, payload)
+INSERT INTO %[3]s._adj_base (node_id, incoming, upper_id, generation, payload)
 SELECT b.node_id,
-       b.incoming,
-       CASE WHEN b.part < (b.population - 1) / 256
+       %[4]s AS incoming,
+       CASE WHEN b.next_part IS NOT NULL
             THEN b.ids[cardinality(b.ids)]
-            ELSE 9223372036854775807::gql.graphid
+            ELSE 9223372036854775807::bigint::gql.graphid
        END AS upper_id,
-       g.generation,
+       $1::bigint,
        gql._pack_adjacency(b.ids, b.neighbors) AS payload
-FROM (
-    SELECT * FROM out_batches
-    UNION ALL
-    SELECT * FROM in_batches
-) b
-CROSS JOIN gen g
-ORDER BY b.node_id, b.incoming, upper_id
-`, schemaIdent, schemaIdent, schemaIdent, schemaIdent, schemaIdent, schemaIdent)
+FROM batches b
+ORDER BY b.node_id USING OPERATOR(gql.<), b.part
+`, endpointCol, neighborCol, schemaIdent, incomingLit)
 
-	tag, err := tx.Exec(ctx, rebuildSQL)
-	if err != nil {
-		return 0, fmt.Errorf("rebuild %s._adj_base: %w", storageSchema, err)
+		sessionSQL := fmt.Sprintf(
+			`SET LOCAL synchronous_commit = off; SET LOCAL session_replication_role = replica; SET LOCAL work_mem = '%s'; SET LOCAL jit = off; SET LOCAL enable_hashagg = off; SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off;`,
+			workMem,
+		)
+
+		workers := finalizeGraphWorkers
+		if len(ranges) < workers {
+			workers = len(ranges)
+		}
+
+		passCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		var nextIdx atomic.Int64
+		var wg sync.WaitGroup
+		var firstErr error
+		var errOnce sync.Once
+
+		recordErr := func(e error) {
+			errOnce.Do(func() {
+				firstErr = e
+				cancel()
+			})
+		}
+
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					idx := int(nextIdx.Add(1) - 1)
+					if idx >= len(ranges) || passCtx.Err() != nil {
+						return
+					}
+					rng := ranges[idx]
+					tx, txErr := pool.Begin(passCtx)
+					if txErr != nil {
+						if passCtx.Err() == nil {
+							recordErr(fmt.Errorf("begin %s _adj_base chunk [%d..%d]: %w", dirLabel, rng[0], rng[1], txErr))
+						}
+						return
+					}
+					if _, sErr := tx.Exec(passCtx, sessionSQL); sErr != nil {
+						_ = tx.Rollback(passCtx)
+						if passCtx.Err() == nil {
+							recordErr(fmt.Errorf("configure %s _adj_base chunk [%d..%d]: %w", dirLabel, rng[0], rng[1], sErr))
+						}
+						return
+					}
+					tag, execErr := tx.Exec(passCtx, chunkSQL, generation, rng[0], rng[1])
+					if execErr != nil {
+						_ = tx.Rollback(passCtx)
+						if passCtx.Err() == nil {
+							recordErr(fmt.Errorf("rebuild %s %s._adj_base [%d..%d]: %w", dirLabel, storageSchema, rng[0], rng[1], execErr))
+						}
+						return
+					}
+					if cErr := tx.Commit(passCtx); cErr != nil {
+						if passCtx.Err() == nil {
+							recordErr(fmt.Errorf("commit %s %s._adj_base [%d..%d]: %w", dirLabel, storageSchema, rng[0], rng[1], cErr))
+						}
+						return
+					}
+					totalCompacted.Add(tag.RowsAffected())
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return firstErr
+		}
+		return ctx.Err()
 	}
-	totalCompacted += int(tag.RowsAffected())
 
-	if err := tx.Commit(ctx); err != nil {
-		return totalCompacted, fmt.Errorf("commit FinalizeGraph _adj_base rebuild: %w", err)
+	if err := runDirectionPass(false, minSrc, maxSrc); err != nil {
+		return int(totalCompacted.Load()), err
+	}
+	if err := runDirectionPass(true, minDst, maxDst); err != nil {
+		return int(totalCompacted.Load()), err
 	}
 
 	for {
 		var processed int64
 		if err := pool.QueryRow(ctx, `SELECT gql.compact($1, $2)`, storageSchema, int32(chunkSize)).Scan(&processed); err != nil {
-			return totalCompacted, fmt.Errorf("gql.compact(%q, %d): %w", storageSchema, chunkSize, err)
+			return int(totalCompacted.Load()), fmt.Errorf("gql.compact(%q, %d): %w", storageSchema, chunkSize, err)
 		}
 		if processed <= 0 {
 			break
 		}
-		totalCompacted += int(processed)
+		totalCompacted.Add(processed)
 	}
 
-	for _, rel := range []string{"nodes", "edges", "_adj_base", "_adj_delta"} {
+	for _, rel := range []string{"_adj_base", "_adj_delta"} {
 		if _, err := pool.Exec(ctx, fmt.Sprintf(`ANALYZE %s.%s`, schemaIdent, rel)); err != nil {
-			return totalCompacted, fmt.Errorf("analyze %s.%s: %w", storageSchema, rel, err)
+			return int(totalCompacted.Load()), fmt.Errorf("analyze %s.%s: %w", storageSchema, rel, err)
 		}
 	}
 
 	if err := ledger.UpdateJobState(ctx, pool, jobID, ledger.StateFinalizeGraph); err != nil {
-		return totalCompacted, err
+		return int(totalCompacted.Load()), err
 	}
-	return totalCompacted, nil
+	return int(totalCompacted.Load()), nil
 }
 
 // PublishGraph verifies the job is in VERIFIED state (or PUBLISHED idempotently), promotes shadowGraph if needed,

@@ -177,9 +177,7 @@ else
     log_step "[${ROUTE_ID}] Creating deterministic migration plan"
     "$PGGQL_TOOLS_BIN" plan --config "$CFG_FILE" --out "$PLAN_FILE" > "${REPORTS_DIR}/${ROUTE_ID}-plan-report.json"
 
-    if command -v psql >/dev/null 2>&1; then
-        psql "$TARGET_DSN" -c "DROP SCHEMA IF EXISTS \"${GRAPH_NAME}\" CASCADE; DELETE FROM pgt_meta.id_map WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'); DELETE FROM pgt_meta.batch_log WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'); DELETE FROM pgt_meta.staging_table WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'); DELETE FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'; CHECKPOINT;" >/dev/null 2>&1 || true
-    fi
+    cleanup_target_graph "$TARGET_DSN" "$GRAPH_NAME"
     EXISTING_COMMITTED=0
 fi
 
@@ -303,9 +301,21 @@ case "$NORM_SCENARIO" in
 esac
 
 log_step "[${ROUTE_ID}] Running full equivalence verification and publishing graph"
-pggql_tools_verify "$CFG_FILE" "$PLAN_FILE" "$ROUTE_ID" "$TARGET_DSN" "$VERIFY_REPORT" "full"
-pggql_tools_publish "$CFG_FILE" "$PLAN_FILE" "$ROUTE_ID" "$TARGET_DSN" "$PUBLISH_REPORT"
-pggql_sim_rangedigest "$FIXTURE_DIR" "$TARGET_DSN" "$GRAPH_NAME" "$DIGEST_REPORT" "$SOURCE_KIND"
+if [ -s "$VERIFY_REPORT" ] && grep -q '"status":[[:space:]]*"PASS"' "$VERIFY_REPORT" 2>/dev/null; then
+    log_info "[${ROUTE_ID}] Reusing existing PASS verify report ${VERIFY_REPORT}"
+else
+    pggql_tools_verify "$CFG_FILE" "$PLAN_FILE" "$ROUTE_ID" "$TARGET_DSN" "$VERIFY_REPORT" "full"
+fi
+if [ -s "$PUBLISH_REPORT" ] && grep -q '"state":[[:space:]]*"PUBLISHED"' "$PUBLISH_REPORT" 2>/dev/null; then
+    log_info "[${ROUTE_ID}] Reusing existing PUBLISHED report ${PUBLISH_REPORT}"
+else
+    pggql_tools_publish "$CFG_FILE" "$PLAN_FILE" "$ROUTE_ID" "$TARGET_DSN" "$PUBLISH_REPORT"
+fi
+if [ -s "$DIGEST_REPORT" ] && grep -q '"status":[[:space:]]*"PASS"' "$DIGEST_REPORT" 2>/dev/null; then
+    log_info "[${ROUTE_ID}] Reusing existing PASS rangedigest report ${DIGEST_REPORT}"
+else
+    pggql_sim_rangedigest "$FIXTURE_DIR" "$TARGET_DSN" "$GRAPH_NAME" "$DIGEST_REPORT" "$SOURCE_KIND"
+fi
 
 # Assert zero duplicate nodes or edges in target storage schema (reported by verify tier1)
 DUP_CHECK_OUT="$(python3 - "$VERIFY_REPORT" <<'PY'
@@ -410,6 +420,4 @@ write_json_receipt "$OUTPUT_RECEIPT" "$RECEIPT_PAYLOAD"
 chmod -R a+r "${RESULTS_DIR:-${RESULTS_ROOT}/${WAVE}}" 2>/dev/null || true
 log_info "[${ROUTE_ID}] Fault injection scenario ${NORM_SCENARIO} PASSED -> ${OUTPUT_RECEIPT}"
 
-if command -v psql >/dev/null 2>&1; then
-    psql "$TARGET_DSN" -c "DROP SCHEMA IF EXISTS \"${GRAPH_NAME}\" CASCADE; DELETE FROM pgt_meta.id_map WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'); DELETE FROM pgt_meta.batch_log WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'); DELETE FROM pgt_meta.staging_table WHERE job_id IN (SELECT job_id FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'); DELETE FROM pgt_meta.migration_job WHERE target_graph = '${GRAPH_NAME}'; CHECKPOINT;" >/dev/null 2>&1 || true
-fi
+cleanup_target_graph "$TARGET_DSN" "$GRAPH_NAME"

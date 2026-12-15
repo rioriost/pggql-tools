@@ -160,7 +160,9 @@ type CosmosConfig struct {
 
 type CosmosGremlinSpec struct {
 	Container            string            `json:"container" yaml:"container"`
+	Containers           []string          `json:"containers,omitempty" yaml:"containers,omitempty"`
 	PartitionKeyProperty string            `json:"partitionKeyProperty,omitempty" yaml:"partitionKeyProperty,omitempty"`
+	PartitionKeys        []string          `json:"partitionKeys,omitempty" yaml:"partitionKeys,omitempty"`
 	PropertyTypes        map[string]string `json:"propertyTypes,omitempty" yaml:"propertyTypes,omitempty"`
 }
 
@@ -176,6 +178,8 @@ type CosmosPropertySpec struct {
 
 type CosmosNodeMapping struct {
 	Container      string                        `json:"container" yaml:"container"`
+	PartitionKey   string                        `json:"partitionKey,omitempty" yaml:"partitionKey,omitempty"`
+	PartitionKeys  []string                      `json:"partitionKeys,omitempty" yaml:"partitionKeys,omitempty"`
 	Scope          string                        `json:"scope,omitempty" yaml:"scope,omitempty"`
 	Query          string                        `json:"query" yaml:"query"`
 	Parameters     []CosmosQueryParam            `json:"parameters,omitempty" yaml:"parameters,omitempty"`
@@ -188,6 +192,8 @@ type CosmosNodeMapping struct {
 
 type CosmosEdgeMapping struct {
 	Container       string                        `json:"container" yaml:"container"`
+	PartitionKey    string                        `json:"partitionKey,omitempty" yaml:"partitionKey,omitempty"`
+	PartitionKeys   []string                      `json:"partitionKeys,omitempty" yaml:"partitionKeys,omitempty"`
 	Scope           string                        `json:"scope,omitempty" yaml:"scope,omitempty"`
 	Query           string                        `json:"query" yaml:"query"`
 	Parameters      []CosmosQueryParam            `json:"parameters,omitempty" yaml:"parameters,omitempty"`
@@ -223,6 +229,7 @@ type LimitsConfig struct {
 	BatchRows   int   `json:"batchRows" yaml:"batchRows"`
 	BatchBytes  int64 `json:"batchBytes" yaml:"batchBytes"`
 	MemoryBytes int64 `json:"memoryBytes" yaml:"memoryBytes"`
+	Workers     int   `json:"workers,omitempty" yaml:"workers,omitempty"`
 }
 
 type PlanDocument struct {
@@ -331,7 +338,7 @@ func (c *JobConfig) Validate() error {
 	if c.Mapping.Labels != "preserve" && c.Mapping.Labels != "deduplicate" {
 		return fmt.Errorf("unsupported mapping.labels %q", c.Mapping.Labels)
 	}
-	if c.Limits.BatchRows <= 0 || c.Limits.BatchBytes <= 0 || c.Limits.MemoryBytes < c.Limits.BatchBytes {
+	if c.Limits.BatchRows <= 0 || c.Limits.BatchBytes <= 0 || c.Limits.MemoryBytes < c.Limits.BatchBytes || c.Limits.Workers < 0 {
 		return fmt.Errorf("invalid limits configuration")
 	}
 	return nil

@@ -12,7 +12,7 @@ This document provides the complete technical and configuration reference for al
 2. [Connector 1: CSV (`kind: csv`)](#2-connector-1-csv-kind-csv)
 3. [Connector 2: PostgreSQL Relational (`kind: postgres`)](#3-connector-2-postgresql-relational-kind-postgres)
 4. [Connector 3: Apache AGE (`kind: age`)](#4-connector-3-apache-age-kind-age)
-5. [Connector 4: Neo4j 5 (`kind: neo4j`)](#5-connector-4-neo4j-5-kind-neo4j)
+5. [Connector 4: Neo4j 4.4 & 5.x (`kind: neo4j`)](#5-connector-4-neo4j-44--5x-kind-neo4j)
 6. [Connector 5: Azure Cosmos DB (`kind: cosmos`)](#6-connector-5-azure-cosmos-db-kind-cosmos)
    - [Mode A: NoSQL Document + RFC 6901 JSON Pointer Mode (`mode: nosql`)](#mode-a-nosql-document--rfc-6901-json-pointer-mode-mode-nosql)
    - [Mode B: Cosmos DB Gremlin Graph Mode (`mode: gremlin`)](#mode-b-cosmos-db-gremlin-graph-mode-mode-gremlin)
@@ -30,13 +30,13 @@ Every source connector in `internal/source/*` implements the unified `source.Rea
 - **`OpenNodes(ctx, cursor)`**: Opens a deterministic, forward-only `NodeIterator` positioned immediately after the persisted JSON cursor token (`pgt_meta.migration_job.last_node_cursor`).
 - **`OpenEdges(ctx, cursor)`**: Opens a deterministic, forward-only `EdgeIterator` positioned immediately after the persisted JSON cursor token (`pgt_meta.migration_job.last_edge_cursor`).
 
-| Source Kind | Package | Transport / Driver | Resumable Cursor Mechanism |
+| Source Kind | Package | Transport / Driver | Resumable Cursor & Parallel Partitioning Mechanism |
 | :--- | :--- | :--- | :--- |
-| **`csv`** | `internal/source/csv` | Local UTF-8 CSV streaming (`encoding/csv`) | `{"mappingIndex": i, "rowNumber": r}` (header-aware row/byte-offset resumption) |
-| **`postgres`** | `internal/source/postgres` | `pgx/v5` (`REPEATABLE READ READ ONLY`) | Keyset pagination (`WHERE (pk) > ($1) ORDER BY pk ASC LIMIT $2`) |
-| **`age`** | `internal/source/age` | `pgx/v5` (`ag_catalog` + backing relation scan) | 64-bit `graphid` keyset pagination (`WHERE id::text::int8 > $1`) |
-| **`neo4j`** | `internal/source/neo4j` | `neo4j-go-driver/v5` (Bolt v5 `bolt://`, `neo4j+s://`) | Deterministic Cypher keyset pagination (`elementId(n) > $after` / `id(n) > $last_id`) |
-| **`cosmos`** | `internal/source/cosmos` | `azcosmos` + `azidentity` (NoSQL & Gremlin dual-mode) | Cross-partition Gateway projection (`cosmosOpenPage` / `stripOrderBy`) + `ContinuationToken` & keyset cursor |
+| **`csv`** | `internal/source/csv` | Local UTF-8 CSV streaming (`encoding/csv`) | Per-file parallel unit reader + `{"mappingIndex": i, "rowNumber": r}` cursor |
+| **`postgres`** | `internal/source/postgres` | `pgx/v5` (`REPEATABLE READ READ ONLY`) | Parallel PK-range slicing (`pk_range`) + keyset pagination (`WHERE (pk) > ($1) ORDER BY pk ASC LIMIT $2`) |
+| **`age`** | `internal/source/age` | `pgx/v5` (`ag_catalog` + backing relation scan) | Parallel 64-bit `graphid` range slicing + keyset pagination (`WHERE id::text::int8 > $1`) |
+| **`neo4j`** | `internal/source/neo4j` | `neo4j-go-driver/v5` (Bolt v4.4 & v5 `bolt://`, `neo4j+s://`) | Per-label indexed keyset slicing (`id_prefix`) + Cypher cursor (`elementId(n) > $after` / `id(n) > $last_id`) |
+| **`cosmos`** | `internal/source/cosmos` | `azcosmos` + `azidentity` (NoSQL & Gremlin dual-mode) | Multi-container `PartitionKeyRanges` round-robin parallel units + `ContinuationToken` & keyset cursor |
 
 ---
 
@@ -260,18 +260,18 @@ mapping:
 
 ---
 
-## 5. Connector 4: Neo4j 5 (`kind: neo4j`)
+## 5. Connector 4: Neo4j 4.4 & 5.x (`kind: neo4j`)
 
-The Neo4j 5 connector (`internal/source/neo4j/reader.go`) connects over the official Neo4j Go Driver v5 (`github.com/neo4j/neo4j-go-driver/v5`) using Bolt v5 (`bolt://`, `bolt+s://`, `neo4j://`, `neo4j+s://`).
+The Neo4j connector (`internal/source/neo4j/reader.go`) connects to **Neo4j 4.4+** and **Neo4j 5.x** (Community & Enterprise) over the official Neo4j Go Driver v5 (`github.com/neo4j/neo4j-go-driver/v5`) using Bolt v4.4 and v5 (`bolt://`, `bolt+s://`, `neo4j://`, `neo4j+s://`).
 
 ### Key Capabilities
 
-1. **Bolt v5 Read-Mode Sessions**:
+1. **Bolt v4.4 / v5 Read-Mode Sessions**:
    - Opens `neo4j.AccessModeRead` sessions scoped to `database` (defaults to `"neo4j"`).
    - Retrieves credentials from `password` in `job.yaml` or from the `NEO4J_PASSWORD` environment variable.
-2. **Deterministic Keyset Pagination**:
-   - Supports both natural-key pagination (`n.<nodeKeyProperty> > $last_id ORDER BY n.<nodeKeyProperty> ASC LIMIT $limit`) and internal/element ID keyset pagination (`elementId(n) > $after ORDER BY elementId(n) ASC LIMIT $limit` / `id(n) > $last_id ORDER BY id(n) ASC LIMIT $limit`).
-   - Persists `{"lastId": ...}` in `pgt_meta.migration_job` so interrupted Neo4j migrations resume at the exact vertex or relationship boundary.
+2. **Deterministic Keyset Pagination & Parallel Per-Label Slicing**:
+   - Supports natural-key pagination (`n.<nodeKeyProperty> > $last_id ORDER BY n.<nodeKeyProperty> ASC LIMIT $limit`), parallel per-label prefix/range units (`PartitionedReader`), and internal/element ID keyset pagination (`elementId(n) > $after` on Neo4j 5.x or `id(n) > $last_id` on Neo4j 4.4).
+   - Persists per-unit cursors in `pgt_meta.unit_progress` and `pgt_meta.migration_job` so interrupted Neo4j migrations resume at the exact vertex or relationship boundary.
 3. **Multi-Label Vertex & Directed Relationship Extraction**:
    - Extracts full multi-label sets `labels(n)` (`1..16` labels, lexicographically sorted and validated via `model.NormalizeNodeLabels`) and `properties(n)`.
    - Extracts directed relationships `MATCH (s)-[r]->(t)` with relationship type `type(r)`, endpoints `s` and `t`, and `properties(r)`.

@@ -40,10 +40,33 @@ MOUNT_POINT="/data"
 DATA_DEVICE=""
 SKIP_DISK="false"
 SKIP_APT="false"
-PG_SHARED_BUFFERS="${PG_SHARED_BUFFERS:-16GB}"
-PG_MAX_WAL_SIZE="${PG_MAX_WAL_SIZE:-16GB}"
-NEO4J_HEAP="${NEO4J_HEAP:-16G}"
-NEO4J_PAGECACHE="${NEO4J_PAGECACHE:-32G}"
+TOTAL_MEM_GIB="$(awk '/MemTotal/ {printf "%d", $2 / 1048576}' /proc/meminfo 2>/dev/null || echo 64)"
+if [ "${TOTAL_MEM_GIB:-64}" -ge 200 ]; then
+    DEFAULT_TARGET_SB="64GB"
+    DEFAULT_SOURCE_SB="48GB"
+    DEFAULT_WAL="96GB"
+    DEFAULT_SHM="48g"
+    DEFAULT_MAINT_MEM="12GB"
+    DEFAULT_WORK_MEM="1GB"
+    DEFAULT_NEO4J_HEAP="24G"
+    DEFAULT_NEO4J_PC="72G"
+else
+    DEFAULT_TARGET_SB="16GB"
+    DEFAULT_SOURCE_SB="16GB"
+    DEFAULT_WAL="16GB"
+    DEFAULT_SHM="16g"
+    DEFAULT_MAINT_MEM="4GB"
+    DEFAULT_WORK_MEM="256MB"
+    DEFAULT_NEO4J_HEAP="16G"
+    DEFAULT_NEO4J_PC="32G"
+fi
+PG_SHARED_BUFFERS="${PG_SHARED_BUFFERS:-}"
+PG_MAX_WAL_SIZE="${PG_MAX_WAL_SIZE:-${DEFAULT_WAL}}"
+PG_SHM_SIZE="${PG_SHM_SIZE:-${DEFAULT_SHM}}"
+PG_MAINT_WORK_MEM="${PG_MAINT_WORK_MEM:-${DEFAULT_MAINT_MEM}}"
+PG_WORK_MEM="${PG_WORK_MEM:-${DEFAULT_WORK_MEM}}"
+NEO4J_HEAP="${NEO4J_HEAP:-${DEFAULT_NEO4J_HEAP}}"
+NEO4J_PAGECACHE="${NEO4J_PAGECACHE:-${DEFAULT_NEO4J_PC}}"
 NEO4J_PASSWORD="${NEO4J_PASSWORD:-password}"
 
 while [ "$#" -gt 0 ]; do
@@ -70,6 +93,14 @@ if [ "${#SERVICES[@]}" -eq 0 ]; then
         source) SERVICES=("postgres") ;;
         *) die "Unknown --role '${ROLE}'" ;;
     esac
+fi
+
+if [ -z "$PG_SHARED_BUFFERS" ]; then
+    if [ "$ROLE" = "source" ]; then
+        PG_SHARED_BUFFERS="$DEFAULT_SOURCE_SB"
+    else
+        PG_SHARED_BUFFERS="$DEFAULT_TARGET_SB"
+    fi
 fi
 
 SUDO=""
@@ -129,6 +160,7 @@ if [ "$SKIP_DISK" != "true" ]; then
         if ! mountpoint -q "$MOUNT_POINT"; then
             $SUDO mount -t xfs -o noatime,nodiratime "$DEV_PATH" "$MOUNT_POINT"
         fi
+        $SUDO xfs_growfs "$MOUNT_POINT" >/dev/null 2>&1 || true
         DISK_UUID="$($SUDO blkid -s UUID -o value "$DEV_PATH")"
         if [ -n "$DISK_UUID" ] && ! grep -q "$DISK_UUID" /etc/fstab 2>/dev/null; then
             printf 'UUID=%s %s xfs noatime,nodiratime,nofail 0 2\n' "$DISK_UUID" "$MOUNT_POINT" | $SUDO tee -a /etc/fstab >/dev/null
@@ -143,6 +175,7 @@ $SUDO mkdir -p \
     "${MOUNT_POINT}/docker" \
     "${MOUNT_POINT}/fixtures" \
     "${MOUNT_POINT}/results" \
+    "${MOUNT_POINT}/tmp" \
     "${MOUNT_POINT}/bin" \
     "${MOUNT_POINT}/pg-src" \
     "${MOUNT_POINT}/age-src" \
@@ -150,7 +183,17 @@ $SUDO mkdir -p \
     "${MOUNT_POINT}/neo4j526" \
     "${MOUNT_POINT}/pg18-target" \
     "${MOUNT_POINT}/pg19-target"
-$SUDO chown -R "$(id -u):$(id -g)" "$MOUNT_POINT"
+OWNER_UID="${SUDO_UID:-$(id -u)}"
+OWNER_GID="${SUDO_GID:-$(id -g)}"
+$SUDO chown -R "${OWNER_UID}:${OWNER_GID}" \
+    "${MOUNT_POINT}/fixtures" \
+    "${MOUNT_POINT}/results" \
+    "${MOUNT_POINT}/tmp" \
+    "${MOUNT_POINT}/bin"
+$SUDO chmod 1777 "${MOUNT_POINT}/tmp"
+if [ -n "${SUDO_USER:-}" ] && command -v usermod >/dev/null 2>&1 && getent group docker >/dev/null 2>&1; then
+    $SUDO usermod -aG docker "$SUDO_USER" || true
+fi
 
 # Relocate Docker data-root onto /data/docker if systemd docker is active
 if [ -d "/etc/docker" ] && command -v systemctl >/dev/null 2>&1; then
@@ -186,7 +229,7 @@ start_service() {
             container_rm_force "$RUNTIME" "sim-postgres-src"
             "$RUNTIME" run -d \
                 --name "sim-postgres-src" \
-                --shm-size=16g \
+                --shm-size="$PG_SHM_SIZE" \
                 --restart unless-stopped \
                 -e POSTGRES_USER=postgres \
                 -e POSTGRES_PASSWORD=postgres \
@@ -200,8 +243,8 @@ start_service() {
                 -c max_wal_size="$PG_MAX_WAL_SIZE" \
                 -c checkpoint_timeout=30min \
                 -c checkpoint_completion_target=0.9 \
-                -c maintenance_work_mem=2GB \
-                -c work_mem=128MB \
+                -c maintenance_work_mem="$PG_MAINT_WORK_MEM" \
+                -c work_mem="$PG_WORK_MEM" \
                 -c wal_compression=on \
                 -c synchronous_commit=off
             wait_for_postgres_ready "$RUNTIME" "sim-postgres-src" "false" 90
@@ -216,7 +259,7 @@ start_service() {
             container_rm_force "$RUNTIME" "sim-age-src"
             "$RUNTIME" run -d \
                 --name "sim-age-src" \
-                --shm-size=16g \
+                --shm-size="$PG_SHM_SIZE" \
                 --user root \
                 --restart unless-stopped \
                 -e POSTGRES_USER=postgres \
@@ -231,7 +274,8 @@ start_service() {
                 -c shared_buffers="$PG_SHARED_BUFFERS" \
                 -c max_wal_size="$PG_MAX_WAL_SIZE" \
                 -c checkpoint_timeout=30min \
-                -c maintenance_work_mem=2GB \
+                -c maintenance_work_mem="$PG_MAINT_WORK_MEM" \
+                -c work_mem="$PG_WORK_MEM" \
                 -c synchronous_commit=off
             wait_for_postgres_ready "$RUNTIME" "sim-age-src" "false" 90
             container_exec "$RUNTIME" "sim-age-src" psql -U postgres -d postgres -tc \
@@ -297,7 +341,7 @@ start_service() {
             container_rm_force "$RUNTIME" "sim-target-pg18"
             "$RUNTIME" run -d \
                 --name "sim-target-pg18" \
-                --shm-size=16g \
+                --shm-size="$PG_SHM_SIZE" \
                 --restart unless-stopped \
                 -e POSTGRES_USER=postgres \
                 -e POSTGRES_PASSWORD=postgres \
@@ -313,8 +357,8 @@ start_service() {
                 -c min_wal_size=2GB \
                 -c checkpoint_timeout=30min \
                 -c checkpoint_completion_target=0.9 \
-                -c maintenance_work_mem=4GB \
-                -c work_mem=256MB \
+                -c maintenance_work_mem="$PG_MAINT_WORK_MEM" \
+                -c work_mem="$PG_WORK_MEM" \
                 -c wal_compression=on \
                 -c synchronous_commit=off
             wait_for_postgres_ready "$RUNTIME" "sim-target-pg18" "true" 90
@@ -325,7 +369,7 @@ start_service() {
             container_rm_force "$RUNTIME" "sim-target-pg19"
             "$RUNTIME" run -d \
                 --name "sim-target-pg19" \
-                --shm-size=16g \
+                --shm-size="$PG_SHM_SIZE" \
                 --restart unless-stopped \
                 -e POSTGRES_USER=postgres \
                 -e POSTGRES_PASSWORD=postgres \
@@ -341,8 +385,8 @@ start_service() {
                 -c min_wal_size=2GB \
                 -c checkpoint_timeout=30min \
                 -c checkpoint_completion_target=0.9 \
-                -c maintenance_work_mem=4GB \
-                -c work_mem=256MB \
+                -c maintenance_work_mem="$PG_MAINT_WORK_MEM" \
+                -c work_mem="$PG_WORK_MEM" \
                 -c wal_compression=on \
                 -c synchronous_commit=off
             wait_for_postgres_ready "$RUNTIME" "sim-target-pg19" "true" 90

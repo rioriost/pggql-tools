@@ -1,0 +1,18 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "resume",
+  "jobId": "a082fa79-1379-56e9-ae2b-ed65b4551c13",
+  "planHash": "e095a7cf38aed1a9310a4d288abb88e03c710e3fb8fc6cc0e4f0ed9ffdf2e3ad",
+  "targetGraph": "flt_f1_p3_csv_pg18",
+  "shadowGraph": "flt_f1_p3_csv_pg18",
+  "storageSchema": "flt_f1_p3_csv_pg18",
+  "state": "FINALIZE_GRAPH",
+  "nodeBatches": 0,
+  "nodeRows": 0,
+  "skippedNodeBatches": 0,
+  "edgeBatches": 6718,
+  "edgeRows": 335900000,
+  "skippedEdgeBatches": 0,
+  "compactedAdjacencyRows": 187949785,
+  "durationMs": 4549672
+}

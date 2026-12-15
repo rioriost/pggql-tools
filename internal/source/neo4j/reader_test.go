@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 	"github.com/rioriost/pggql-tools/internal/config"
@@ -18,6 +20,7 @@ type recordedCall struct {
 
 type fakeDriver struct {
 	neo4j.Driver
+	mu      sync.Mutex
 	handler func(cypher string, params map[string]any) ([]*neo4j.Record, error)
 	calls   []recordedCall
 }
@@ -40,10 +43,12 @@ func (s *fakeSession) Run(_ context.Context, cypher string, params map[string]an
 	for k, v := range params {
 		copied[k] = v
 	}
+	s.driver.mu.Lock()
 	s.driver.calls = append(s.driver.calls, recordedCall{
 		cypher: cypher,
 		params: copied,
 	})
+	s.driver.mu.Unlock()
 	records, err := s.driver.handler(cypher, params)
 	if err != nil {
 		return nil, err
@@ -541,3 +546,150 @@ func TestInspectCountsPerLabelAndType(t *testing.T) {
 		t.Fatalf("expected fingerprint to change when per-label count changes, got %s", ins1.SnapshotFingerprint)
 	}
 }
+
+func TestParallelLabelAndTypeRangePrefetchPreservesStrictOrder(t *testing.T) {
+	ctx := context.Background()
+
+	qNodeCnt := "MATCH (n:`Shipment`) RETURN count(n) AS c"
+	qNodeMin := "MATCH (n:`Shipment`) WHERE n.`source_key` IS NOT NULL RETURN n.`source_key` AS _k ORDER BY _k ASC LIMIT 1"
+	qNodeMax := "MATCH (n:`Shipment`) WHERE n.`source_key` IS NOT NULL RETURN n.`source_key` AS _k ORDER BY _k DESC LIMIT 1"
+	qNodeRange := "MATCH (n:`Shipment`) WHERE n.`source_key` >= $lo AND n.`source_key` <= $hi RETURN id(n) AS _internal_id, labels(n) AS labels, properties(n) AS props, n.`source_key` AS _key ORDER BY _key ASC"
+
+	qEdgeCnt := "MATCH ()-[r:`CONTAINS`]->() RETURN count(r) AS c"
+	qEdgeMin := "MATCH ()-[r:`CONTAINS`]->() WHERE r.`source_key` IS NOT NULL RETURN r.`source_key` AS _k ORDER BY _k ASC LIMIT 1"
+	qEdgeMax := "MATCH ()-[r:`CONTAINS`]->() WHERE r.`source_key` IS NOT NULL RETURN r.`source_key` AS _k ORDER BY _k DESC LIMIT 1"
+	qEdgeRange := "MATCH (a)-[r:`CONTAINS`]->(b) WHERE r.`source_key` >= $lo AND r.`source_key` <= $hi RETURN id(r) AS _internal_id, type(r) AS label, properties(r) AS props, r.`source_key` AS _key, a.`source_key` AS _from_key, b.`source_key` AS _to_key ORDER BY _key ASC"
+
+	sampleNodeKeys := []int64{1, 2, 50000, 50001, 100001, 150002, 200000}
+	sampleEdgeKeys := []int64{10, 50010, 100010, 150010, 200000}
+
+	drv := &fakeDriver{
+		handler: func(cypher string, params map[string]any) ([]*neo4j.Record, error) {
+			switch cypher {
+			case qNodeCnt:
+				return []*neo4j.Record{makeRecord(map[string]any{"c": int64(60000)})}, nil
+			case qNodeMin:
+				return []*neo4j.Record{makeRecord(map[string]any{"_k": int64(1)})}, nil
+			case qNodeMax:
+				return []*neo4j.Record{makeRecord(map[string]any{"_k": int64(200000)})}, nil
+			case qNodeRange:
+				lo, _ := asInt64(params["lo"])
+				hi, _ := asInt64(params["hi"])
+				if lo == 1 {
+					// Delay chunk 0 so later chunks finish first, proving ordered sliding window.
+					time.Sleep(15 * time.Millisecond)
+				}
+				var out []*neo4j.Record
+				for _, k := range sampleNodeKeys {
+					if k >= lo && k <= hi {
+						out = append(out, makeRecord(map[string]any{
+							"_internal_id": k + 1000,
+							"labels":       []any{"Shipment"},
+							"props":        map[string]any{"seq": k},
+							"_key":         k,
+						}))
+					}
+				}
+				return out, nil
+			case qEdgeCnt:
+				return []*neo4j.Record{makeRecord(map[string]any{"c": int64(60000)})}, nil
+			case qEdgeMin:
+				return []*neo4j.Record{makeRecord(map[string]any{"_k": int64(10)})}, nil
+			case qEdgeMax:
+				return []*neo4j.Record{makeRecord(map[string]any{"_k": int64(200000)})}, nil
+			case qEdgeRange:
+				lo, _ := asInt64(params["lo"])
+				hi, _ := asInt64(params["hi"])
+				if lo == 10 {
+					time.Sleep(15 * time.Millisecond)
+				}
+				var out []*neo4j.Record
+				for _, k := range sampleEdgeKeys {
+					if k >= lo && k <= hi {
+						out = append(out, makeRecord(map[string]any{
+							"_internal_id": k + 5000,
+							"label":        "CONTAINS",
+							"props":        map[string]any{"quantity": k},
+							"_key":         k,
+							"_from_key":    int64(1),
+							"_to_key":      int64(2),
+						}))
+					}
+				}
+				return out, nil
+			default:
+				return nil, fmt.Errorf("unexpected cypher: %s", cypher)
+			}
+		},
+	}
+
+	srcCfg := config.SourceConfig{
+		Kind:     "neo4j",
+		Dataset:  "supply",
+		Snapshot: "snap-par",
+		NodeKey:  "n.source_key",
+		EdgeKey:  "r.source_key",
+		Neo4j: &config.Neo4jConfig{
+			NodeLabels: []string{"Shipment"},
+			EdgeTypes:  []string{"CONTAINS"},
+			SeekMode:   "label-index",
+		},
+	}
+	reader, err := NewReader(ctx, *srcCfg.Neo4j, WithSourceConfig(srcCfg), WithDriver(drv))
+	if err != nil {
+		t.Fatalf("NewReader: %v", err)
+	}
+
+	nodeIt, err := reader.OpenNodes(ctx, nil)
+	if err != nil {
+		t.Fatalf("OpenNodes: %v", err)
+	}
+	defer func() { _ = nodeIt.Close() }()
+
+	var gotNodeKeys []int64
+	for {
+		rec, ok, err := nodeIt.Next(ctx)
+		if err != nil {
+			t.Fatalf("node Next: %v", err)
+		}
+		if !ok {
+			break
+		}
+		gotNodeKeys = append(gotNodeKeys, rec.Key.Int64)
+	}
+	if len(gotNodeKeys) != len(sampleNodeKeys) {
+		t.Fatalf("got %d nodes, want %d (%v)", len(gotNodeKeys), len(sampleNodeKeys), gotNodeKeys)
+	}
+	for i := range sampleNodeKeys {
+		if gotNodeKeys[i] != sampleNodeKeys[i] {
+			t.Fatalf("node[%d] = %d, want %d (full=%v)", i, gotNodeKeys[i], sampleNodeKeys[i], gotNodeKeys)
+		}
+	}
+
+	edgeIt, err := reader.OpenEdges(ctx, nil)
+	if err != nil {
+		t.Fatalf("OpenEdges: %v", err)
+	}
+	defer func() { _ = edgeIt.Close() }()
+
+	var gotEdgeKeys []int64
+	for {
+		rec, ok, err := edgeIt.Next(ctx)
+		if err != nil {
+			t.Fatalf("edge Next: %v", err)
+		}
+		if !ok {
+			break
+		}
+		gotEdgeKeys = append(gotEdgeKeys, rec.Key.Int64)
+	}
+	if len(gotEdgeKeys) != len(sampleEdgeKeys) {
+		t.Fatalf("got %d edges, want %d (%v)", len(gotEdgeKeys), len(sampleEdgeKeys), gotEdgeKeys)
+	}
+	for i := range sampleEdgeKeys {
+		if gotEdgeKeys[i] != sampleEdgeKeys[i] {
+			t.Fatalf("edge[%d] = %d, want %d (full=%v)", i, gotEdgeKeys[i], sampleEdgeKeys[i], gotEdgeKeys)
+		}
+	}
+}
+

@@ -5,6 +5,7 @@
 # and container runtime detection (Apple `container` CLI vs `docker`).
 
 set -euo pipefail
+trap '' PIPE
 
 PRODSIM_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PRODSIM_DIR="$(cd "${PRODSIM_SCRIPT_DIR}/.." && pwd)"
@@ -36,19 +37,19 @@ epoch_ms() {
 }
 
 log_info() {
-    printf '[%s] [INFO]  %s\n' "$(utc_now)" "$*" >&2
+    printf '[%s] [INFO]  %s\n' "$(utc_now)" "$*" >&2 || true
 }
 
 log_warn() {
-    printf '[%s] [WARN]  %s\n' "$(utc_now)" "$*" >&2
+    printf '[%s] [WARN]  %s\n' "$(utc_now)" "$*" >&2 || true
 }
 
 log_error() {
-    printf '[%s] [ERROR] %s\n' "$(utc_now)" "$*" >&2
+    printf '[%s] [ERROR] %s\n' "$(utc_now)" "$*" >&2 || true
 }
 
 log_step() {
-    printf '\n[%s] ==> %s\n' "$(utc_now)" "$*" >&2
+    printf '\n[%s] ==> %s\n' "$(utc_now)" "$*" >&2 || true
 }
 
 die() {
@@ -138,7 +139,7 @@ container_restart() {
         container stop "$name" >/dev/null 2>&1 || true
         container start "$name" >/dev/null 2>&1
     else
-        "$runtime" restart "$name" >/dev/null
+        "$runtime" restart -t 60 "$name" >/dev/null
     fi
 }
 
@@ -196,13 +197,14 @@ wait_for_postgres_ready() {
 
     local elapsed=0
     while [ "$elapsed" -lt "$max_wait_secs" ]; do
-        if container_exec "$runtime" "$name" pg_isready -U postgres -d postgres >/dev/null 2>&1; then
+        if container_exec "$runtime" "$name" pg_isready -h 127.0.0.1 -U postgres -d postgres >/dev/null 2>&1; then
             if [ "$require_pggql" = "true" ]; then
-                if container_exec "$runtime" "$name" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+                if container_exec "$runtime" "$name" psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 \
                     -c "CREATE EXTENSION IF NOT EXISTS pg_gql;" >/dev/null 2>&1; then
                     return 0
                 fi
-            else
+            elif container_exec "$runtime" "$name" psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 \
+                -c "SELECT 1;" >/dev/null 2>&1; then
                 return 0
             fi
         fi
@@ -388,9 +390,10 @@ pggql_sim_fixturegen() {
     local scale="$1"
     local seed="$2"
     local out_dir="$3"
+    local shards="${PRODSIM_FIXTURE_SHARDS:-8}"
 
     mkdir -p "$out_dir"
-    "$PGGQL_SIM_BIN" fixturegen --scale "$scale" --seed "$seed" --out "$out_dir"
+    "$PGGQL_SIM_BIN" fixturegen --scale "$scale" --seed "$seed" --shards "$shards" --out "$out_dir"
 }
 
 # Wrapper for `pggql-sim seed` to populate postgres, age, neo4j, or cosmos sources.
@@ -419,6 +422,14 @@ pggql_sim_seed() {
             if [ -n "$extra_arg" ]; then
                 args+=(--database "$extra_arg")
             fi
+            if [ "$source_kind" = "cosmos" ] && [ -n "${COSMOS_NOSQL_CONTAINERS:-}" ]; then
+                args+=(--container "$COSMOS_NOSQL_CONTAINERS")
+            elif [ "$source_kind" = "gremlin" ] && [ -n "${COSMOS_GREMLIN_CONTAINERS:-}" ]; then
+                args+=(--container "$COSMOS_GREMLIN_CONTAINERS")
+            fi
+            if [ -n "${COSMOS_SEED_WORKERS:-}" ]; then
+                args+=(--workers "$COSMOS_SEED_WORKERS")
+            fi
             ;;
         *)
             die "Unsupported source kind '${source_kind}' for pggql_sim_seed"
@@ -436,12 +447,44 @@ pggql_sim_jobconfig() {
     local batch_rows="${5:-5000}"
 
     mkdir -p "$(dirname "$out_config")"
+    local extra_args=()
+    if [ "$source_kind" = "cosmos" ] && [ -n "${COSMOS_NOSQL_CONTAINERS:-}" ]; then
+        extra_args+=(--cosmos-container "$COSMOS_NOSQL_CONTAINERS")
+    elif [ "$source_kind" = "gremlin" ] && [ -n "${COSMOS_GREMLIN_CONTAINERS:-}" ]; then
+        extra_args+=(--cosmos-container "$COSMOS_GREMLIN_CONTAINERS")
+    fi
+
     "$PGGQL_SIM_BIN" gen-config \
         --source "$source_kind" \
         --fixture-dir "$fixture_dir" \
         --graph "$target_graph" \
         --batch-rows "$batch_rows" \
+        "${extra_args[@]+"${extra_args[@]}"}" \
         --out "$out_config"
+}
+
+# Drops a completed target graph and reclaims pgt_meta storage when no other job exists.
+cleanup_target_graph() {
+    local target_dsn="$1"
+    local graph_name="$2"
+    if ! command -v psql >/dev/null 2>&1; then
+        return 0
+    fi
+    psql "$target_dsn" -v ON_ERROR_STOP=0 <<SQL >/dev/null 2>&1 || true
+SELECT gql.request(pg_catalog.format('DROP GRAPH IF EXISTS %I', '${graph_name}'));
+DROP SCHEMA IF EXISTS "${graph_name}" CASCADE;
+DO \$\$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'pgt_meta') THEN
+        IF NOT EXISTS (SELECT 1 FROM pgt_meta.migration_job WHERE target_graph <> '${graph_name}') THEN
+            EXECUTE 'DROP SCHEMA pgt_meta CASCADE';
+        ELSE
+            DELETE FROM pgt_meta.migration_job WHERE target_graph = '${graph_name}';
+        END IF;
+    END IF;
+END \$\$;
+CHECKPOINT;
+SQL
 }
 
 # Wrapper for `pggql-sim rangedigest`.

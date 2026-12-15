@@ -1,0 +1,18 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "load",
+  "jobId": "e7948309-ecc8-533a-90af-414872c4f09d",
+  "planHash": "9775550fdac542252ced71423cfa5fe8ee9c5827811c7b3d3fdebe373da8bec6",
+  "targetGraph": "p3_cosmos_pg19",
+  "shadowGraph": "p3_cosmos_pg19",
+  "storageSchema": "p3_cosmos_pg19",
+  "state": "VERIFIED",
+  "nodeBatches": 0,
+  "nodeRows": 0,
+  "skippedNodeBatches": 0,
+  "edgeBatches": 0,
+  "edgeRows": 0,
+  "skippedEdgeBatches": 0,
+  "compactedAdjacencyRows": 0,
+  "durationMs": 101
+}

@@ -27,7 +27,14 @@ func OpenTargetPool(ctx context.Context, dsnEnv string, explicitDSN string) (*pg
 	if dsn == "" {
 		return nil, fmt.Errorf("target PostgreSQL DSN is empty (set %q or PGGQL_TARGET_DSN)", dsnEnv)
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse target postgres config: %w", err)
+	}
+	if poolCfg.MaxConns < 24 {
+		poolCfg.MaxConns = 24
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect target postgres: %w", err)
 	}

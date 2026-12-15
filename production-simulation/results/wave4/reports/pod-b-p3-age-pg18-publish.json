@@ -1,0 +1,10 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "publish",
+  "jobId": "31f10721-5562-525a-8cc7-aaf1ea5d3c07",
+  "targetGraph": "p3_age_pg18",
+  "shadowGraph": "p3_age_pg18",
+  "storageSchema": "p3_age_pg18",
+  "state": "PUBLISHED",
+  "updatedAt": "2026-12-15T11:44:06Z"
+}

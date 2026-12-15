@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/rioriost/pggql-tools/internal/model"
 	"github.com/rioriost/pggql-tools/internal/source"
 	"github.com/rioriost/pggql-tools/internal/target/pggql"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -293,14 +295,122 @@ func computeMultisetDigest(sigs []string) string {
 // diskMultisetDigest computes an order-independent SHA-256 multiset digest over an arbitrary number
 // of element signatures using 256 disk-backed radix buckets (0x00..0xff) so Go heap usage stays bounded.
 type diskMultisetDigest struct {
+	mu      sync.Mutex
 	dir     string
 	buffers [256][]byte
 	touched [256]bool
 	err     error
 }
 
+type digestWorkerBuf struct {
+	sigBuf  bytes.Buffer
+	keys    []string
+	buckets [256][]byte
+}
+
+func (w *digestWorkerBuf) writeProps(props map[string]canonicalScalar) {
+	w.keys = w.keys[:0]
+	for k := range props {
+		w.keys = append(w.keys, k)
+	}
+	sort.Strings(w.keys)
+	var count [4]byte
+	binary.BigEndian.PutUint32(count[:], uint32(len(w.keys)))
+	w.sigBuf.Write(count[:])
+	for _, k := range w.keys {
+		var kl [2]byte
+		binary.BigEndian.PutUint16(kl[:], uint16(len(k)))
+		w.sigBuf.Write(kl[:])
+		w.sigBuf.WriteString(k)
+		props[k].WriteDigest(&w.sigBuf)
+	}
+}
+
+func (w *digestWorkerBuf) finishIntoBucket(d *diskMultisetDigest) error {
+	sum1 := sha256.Sum256(w.sigBuf.Bytes())
+	var hex64 [64]byte
+	hex.Encode(hex64[:], sum1[:])
+	sum2 := sha256.Sum256(hex64[:])
+	b := int(sum2[0])
+	w.buckets[b] = append(w.buckets[b], sum2[:]...)
+	if len(w.buckets[b]) >= 32*1024 {
+		if err := d.AddBucketChunk(b, w.buckets[b]); err != nil {
+			return err
+		}
+		w.buckets[b] = w.buckets[b][:0]
+	}
+	return nil
+}
+
+func (w *digestWorkerBuf) addNode(srcKeyBytes []byte, labels []string, props map[string]canonicalScalar, d *diskMultisetDigest) error {
+	w.sigBuf.Reset()
+	var kl [4]byte
+	binary.BigEndian.PutUint32(kl[:], uint32(len(srcKeyBytes)))
+	w.sigBuf.Write(kl[:])
+	w.sigBuf.Write(srcKeyBytes)
+	var lc [2]byte
+	binary.BigEndian.PutUint16(lc[:], uint16(len(labels)))
+	w.sigBuf.Write(lc[:])
+	for _, l := range labels {
+		var ll [2]byte
+		binary.BigEndian.PutUint16(ll[:], uint16(len(l)))
+		w.sigBuf.Write(ll[:])
+		w.sigBuf.WriteString(l)
+	}
+	w.writeProps(props)
+	return w.finishIntoBucket(d)
+}
+
+func (w *digestWorkerBuf) addEdge(fromKeyBytes, toKeyBytes []byte, label string, directed bool, props map[string]canonicalScalar, d *diskMultisetDigest) error {
+	w.sigBuf.Reset()
+	for _, kb := range [2][]byte{fromKeyBytes, toKeyBytes} {
+		var kl [4]byte
+		binary.BigEndian.PutUint32(kl[:], uint32(len(kb)))
+		w.sigBuf.Write(kl[:])
+		w.sigBuf.Write(kb)
+	}
+	var ll [2]byte
+	binary.BigEndian.PutUint16(ll[:], uint16(len(label)))
+	w.sigBuf.Write(ll[:])
+	w.sigBuf.WriteString(label)
+	if directed {
+		w.sigBuf.WriteByte(1)
+	} else {
+		w.sigBuf.WriteByte(0)
+	}
+	w.writeProps(props)
+	return w.finishIntoBucket(d)
+}
+
+func (w *digestWorkerBuf) flushAll(d *diskMultisetDigest) error {
+	for b := 0; b < 256; b++ {
+		if len(w.buckets[b]) == 0 {
+			continue
+		}
+		if err := d.AddBucketChunk(b, w.buckets[b]); err != nil {
+			return err
+		}
+		w.buckets[b] = w.buckets[b][:0]
+	}
+	return nil
+}
+
+func verifyTempBaseDir() string {
+	if custom := strings.TrimSpace(os.Getenv("PGGQL_TEMP_DIR")); custom != "" {
+		if err := os.MkdirAll(custom, 0o777); err == nil {
+			return custom
+		}
+	}
+	if st, err := os.Stat("/data"); err == nil && st.IsDir() {
+		if err := os.MkdirAll("/data/tmp", 0o777); err == nil {
+			return "/data/tmp"
+		}
+	}
+	return ""
+}
+
 func newDiskMultisetDigest() (*diskMultisetDigest, error) {
-	dir, err := os.MkdirTemp("", "pggql-verify-*")
+	dir, err := os.MkdirTemp(verifyTempBaseDir(), "pggql-verify-*")
 	if err != nil {
 		return nil, fmt.Errorf("create temp multiset digest dir: %w", err)
 	}
@@ -332,7 +442,28 @@ func (d *diskMultisetDigest) flushBucket(b int) error {
 	return nil
 }
 
+func (d *diskMultisetDigest) AddBucketChunk(b int, chunk []byte) error {
+	if len(chunk) == 0 {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.err != nil {
+		return d.err
+	}
+	d.buffers[b] = append(d.buffers[b], chunk...)
+	if len(d.buffers[b]) >= bucketFlushCap {
+		if err := d.flushBucket(b); err != nil {
+			d.err = err
+			return err
+		}
+	}
+	return nil
+}
+
 func (d *diskMultisetDigest) Add(sig string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.err != nil {
 		return
 	}
@@ -347,6 +478,8 @@ func (d *diskMultisetDigest) Add(sig string) {
 }
 
 func (d *diskMultisetDigest) Finalize() (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.err != nil {
 		return "", d.err
 	}
@@ -360,28 +493,58 @@ func (d *diskMultisetDigest) Finalize() (string, error) {
 	var hexBuf [65]byte
 	hexBuf[64] = '\n'
 
-	for b := 0; b < 256; b++ {
-		if !d.touched[b] {
-			continue
+	type sortedBucketResult struct {
+		chunks [][]byte
+		err    error
+	}
+	const sortWindow = 8
+	for base := 0; base < 256; base += sortWindow {
+		limit := sortWindow
+		if base+limit > 256 {
+			limit = 256 - base
 		}
-		raw, err := os.ReadFile(d.bucketPath(b))
-		if err != nil {
-			return "", fmt.Errorf("read digest bucket %02x: %w", b, err)
+		results := make([]sortedBucketResult, limit)
+		var wg sync.WaitGroup
+		for off := 0; off < limit; off++ {
+			b := base + off
+			if !d.touched[b] {
+				continue
+			}
+			wg.Add(1)
+			go func(slot, bucketIdx int) {
+				defer wg.Done()
+				path := d.bucketPath(bucketIdx)
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					results[slot] = sortedBucketResult{err: fmt.Errorf("read digest bucket %02x: %w", bucketIdx, err)}
+					return
+				}
+				_ = os.Remove(path)
+				if len(raw)%sha256.Size != 0 {
+					results[slot] = sortedBucketResult{err: fmt.Errorf("corrupt digest bucket %02x size %d", bucketIdx, len(raw))}
+					return
+				}
+				n := len(raw) / sha256.Size
+				chunks := make([][]byte, n)
+				for i := 0; i < n; i++ {
+					chunks[i] = raw[i*sha256.Size : (i+1)*sha256.Size]
+				}
+				sort.Slice(chunks, func(i, j int) bool {
+					return bytes.Compare(chunks[i], chunks[j]) < 0
+				})
+				results[slot] = sortedBucketResult{chunks: chunks}
+			}(off, b)
 		}
-		if len(raw)%sha256.Size != 0 {
-			return "", fmt.Errorf("corrupt digest bucket %02x size %d", b, len(raw))
-		}
-		n := len(raw) / sha256.Size
-		chunks := make([][]byte, n)
-		for i := 0; i < n; i++ {
-			chunks[i] = raw[i*sha256.Size : (i+1)*sha256.Size]
-		}
-		sort.Slice(chunks, func(i, j int) bool {
-			return bytes.Compare(chunks[i], chunks[j]) < 0
-		})
-		for _, c := range chunks {
-			hex.Encode(hexBuf[:64], c)
-			master.Write(hexBuf[:])
+		wg.Wait()
+		for off := 0; off < limit; off++ {
+			if results[off].err != nil {
+				return "", results[off].err
+			}
+			for _, c := range results[off].chunks {
+				hex.Encode(hexBuf[:64], c)
+				master.Write(hexBuf[:])
+			}
+			results[off].chunks = nil
 		}
 	}
 
@@ -463,56 +626,134 @@ func computeSourceVerifySnapshot(ctx context.Context, reader source.Reader, dedu
 		SampledEdges:         make([]sampledEdge, 0, sampleSize),
 	}
 
+	const (
+		verifyWorkers   = 8
+		verifyBatchSize = 2048
+	)
+
 	nodeIter, err := reader.OpenNodes(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("open source nodes for verification: %w", err)
 	}
 	defer func() { _ = nodeIter.Close() }()
 
-	nodeRng := rand.New(rand.NewSource(1))
-	for {
-		n, ok, err := nodeIter.Next(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("read source node for verification: %w", err)
-		}
-		if !ok {
-			break
-		}
-		normLabels, err := model.NormalizeNodeLabels(n.Labels, deduplicateLabels)
-		if err != nil {
-			return nil, fmt.Errorf("normalize source node %s labels: %w", n.Key, err)
-		}
-		if err := model.ValidateProperties(n.Properties); err != nil {
-			return nil, fmt.Errorf("validate source node %s properties: %w", n.Key, err)
-		}
-		kb := n.Key.CanonicalBytes()
-		cProps := make(map[string]canonicalScalar, len(n.Properties))
-		for pk, pv := range n.Properties {
-			cProps[pk] = canonicalScalarFromSource(pv)
-		}
+	type nodeWorkerAcc struct {
+		nodes      int64
+		props      int64
+		labelsHist map[string]int64
+	}
+	nodeAccs := make([]nodeWorkerAcc, verifyWorkers)
+	nodeBatchCh := make(chan []model.NodeRecord, verifyWorkers*2)
+	nodeGroup, nodeCtx := errgroup.WithContext(ctx)
 
-		idx := snap.SourceNodes
-		snap.SourceNodes++
-		snap.SourceNodeProps += int64(len(cProps))
-		snap.SourceNodeLabelsHist[formatLabelsHistKey(normLabels)]++
-		srcNodeHasher.Add(canonicalNodeSignature(kb, normLabels, cProps))
-
-		if idx < sampleSize {
-			snap.SampledNodes = append(snap.SampledNodes, sampledNode{
-				Key:        n.Key,
-				KeyBytes:   kb,
-				KeyStr:     string(kb),
-				Labels:     normLabels,
-				Properties: cProps,
-			})
-		} else if j := nodeRng.Int63n(idx + 1); j < int64(sampleSize) {
-			snap.SampledNodes[j] = sampledNode{
-				Key:        n.Key,
-				KeyBytes:   kb,
-				KeyStr:     string(kb),
-				Labels:     normLabels,
-				Properties: cProps,
+	for wIdx := 0; wIdx < verifyWorkers; wIdx++ {
+		wIdx := wIdx
+		nodeAccs[wIdx].labelsHist = make(map[string]int64)
+		nodeGroup.Go(func() error {
+			var wBuf digestWorkerBuf
+			acc := &nodeAccs[wIdx]
+			for batch := range nodeBatchCh {
+				for i := range batch {
+					n := &batch[i]
+					normLabels, err := model.NormalizeNodeLabels(n.Labels, deduplicateLabels)
+					if err != nil {
+						return fmt.Errorf("normalize source node %s labels: %w", n.Key, err)
+					}
+					if err := model.ValidateProperties(n.Properties); err != nil {
+						return fmt.Errorf("validate source node %s properties: %w", n.Key, err)
+					}
+					kb := n.Key.CanonicalBytes()
+					cProps := make(map[string]canonicalScalar, len(n.Properties))
+					for pk, pv := range n.Properties {
+						cProps[pk] = canonicalScalarFromSource(pv)
+					}
+					acc.nodes++
+					acc.props += int64(len(cProps))
+					acc.labelsHist[formatLabelsHistKey(normLabels)]++
+					if err := wBuf.addNode(kb, normLabels, cProps, srcNodeHasher); err != nil {
+						return err
+					}
+				}
 			}
+			return wBuf.flushAll(srcNodeHasher)
+		})
+	}
+
+	nodeGroup.Go(func() error {
+		defer close(nodeBatchCh)
+		nodeRng := rand.New(rand.NewSource(1))
+		batch := make([]model.NodeRecord, 0, verifyBatchSize)
+		var streamIdx int64
+		for {
+			n, ok, err := nodeIter.Next(nodeCtx)
+			if err != nil {
+				return fmt.Errorf("read source node for verification: %w", err)
+			}
+			if !ok {
+				break
+			}
+			idx := streamIdx
+			streamIdx++
+			sampleSlot := -1
+			if idx < sampleSize {
+				sampleSlot = int(idx)
+			} else if j := nodeRng.Int63n(idx + 1); j < int64(sampleSize) {
+				sampleSlot = int(j)
+			}
+			if sampleSlot >= 0 {
+				normLabels, err := model.NormalizeNodeLabels(n.Labels, deduplicateLabels)
+				if err != nil {
+					return fmt.Errorf("normalize source node %s labels: %w", n.Key, err)
+				}
+				if err := model.ValidateProperties(n.Properties); err != nil {
+					return fmt.Errorf("validate source node %s properties: %w", n.Key, err)
+				}
+				kb := n.Key.CanonicalBytes()
+				cProps := make(map[string]canonicalScalar, len(n.Properties))
+				for pk, pv := range n.Properties {
+					cProps[pk] = canonicalScalarFromSource(pv)
+				}
+				sn := sampledNode{
+					Key:        n.Key,
+					KeyBytes:   kb,
+					KeyStr:     string(kb),
+					Labels:     normLabels,
+					Properties: cProps,
+				}
+				if sampleSlot == len(snap.SampledNodes) {
+					snap.SampledNodes = append(snap.SampledNodes, sn)
+				} else {
+					snap.SampledNodes[sampleSlot] = sn
+				}
+			}
+			batch = append(batch, n)
+			if len(batch) >= verifyBatchSize {
+				select {
+				case nodeBatchCh <- batch:
+					batch = make([]model.NodeRecord, 0, verifyBatchSize)
+				case <-nodeCtx.Done():
+					return nodeCtx.Err()
+				}
+			}
+		}
+		if len(batch) > 0 {
+			select {
+			case nodeBatchCh <- batch:
+			case <-nodeCtx.Done():
+				return nodeCtx.Err()
+			}
+		}
+		return nil
+	})
+
+	if err := nodeGroup.Wait(); err != nil {
+		return nil, err
+	}
+	for wIdx := range nodeAccs {
+		snap.SourceNodes += nodeAccs[wIdx].nodes
+		snap.SourceNodeProps += nodeAccs[wIdx].props
+		for k, v := range nodeAccs[wIdx].labelsHist {
+			snap.SourceNodeLabelsHist[k] += v
 		}
 	}
 
@@ -527,68 +768,144 @@ func computeSourceVerifySnapshot(ctx context.Context, reader source.Reader, dedu
 	}
 	defer func() { _ = edgeIter.Close() }()
 
-	edgeRng := rand.New(rand.NewSource(2))
-	for {
-		e, ok, err := edgeIter.Next(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("read source edge for verification: %w", err)
-		}
-		if !ok {
-			break
-		}
-		if err := model.ValidateIdentifier(e.Label); err != nil {
-			return nil, fmt.Errorf("validate source edge %s label: %w", e.Key, err)
-		}
-		if err := model.ValidateProperties(e.Properties); err != nil {
-			return nil, fmt.Errorf("validate source edge %s properties: %w", e.Key, err)
-		}
-		fromBytes := e.FromKey.CanonicalBytes()
-		toBytes := e.ToKey.CanonicalBytes()
-		fromStr := string(fromBytes)
-		toStr := string(toBytes)
+	type edgeWorkerAcc struct {
+		edges      int64
+		directed   int64
+		props      int64
+		labelsHist map[string]int64
+		degrees    map[string]int64
+	}
+	edgeAccs := make([]edgeWorkerAcc, verifyWorkers)
+	edgeBatchCh := make(chan []model.EdgeRecord, verifyWorkers*2)
+	edgeGroup, edgeCtx := errgroup.WithContext(ctx)
 
-		if _, ok := degreeSampleIDs[fromStr]; ok {
-			degreeSampleIDs[fromStr]++
-		}
-		if _, ok := degreeSampleIDs[toStr]; ok {
-			degreeSampleIDs[toStr]++
-		}
-
-		idx := snap.SourceEdges
-		snap.SourceEdges++
-		if e.Directed {
-			snap.SourceDirectedEdges++
-		}
-		snap.SourceEdgeLabelsHist[e.Label]++
-		cProps := make(map[string]canonicalScalar, len(e.Properties))
-		for pk, pv := range e.Properties {
-			cProps[pk] = canonicalScalarFromSource(pv)
-		}
-		snap.SourceEdgeProps += int64(len(cProps))
-		srcEdgeHasher.Add(canonicalEdgeSignature(fromBytes, toBytes, e.Label, e.Directed, cProps))
-
-		if idx < sampleSize {
-			snap.SampledEdges = append(snap.SampledEdges, sampledEdge{
-				Key:        e.Key,
-				FromKey:    e.FromKey,
-				ToKey:      e.ToKey,
-				FromKeyStr: fromStr,
-				ToKeyStr:   toStr,
-				Label:      e.Label,
-				Directed:   e.Directed,
-				Properties: cProps,
-			})
-		} else if j := edgeRng.Int63n(idx + 1); j < int64(sampleSize) {
-			snap.SampledEdges[j] = sampledEdge{
-				Key:        e.Key,
-				FromKey:    e.FromKey,
-				ToKey:      e.ToKey,
-				FromKeyStr: fromStr,
-				ToKeyStr:   toStr,
-				Label:      e.Label,
-				Directed:   e.Directed,
-				Properties: cProps,
+	for wIdx := 0; wIdx < verifyWorkers; wIdx++ {
+		wIdx := wIdx
+		edgeAccs[wIdx].labelsHist = make(map[string]int64)
+		edgeAccs[wIdx].degrees = make(map[string]int64, len(degreeSampleIDs))
+		edgeGroup.Go(func() error {
+			var wBuf digestWorkerBuf
+			acc := &edgeAccs[wIdx]
+			for batch := range edgeBatchCh {
+				for i := range batch {
+					e := &batch[i]
+					if err := model.ValidateIdentifier(e.Label); err != nil {
+						return fmt.Errorf("validate source edge %s label: %w", e.Key, err)
+					}
+					if err := model.ValidateProperties(e.Properties); err != nil {
+						return fmt.Errorf("validate source edge %s properties: %w", e.Key, err)
+					}
+					fromBytes := e.FromKey.CanonicalBytes()
+					toBytes := e.ToKey.CanonicalBytes()
+					if len(degreeSampleIDs) > 0 {
+						if _, ok := degreeSampleIDs[string(fromBytes)]; ok {
+							acc.degrees[string(fromBytes)]++
+						}
+						if _, ok := degreeSampleIDs[string(toBytes)]; ok {
+							acc.degrees[string(toBytes)]++
+						}
+					}
+					acc.edges++
+					if e.Directed {
+						acc.directed++
+					}
+					acc.labelsHist[e.Label]++
+					cProps := make(map[string]canonicalScalar, len(e.Properties))
+					for pk, pv := range e.Properties {
+						cProps[pk] = canonicalScalarFromSource(pv)
+					}
+					acc.props += int64(len(cProps))
+					if err := wBuf.addEdge(fromBytes, toBytes, e.Label, e.Directed, cProps, srcEdgeHasher); err != nil {
+						return err
+					}
+				}
 			}
+			return wBuf.flushAll(srcEdgeHasher)
+		})
+	}
+
+	edgeGroup.Go(func() error {
+		defer close(edgeBatchCh)
+		edgeRng := rand.New(rand.NewSource(2))
+		batch := make([]model.EdgeRecord, 0, verifyBatchSize)
+		var streamIdx int64
+		for {
+			e, ok, err := edgeIter.Next(edgeCtx)
+			if err != nil {
+				return fmt.Errorf("read source edge for verification: %w", err)
+			}
+			if !ok {
+				break
+			}
+			idx := streamIdx
+			streamIdx++
+			sampleSlot := -1
+			if idx < sampleSize {
+				sampleSlot = int(idx)
+			} else if j := edgeRng.Int63n(idx + 1); j < int64(sampleSize) {
+				sampleSlot = int(j)
+			}
+			if sampleSlot >= 0 {
+				if err := model.ValidateIdentifier(e.Label); err != nil {
+					return fmt.Errorf("validate source edge %s label: %w", e.Key, err)
+				}
+				if err := model.ValidateProperties(e.Properties); err != nil {
+					return fmt.Errorf("validate source edge %s properties: %w", e.Key, err)
+				}
+				fromStr := string(e.FromKey.CanonicalBytes())
+				toStr := string(e.ToKey.CanonicalBytes())
+				cProps := make(map[string]canonicalScalar, len(e.Properties))
+				for pk, pv := range e.Properties {
+					cProps[pk] = canonicalScalarFromSource(pv)
+				}
+				se := sampledEdge{
+					Key:        e.Key,
+					FromKey:    e.FromKey,
+					ToKey:      e.ToKey,
+					FromKeyStr: fromStr,
+					ToKeyStr:   toStr,
+					Label:      e.Label,
+					Directed:   e.Directed,
+					Properties: cProps,
+				}
+				if sampleSlot == len(snap.SampledEdges) {
+					snap.SampledEdges = append(snap.SampledEdges, se)
+				} else {
+					snap.SampledEdges[sampleSlot] = se
+				}
+			}
+			batch = append(batch, e)
+			if len(batch) >= verifyBatchSize {
+				select {
+				case edgeBatchCh <- batch:
+					batch = make([]model.EdgeRecord, 0, verifyBatchSize)
+				case <-edgeCtx.Done():
+					return edgeCtx.Err()
+				}
+			}
+		}
+		if len(batch) > 0 {
+			select {
+			case edgeBatchCh <- batch:
+			case <-edgeCtx.Done():
+				return edgeCtx.Err()
+			}
+		}
+		return nil
+	})
+
+	if err := edgeGroup.Wait(); err != nil {
+		return nil, err
+	}
+	for wIdx := range edgeAccs {
+		snap.SourceEdges += edgeAccs[wIdx].edges
+		snap.SourceDirectedEdges += edgeAccs[wIdx].directed
+		snap.SourceEdgeProps += edgeAccs[wIdx].props
+		for k, v := range edgeAccs[wIdx].labelsHist {
+			snap.SourceEdgeLabelsHist[k] += v
+		}
+		for k, v := range edgeAccs[wIdx].degrees {
+			degreeSampleIDs[k] += v
 		}
 	}
 
@@ -628,7 +945,11 @@ func collectOrLoadSourceVerifySnapshot(ctx context.Context, reader source.Reader
 		return computeSourceVerifySnapshot(ctx, reader, deduplicateLabels)
 	}
 	sum := sha256.Sum256(rawKey)
-	basePath := filepath.Join(os.TempDir(), fmt.Sprintf("pggql-verify-source-v1-%x", sum[:16]))
+	snapTmpDir := verifyTempBaseDir()
+	if snapTmpDir == "" {
+		snapTmpDir = os.TempDir()
+	}
+	basePath := filepath.Join(snapTmpDir, fmt.Sprintf("pggql-verify-source-v1-%x", sum[:16]))
 	lockPath := basePath + ".lock"
 	jsonPath := basePath + ".json"
 
@@ -813,8 +1134,9 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		res.Tier2.NodeMismatches += absInt64(res.Tier1.MappedNodes - res.Tier1.TargetNodes)
 	}
 
-	// Stream target nodes in keyset pages of 50,000 rows joined with pgt_meta.id_map and lateral property unpacker.
+	// Stream target nodes joined with pgt_meta.id_map and build compact in-memory dst_node_id -> src_key lookup.
 	sampledTargetNodes := make(map[string]sampledTargetNode, len(sampledNodes))
+	nodeKeys := newDstNodeKeyTable(res.Tier1.TargetNodes)
 	processedTargetNodes, err := streamTargetNodes(
 		ctx,
 		pool,
@@ -824,6 +1146,7 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		&res.Tier1,
 		sampledSourceNodes,
 		sampledTargetNodes,
+		nodeKeys,
 	)
 	if err != nil {
 		res.Duration = time.Since(start)
@@ -835,7 +1158,12 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		addMismatch("target nodes joined with pgt_meta.id_map matched %d rows, expected %d", processedTargetNodes, res.Tier1.TargetNodes)
 	}
 
-	// Stream target edges in keyset pages of 50,000 rows joined with pgt_meta.id_map and lateral property unpacker.
+	var edgeKeyLookup *dstNodeKeyTable
+	if res.Tier1.MappedNodes == res.Tier1.TargetNodes && processedTargetNodes == res.Tier1.TargetNodes {
+		edgeKeyLookup = nodeKeys
+	}
+
+	// Stream target edges (using in-memory dstNodeKeyTable when complete to eliminate 2x id_map SQL joins).
 	sampledTargetEdgeCandidates := make(map[sampledEdgeKey][]map[string]canonicalScalar, len(sampledEdges))
 	processedTargetEdges, err := streamTargetEdges(
 		ctx,
@@ -848,6 +1176,7 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		dstSampleDegrees,
 		sampledEdgeLookup,
 		sampledTargetEdgeCandidates,
+		edgeKeyLookup,
 	)
 	if err != nil {
 		res.Duration = time.Since(start)
@@ -1005,7 +1334,7 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 	if gqlGraph == "" {
 		gqlGraph = job.TargetGraph
 	}
-	const gqlNodesSQL = `SELECT COALESCE((SELECT cnt FROM gql.query($1, 'MATCH (n) RETURN COUNT(*) AS cnt GROUP BY ()', '{}'::jsonb, 10, 600000) AS q(cnt bigint)), 0)`
+	const gqlNodesSQL = `SELECT COALESCE((SELECT cnt FROM gql.query($1, 'MATCH (n) RETURN COUNT(*) AS cnt GROUP BY ()', '{}'::jsonb, 10, 1000000) AS q(cnt bigint)), 0)`
 	if err := pool.QueryRow(ctx, gqlNodesSQL, gqlGraph).Scan(&res.Tier3.GQLNodeCount); err != nil {
 		res.Duration = time.Since(start)
 		return res, fmt.Errorf("tier3 gql.query node count on %q: %w", gqlGraph, err)
@@ -1021,8 +1350,28 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		Passed:   nodeCountOK,
 	})
 
-	const gqlEdgesSQL = `SELECT COALESCE((SELECT cnt FROM gql.query($1, 'MATCH ()-[e]->() RETURN COUNT(*) AS cnt GROUP BY ()', '{}'::jsonb, 10, 600000) AS q(cnt bigint)), 0)`
-	if err := pool.QueryRow(ctx, gqlEdgesSQL, gqlGraph).Scan(&res.Tier3.GQLEdgeCount); err != nil {
+	const gqlEdgesSQL = `SELECT COALESCE((SELECT cnt FROM gql.query($1, 'MATCH ()-[e]->() RETURN COUNT(*) AS cnt GROUP BY ()', '{}'::jsonb, 10, 1000000) AS q(cnt bigint)), 0)`
+	if err := func() error {
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Release()
+		tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if res.Tier1.TargetNodes >= 1_000_000 {
+			if _, err := tx.Exec(ctx, `SET LOCAL work_mem = '8GB'; SET LOCAL enable_memoize = off`); err != nil {
+				return err
+			}
+		}
+		if err := tx.QueryRow(ctx, gqlEdgesSQL, gqlGraph).Scan(&res.Tier3.GQLEdgeCount); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}(); err != nil {
 		res.Duration = time.Since(start)
 		return res, fmt.Errorf("tier3 gql.query edge count on %q: %w", gqlGraph, err)
 	}
@@ -1039,7 +1388,15 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 
 	sampleMatOK := true
 	if res.Tier1.TargetNodes > 0 {
-		const gqlNodeSampleSQL = `SELECT count(*) FROM gql.query($1, 'MATCH (n) RETURN n LIMIT 100', '{}'::jsonb, 100, 60000) AS q(n gql.typed_node_value)`
+		gqlNodeSampleSQL := fmt.Sprintf(`
+SELECT count(*) FROM (
+	SELECT t.id::bigint AS gid FROM %s.nodes t LIMIT 100
+) s
+CROSS JOIN LATERAL gql.query(
+	$1,
+	format('MATCH (n) WHERE GRAPH_ID(n) = %%s RETURN n', s.gid),
+	'{}'::jsonb, 10, 1000
+) AS q(n gql.typed_node_value)`, schemaIdent)
 		var actualNodeSample int64
 		if err := pool.QueryRow(ctx, gqlNodeSampleSQL, gqlGraph).Scan(&actualNodeSample); err != nil {
 			res.Duration = time.Since(start)
@@ -1059,7 +1416,15 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		})
 	}
 	if res.Tier1.TargetEdges > 0 {
-		const gqlEdgeSampleSQL = `SELECT count(*) FROM gql.query($1, 'MATCH ()-[e]->() RETURN e LIMIT 100', '{}'::jsonb, 100, 60000) AS q(e gql.typed_edge_value)`
+		gqlEdgeSampleSQL := fmt.Sprintf(`
+SELECT count(*) FROM (
+	SELECT t.id::bigint AS gid FROM %s.edges t WHERE t.directed LIMIT 100
+) s
+CROSS JOIN LATERAL gql.query(
+	$1,
+	format('MATCH ()-[e]->() WHERE GRAPH_ID(e) = %%s RETURN e', s.gid),
+	'{}'::jsonb, 10, 1000
+) AS q(e gql.typed_edge_value)`, schemaIdent)
 		var actualEdgeSample int64
 		if err := pool.QueryRow(ctx, gqlEdgeSampleSQL, gqlGraph).Scan(&actualEdgeSample); err != nil {
 			res.Duration = time.Since(start)
@@ -1222,6 +1587,152 @@ func unpackPropertyMapSendBytes(schemaIdent, tableName string, entityID int64, r
 	return props, nil
 }
 
+const dstNodeKeyPresentBit = uint64(1) << 63
+
+type dstNodeKeyTable struct {
+	mu     sync.Mutex
+	arena  []byte
+	dense  []uint64
+	sparse map[int64][]byte
+}
+
+type dstNodeKeyEntry struct {
+	dstID int64
+	off   int
+	kLen  int
+}
+
+func newDstNodeKeyTable(expectedNodes int64) *dstNodeKeyTable {
+	if expectedNodes < 0 {
+		expectedNodes = 0
+	}
+	return &dstNodeKeyTable{
+		arena: make([]byte, 0, expectedNodes*12),
+		dense: make([]uint64, expectedNodes+1),
+	}
+}
+
+func (t *dstNodeKeyTable) ensureDenseMaxID(maxID int64) {
+	if t == nil || maxID < int64(len(t.dense)) {
+		return
+	}
+	maxReasonable := int64(len(t.dense))*2 + 1_000_000
+	if maxID > maxReasonable {
+		return
+	}
+	grown := make([]uint64, maxID+1)
+	copy(grown, t.dense)
+	t.dense = grown
+}
+
+func (t *dstNodeKeyTable) put(dstID int64, srcKey []byte) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	off := len(t.arena)
+	kLen := len(srcKey)
+	if dstID >= 0 && dstID < int64(len(t.dense)) && kLen <= 0xFFFF && uint64(off) <= ((uint64(1)<<47)-1) {
+		t.arena = append(t.arena, srcKey...)
+		t.dense[dstID] = dstNodeKeyPresentBit | (uint64(off) << 16) | uint64(kLen)
+		return
+	}
+	if t.sparse == nil {
+		t.sparse = make(map[int64][]byte)
+	}
+	t.sparse[dstID] = append([]byte(nil), srcKey...)
+}
+
+func (t *dstNodeKeyTable) putSlab(slab []byte, entries []dstNodeKeyEntry) {
+	if t == nil || len(entries) == 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	baseOff := len(t.arena)
+	t.arena = append(t.arena, slab...)
+	for _, e := range entries {
+		srcKey := slab[e.off : e.off+e.kLen]
+		off := baseOff + e.off
+		if e.dstID >= 0 && e.dstID < int64(len(t.dense)) && e.kLen <= 0xFFFF && uint64(off) <= ((uint64(1)<<47)-1) {
+			t.dense[e.dstID] = dstNodeKeyPresentBit | (uint64(off) << 16) | uint64(e.kLen)
+			continue
+		}
+		if t.sparse == nil {
+			t.sparse = make(map[int64][]byte)
+		}
+		t.sparse[e.dstID] = append([]byte(nil), srcKey...)
+	}
+}
+
+func (t *dstNodeKeyTable) get(dstID int64) ([]byte, bool) {
+	if t == nil {
+		return nil, false
+	}
+	if dstID >= 0 && dstID < int64(len(t.dense)) {
+		packed := t.dense[dstID]
+		if packed&dstNodeKeyPresentBit != 0 {
+			off := int((packed &^ dstNodeKeyPresentBit) >> 16)
+			kLen := int(packed & 0xFFFF)
+			return t.arena[off : off+kLen], true
+		}
+	}
+	if t.sparse != nil {
+		b, ok := t.sparse[dstID]
+		return b, ok
+	}
+	return nil, false
+}
+
+type verifyIDRange struct {
+	lo int64
+	hi int64
+}
+
+func queryTableGraphIDBounds(ctx context.Context, pool *pgxpool.Pool, schemaIdent, tableIdent string) (int64, int64, bool, error) {
+	boundsSQL := fmt.Sprintf(`
+SELECT
+    (SELECT t.id::bigint FROM %[1]s.%[2]s t ORDER BY t.id USING OPERATOR(gql.<) LIMIT 1),
+    (SELECT t.id::bigint FROM %[1]s.%[2]s t ORDER BY t.id USING OPERATOR(gql.>) LIMIT 1)
+`, schemaIdent, tableIdent)
+	var minID, maxID *int64
+	if err := pool.QueryRow(ctx, boundsSQL).Scan(&minID, &maxID); err != nil {
+		return 0, 0, false, fmt.Errorf("query %s.%s id bounds: %w", schemaIdent, tableIdent, err)
+	}
+	if minID == nil || maxID == nil || *maxID < *minID {
+		return 0, 0, false, nil
+	}
+	return *minID, *maxID, true, nil
+}
+
+func splitVerifyIDRanges(minID, maxID int64, targetParts int) []verifyIDRange {
+	if maxID < minID {
+		return nil
+	}
+	if targetParts <= 1 || maxID-minID < 65536 {
+		return []verifyIDRange{{lo: minID, hi: maxID}}
+	}
+	span := maxID - minID + 1
+	if span < int64(targetParts) {
+		targetParts = int(span)
+	}
+	step := span / int64(targetParts)
+	rem := span % int64(targetParts)
+	ranges := make([]verifyIDRange, 0, targetParts)
+	cur := minID
+	for i := 0; i < targetParts; i++ {
+		width := step
+		if int64(i) < rem {
+			width++
+		}
+		hi := cur + width - 1
+		ranges = append(ranges, verifyIDRange{lo: cur, hi: hi})
+		cur = hi + 1
+	}
+	return ranges
+}
+
 func streamTargetNodes(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -1231,23 +1742,20 @@ func streamTargetNodes(
 	tier1 *Tier1Result,
 	sampledSourceNodes map[string]sampledNode,
 	sampledTargetNodes map[string]sampledTargetNode,
+	nodeKeys *dstNodeKeyTable,
 ) (int64, error) {
-	conn, err := pool.Acquire(ctx)
+	minID, maxID, hasRows, err := queryTableGraphIDBounds(ctx, pool, schemaIdent, "nodes")
 	if err != nil {
-		return 0, fmt.Errorf("acquire conn for target nodes %s.nodes: %w", schemaIdent, err)
+		return 0, err
 	}
-	defer conn.Release()
-
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return 0, fmt.Errorf("begin read-only tx for target nodes %s.nodes: %w", schemaIdent, err)
+	if !hasRows {
+		return 0, nil
 	}
-	defer func() {
-		_ = tx.Rollback(ctx)
-	}()
-
-	if _, err := tx.Exec(ctx, `SET LOCAL work_mem = '2GB'; SET LOCAL jit = off;`); err != nil {
-		return 0, fmt.Errorf("configure work_mem for target nodes %s.nodes: %w", schemaIdent, err)
+	nodeKeys.ensureDenseMaxID(maxID)
+	ranges := splitVerifyIDRanges(minID, maxID, 256)
+	workers := 8
+	if len(ranges) < workers {
+		workers = len(ranges)
 	}
 
 	query := fmt.Sprintf(`
@@ -1258,55 +1766,140 @@ SELECT
     COALESCE(n.labels, ARRAY[]::text[]) AS labels,
     gql.property_map_send(n.properties) AS raw_props
 FROM %s.nodes n
-JOIN pgt_meta.id_map m ON m.job_id = $1::uuid AND m.dst_node_id = n.id::bigint
+JOIN pgt_meta.id_map m
+  ON m.job_id = $1::uuid
+ AND m.dst_node_id = n.id::bigint
+WHERE n.id OPERATOR(gql.>=) $2::bigint::gql.graphid
+  AND n.id OPERATOR(gql.<=) $3::bigint::gql.graphid
+  AND m.dst_node_id >= $2::bigint
+  AND m.dst_node_id <= $3::bigint
 `, schemaIdent)
 
-	rows, err := tx.Query(ctx, query, jobID)
-	if err != nil {
-		return 0, fmt.Errorf("stream target nodes from %s.nodes: %w", schemaIdent, err)
+	type targetNodeWorkerAcc struct {
+		nodes      int64
+		props      int64
+		labelsHist map[string]int64
+		sampled    map[string]sampledTargetNode
 	}
-	defer rows.Close()
+	accs := make([]targetNodeWorkerAcc, workers)
+	rangeCh := make(chan verifyIDRange, len(ranges))
+	for _, r := range ranges {
+		rangeCh <- r
+	}
+	close(rangeCh)
+
+	g, gctx := errgroup.WithContext(ctx)
+	for wIdx := 0; wIdx < workers; wIdx++ {
+		wIdx := wIdx
+		accs[wIdx].labelsHist = make(map[string]int64)
+		accs[wIdx].sampled = make(map[string]sampledTargetNode)
+		g.Go(func() error {
+			conn, err := pool.Acquire(gctx)
+			if err != nil {
+				return fmt.Errorf("acquire conn for target nodes %s.nodes: %w", schemaIdent, err)
+			}
+			defer conn.Release()
+
+			var wBuf digestWorkerBuf
+			acc := &accs[wIdx]
+			slab := make([]byte, 0, 64*1024)
+			entries := make([]dstNodeKeyEntry, 0, 2048)
+
+			for r := range rangeCh {
+				tx, err := conn.BeginTx(gctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+				if err != nil {
+					return fmt.Errorf("begin read-only tx for target nodes %s.nodes: %w", schemaIdent, err)
+				}
+				if _, err := tx.Exec(gctx, `SET LOCAL max_parallel_workers_per_gather = 0; SET LOCAL work_mem = '384MB'; SET LOCAL jit = off;`); err != nil {
+					_ = tx.Rollback(gctx)
+					return fmt.Errorf("configure work_mem for target nodes %s.nodes: %w", schemaIdent, err)
+				}
+				rows, err := tx.Query(gctx, query, jobID, r.lo, r.hi)
+				if err != nil {
+					_ = tx.Rollback(gctx)
+					return fmt.Errorf("stream target nodes from %s.nodes [%d..%d]: %w", schemaIdent, r.lo, r.hi, err)
+				}
+				for rows.Next() {
+					var dstID int64
+					var srcNS int16
+					var srcKey []byte
+					var labels []string
+					var rawProps []byte
+
+					if err := rows.Scan(&dstID, &srcNS, &srcKey, &labels, &rawProps); err != nil {
+						rows.Close()
+						_ = tx.Rollback(gctx)
+						return fmt.Errorf("scan streamed target node from %s.nodes: %w", schemaIdent, err)
+					}
+					curProps, err := unpackPropertyMapSendBytes(schemaIdent, "nodes", dstID, rawProps)
+					if err != nil {
+						rows.Close()
+						_ = tx.Rollback(gctx)
+						return err
+					}
+					var curLabels []string
+					if labels == nil {
+						curLabels = []string{}
+					} else {
+						curLabels = append([]string(nil), labels...)
+					}
+					if nodeKeys != nil {
+						off := len(slab)
+						slab = append(slab, srcKey...)
+						entries = append(entries, dstNodeKeyEntry{dstID: dstID, off: off, kLen: len(srcKey)})
+						if len(entries) >= 2048 || len(slab) >= 64*1024 {
+							nodeKeys.putSlab(slab, entries)
+							slab = slab[:0]
+							entries = entries[:0]
+						}
+					}
+					acc.nodes++
+					acc.props += int64(len(curProps))
+					acc.labelsHist[formatLabelsHistKey(curLabels)]++
+					if err := wBuf.addNode(srcKey, curLabels, curProps, dstNodeHasher); err != nil {
+						rows.Close()
+						_ = tx.Rollback(gctx)
+						return err
+					}
+					if len(sampledSourceNodes) > 0 {
+						if _, ok := sampledSourceNodes[string(srcKey)]; ok {
+							acc.sampled[string(srcKey)] = sampledTargetNode{
+								Labels:     curLabels,
+								Properties: curProps,
+							}
+						}
+					}
+				}
+				rowErr := rows.Err()
+				rows.Close()
+				_ = tx.Rollback(gctx)
+				if rowErr != nil {
+					return fmt.Errorf("iterate streamed target nodes from %s.nodes [%d..%d]: %w", schemaIdent, r.lo, r.hi, rowErr)
+				}
+			}
+
+			if nodeKeys != nil && len(entries) > 0 {
+				nodeKeys.putSlab(slab, entries)
+			}
+			return wBuf.flushAll(dstNodeHasher)
+		})
+	}
+
+	if err := g.Wait(); err != nil {
+		return 0, err
+	}
 
 	var totalNodes int64
-	for rows.Next() {
-		var dstID int64
-		var srcNS int16
-		var srcKey []byte
-		var labels []string
-		var rawProps []byte
-
-		if err := rows.Scan(&dstID, &srcNS, &srcKey, &labels, &rawProps); err != nil {
-			return totalNodes, fmt.Errorf("scan streamed target node from %s.nodes: %w", schemaIdent, err)
+	for wIdx := range accs {
+		totalNodes += accs[wIdx].nodes
+		tier1.TargetNodeProps += accs[wIdx].props
+		for k, v := range accs[wIdx].labelsHist {
+			tier1.TargetNodeLabelsHist[k] += v
 		}
-
-		curProps, err := unpackPropertyMapSendBytes(schemaIdent, "nodes", dstID, rawProps)
-		if err != nil {
-			return totalNodes, err
-		}
-		var curLabels []string
-		if labels == nil {
-			curLabels = []string{}
-		} else {
-			curLabels = append([]string(nil), labels...)
-		}
-		curSrcKey := append([]byte(nil), srcKey...)
-
-		totalNodes++
-		tier1.TargetNodeProps += int64(len(curProps))
-		tier1.TargetNodeLabelsHist[formatLabelsHistKey(curLabels)]++
-		dstNodeHasher.Add(canonicalNodeSignature(curSrcKey, curLabels, curProps))
-		kStr := string(curSrcKey)
-		if _, ok := sampledSourceNodes[kStr]; ok {
-			sampledTargetNodes[kStr] = sampledTargetNode{
-				Labels:     curLabels,
-				Properties: curProps,
-			}
+		for k, v := range accs[wIdx].sampled {
+			sampledTargetNodes[k] = v
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return totalNodes, fmt.Errorf("iterate streamed target nodes from %s.nodes: %w", schemaIdent, err)
-	}
-
 	return totalNodes, nil
 }
 
@@ -1321,7 +1914,160 @@ func streamTargetEdges(
 	dstSampleDegrees map[string]int64,
 	sampledEdgeLookup map[sampledEdgeKey]bool,
 	sampledTargetEdgeCandidates map[sampledEdgeKey][]map[string]canonicalScalar,
+	nodeKeys *dstNodeKeyTable,
 ) (int64, error) {
+	if nodeKeys != nil {
+		minID, maxID, hasRows, err := queryTableGraphIDBounds(ctx, pool, schemaIdent, "edges")
+		if err != nil {
+			return 0, err
+		}
+		if !hasRows {
+			return 0, nil
+		}
+		ranges := splitVerifyIDRanges(minID, maxID, 256)
+		workers := 8
+		if len(ranges) < workers {
+			workers = len(ranges)
+		}
+
+		query := fmt.Sprintf(`
+SELECT
+    e.id::bigint AS dst_id,
+    e.source::bigint AS src_dst_id,
+    e.target::bigint AS tgt_dst_id,
+    e.label,
+    e.directed,
+    gql.property_map_send(e.properties) AS raw_props
+FROM %s.edges e
+WHERE e.id OPERATOR(gql.>=) $1::bigint::gql.graphid
+  AND e.id OPERATOR(gql.<=) $2::bigint::gql.graphid
+`, schemaIdent)
+
+		type targetEdgeWorkerAcc struct {
+			edges      int64
+			props      int64
+			labelsHist map[string]int64
+			degrees    map[string]int64
+			sampled    map[sampledEdgeKey][]map[string]canonicalScalar
+		}
+		accs := make([]targetEdgeWorkerAcc, workers)
+		rangeCh := make(chan verifyIDRange, len(ranges))
+		for _, r := range ranges {
+			rangeCh <- r
+		}
+		close(rangeCh)
+
+		g, gctx := errgroup.WithContext(ctx)
+		for wIdx := 0; wIdx < workers; wIdx++ {
+			wIdx := wIdx
+			accs[wIdx].labelsHist = make(map[string]int64)
+			accs[wIdx].degrees = make(map[string]int64, len(degreeSampleIDs))
+			accs[wIdx].sampled = make(map[sampledEdgeKey][]map[string]canonicalScalar)
+			g.Go(func() error {
+				conn, err := pool.Acquire(gctx)
+				if err != nil {
+					return fmt.Errorf("acquire conn for target edges %s.edges: %w", schemaIdent, err)
+				}
+				defer conn.Release()
+
+				var wBuf digestWorkerBuf
+				acc := &accs[wIdx]
+				for r := range rangeCh {
+					tx, err := conn.BeginTx(gctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+					if err != nil {
+						return fmt.Errorf("begin read-only tx for target edges %s.edges: %w", schemaIdent, err)
+					}
+					if _, err := tx.Exec(gctx, `SET LOCAL max_parallel_workers_per_gather = 0; SET LOCAL jit = off;`); err != nil {
+						_ = tx.Rollback(gctx)
+						return fmt.Errorf("configure session for target edges %s.edges: %w", schemaIdent, err)
+					}
+					rows, err := tx.Query(gctx, query, r.lo, r.hi)
+					if err != nil {
+						_ = tx.Rollback(gctx)
+						return fmt.Errorf("stream target edges from %s.edges [%d..%d]: %w", schemaIdent, r.lo, r.hi, err)
+					}
+					for rows.Next() {
+						var dstID, srcDstID, tgtDstID int64
+						var label string
+						var directed bool
+						var rawProps []byte
+
+						if err := rows.Scan(&dstID, &srcDstID, &tgtDstID, &label, &directed, &rawProps); err != nil {
+							rows.Close()
+							_ = tx.Rollback(gctx)
+							return fmt.Errorf("scan streamed target edge from %s.edges: %w", schemaIdent, err)
+						}
+						fromKey, ok1 := nodeKeys.get(srcDstID)
+						toKey, ok2 := nodeKeys.get(tgtDstID)
+						if !ok1 || !ok2 {
+							continue
+						}
+						curProps, err := unpackPropertyMapSendBytes(schemaIdent, "edges", dstID, rawProps)
+						if err != nil {
+							rows.Close()
+							_ = tx.Rollback(gctx)
+							return err
+						}
+						acc.edges++
+						acc.props += int64(len(curProps))
+						acc.labelsHist[label]++
+						if err := wBuf.addEdge(fromKey, toKey, label, directed, curProps, dstEdgeHasher); err != nil {
+							rows.Close()
+							_ = tx.Rollback(gctx)
+							return err
+						}
+						if len(degreeSampleIDs) > 0 {
+							if _, ok := degreeSampleIDs[string(fromKey)]; ok {
+								acc.degrees[string(fromKey)]++
+							}
+							if _, ok := degreeSampleIDs[string(toKey)]; ok {
+								acc.degrees[string(toKey)]++
+							}
+						}
+						if len(sampledEdgeLookup) > 0 {
+							ek := sampledEdgeKey{
+								FromKeyStr: string(fromKey),
+								ToKeyStr:   string(toKey),
+								Label:      label,
+								Directed:   directed,
+							}
+							if sampledEdgeLookup[ek] {
+								acc.sampled[ek] = append(acc.sampled[ek], curProps)
+							}
+						}
+					}
+					rowErr := rows.Err()
+					rows.Close()
+					_ = tx.Rollback(gctx)
+					if rowErr != nil {
+						return fmt.Errorf("iterate streamed target edges from %s.edges [%d..%d]: %w", schemaIdent, r.lo, r.hi, rowErr)
+					}
+				}
+				return wBuf.flushAll(dstEdgeHasher)
+			})
+		}
+
+		if err := g.Wait(); err != nil {
+			return 0, err
+		}
+
+		var totalEdges int64
+		for wIdx := range accs {
+			totalEdges += accs[wIdx].edges
+			tier1.TargetEdgeProps += accs[wIdx].props
+			for k, v := range accs[wIdx].labelsHist {
+				tier1.TargetEdgeLabelsHist[k] += v
+			}
+			for k, v := range accs[wIdx].degrees {
+				dstSampleDegrees[k] += v
+			}
+			for ek, list := range accs[wIdx].sampled {
+				sampledTargetEdgeCandidates[ek] = append(sampledTargetEdgeCandidates[ek], list...)
+			}
+		}
+		return totalEdges, nil
+	}
+
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("acquire conn for target edges %s.edges: %w", schemaIdent, err)

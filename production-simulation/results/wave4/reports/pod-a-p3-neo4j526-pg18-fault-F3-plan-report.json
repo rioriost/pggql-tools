@@ -1,0 +1,25 @@
+{
+  "apiVersion": "pggql.tools/v1alpha1",
+  "command": "plan",
+  "planHash": "64020065326cf05a3e3aa190e0e36daf7f9aace90ed8971195090dab20dbf759",
+  "numericRuleVersion": "rc3-numeric-v1",
+  "createdAt": "2026-12-15T16:06:48Z",
+  "sourceKind": "neo4j",
+  "dataset": "prodsim-neo4j526",
+  "snapshot": "seed-20260829",
+  "sourceFingerprint": "sha256:bbcdbeb50cd0c167e1915efa7eb70026",
+  "targetGraph": "flt_f3_p3_neo4j526_pg18",
+  "estimatedNodes": 160000000,
+  "estimatedEdges": 400000000,
+  "supportsResume": true,
+  "targetPreflight": {
+    "extensionVersion": "1.0.0",
+    "pgVersionNum": 180007,
+    "serverEncoding": "UTF8",
+    "shadowGraph": "flt_f3_p3_neo4j526_pg18",
+    "storageSchema": "flt_f3_p3_neo4j526_pg18",
+    "targetGraph": "flt_f3_p3_neo4j526_pg18",
+    "walLevel": "replica"
+  },
+  "planPath": "/home/azureuser/pggql-sim/production-simulation/results/wave4/reports/pod-a-p3-neo4j526-pg18-fault-F3-plan.json"
+}

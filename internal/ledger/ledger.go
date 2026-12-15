@@ -151,7 +151,7 @@ CREATE TABLE IF NOT EXISTS pgt_meta.id_map (
     UNIQUE (job_id, dst_node_id)
 );
 
-CREATE INDEX IF NOT EXISTS id_map_cov_idx ON pgt_meta.id_map (job_id, src_namespace, src_key) INCLUDE (dst_node_id);
+DROP INDEX IF EXISTS pgt_meta.id_map_cov_idx;
 
 CREATE TABLE IF NOT EXISTS pgt_meta.batch_log (
     job_id uuid NOT NULL REFERENCES pgt_meta.migration_job(job_id) ON DELETE CASCADE,
@@ -361,12 +361,19 @@ WHERE job_id = $1::uuid AND phase = $2 AND batch_seq = $3
 	return true, nil
 }
 
-// RecordBatchInTx inserts a batch commit entry into pgt_meta.batch_log and updates pgt_meta.migration_job.
-func RecordBatchInTx(ctx context.Context, tx pgx.Tx, jobID string, phase string, batch model.Batch, nextState string) error {
+// RecordBatchLogOnlyInTx inserts a batch commit entry into pgt_meta.batch_log without updating pgt_meta.migration_job.
+// This allows parallel writer workers to commit disjoint batches concurrently without serializing on the migration_job row lock,
+// while a coordinator advances migration_job's contiguous watermark via AdvanceJobWatermark.
+func RecordBatchLogOnlyInTx(ctx context.Context, tx pgx.Tx, jobID string, phase string, batch model.Batch, payloadSHA256 []byte) error {
+	_, _, err := insertBatchLogRowInTx(ctx, tx, jobID, phase, batch, payloadSHA256)
+	return err
+}
+
+func insertBatchLogRowInTx(ctx context.Context, tx pgx.Tx, jobID string, phase string, batch model.Batch, payloadSHA256 []byte) (string, string, error) {
 	jobUUID := NormalizeJobUUID(jobID)
 	normPhase, err := normalizeBatchPhase(phase)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 
 	cursorLo := batch.Cursor
@@ -385,14 +392,19 @@ func RecordBatchInTx(ctx context.Context, tx pgx.Tx, jobID string, phase string,
 
 	loJSON, err := json.Marshal(cursorLo)
 	if err != nil {
-		return fmt.Errorf("marshal cursor_lo: %w", err)
+		return "", "", fmt.Errorf("marshal cursor_lo: %w", err)
 	}
 	hiJSON, err := json.Marshal(cursorHi)
 	if err != nil {
-		return fmt.Errorf("marshal cursor_hi: %w", err)
+		return "", "", fmt.Errorf("marshal cursor_hi: %w", err)
 	}
 
-	digest := batch.Digest()
+	digestBytes := payloadSHA256
+	if len(digestBytes) != sha256.Size {
+		d := batch.Digest()
+		digestBytes = d[:]
+	}
+
 	const insertLogSQL = `
 INSERT INTO pgt_meta.batch_log (
     job_id, phase, batch_seq, cursor_lo, cursor_hi, row_count, payload_sha256, committed_at
@@ -408,9 +420,64 @@ VALUES ($1::uuid, $2, $3, $4::jsonb, $5::jsonb, $6, $7, clock_timestamp())
 		string(loJSON),
 		string(hiJSON),
 		batch.RowCount(),
-		digest[:],
+		digestBytes,
 	); err != nil {
-		return fmt.Errorf("insert batch_log (%s, %s, %d): %w", jobUUID, normPhase, batch.Seq, err)
+		return "", "", fmt.Errorf("insert batch_log (%s, %s, %d): %w", jobUUID, normPhase, batch.Seq, err)
+	}
+
+	return jobUUID, string(hiJSON), nil
+}
+
+// AdvanceJobWatermark monotonically advances pgt_meta.migration_job's contiguous batch watermark for the given phase.
+func AdvanceJobWatermark(ctx context.Context, pool *pgxpool.Pool, jobID string, phase string, contiguousSeq int64, contiguousCursor model.Cursor, nextState string) error {
+	jobUUID := NormalizeJobUUID(jobID)
+	normPhase, err := normalizeBatchPhase(phase)
+	if err != nil {
+		return err
+	}
+	hiJSON, err := json.Marshal(contiguousCursor)
+	if err != nil {
+		return fmt.Errorf("marshal watermark cursor: %w", err)
+	}
+	if normPhase == PhaseNodes {
+		const updateNodeJobSQL = `
+UPDATE pgt_meta.migration_job
+SET last_node_batch = $2,
+    last_node_cursor = $3::jsonb,
+    state = $4,
+    updated_at = clock_timestamp()
+WHERE job_id = $1::uuid
+  AND last_node_batch < $2
+`
+		if _, err := pool.Exec(ctx, updateNodeJobSQL, jobUUID, contiguousSeq, string(hiJSON), nextState); err != nil {
+			return fmt.Errorf("advance migration_job node watermark to %d: %w", contiguousSeq, err)
+		}
+		return nil
+	}
+	const updateEdgeJobSQL = `
+UPDATE pgt_meta.migration_job
+SET last_edge_batch = $2,
+    last_edge_cursor = $3::jsonb,
+    state = $4,
+    updated_at = clock_timestamp()
+WHERE job_id = $1::uuid
+  AND last_edge_batch < $2
+`
+	if _, err := pool.Exec(ctx, updateEdgeJobSQL, jobUUID, contiguousSeq, string(hiJSON), nextState); err != nil {
+		return fmt.Errorf("advance migration_job edge watermark to %d: %w", contiguousSeq, err)
+	}
+	return nil
+}
+
+// RecordBatchInTx inserts a batch commit entry into pgt_meta.batch_log and updates pgt_meta.migration_job.
+func RecordBatchInTx(ctx context.Context, tx pgx.Tx, jobID string, phase string, batch model.Batch, nextState string) error {
+	normPhase, err := normalizeBatchPhase(phase)
+	if err != nil {
+		return err
+	}
+	jobUUID, hiJSON, err := insertBatchLogRowInTx(ctx, tx, jobID, normPhase, batch, nil)
+	if err != nil {
+		return err
 	}
 
 	if normPhase == PhaseNodes {
@@ -422,7 +489,7 @@ SET last_node_batch = $2,
     updated_at = clock_timestamp()
 WHERE job_id = $1::uuid
 `
-		if _, err := tx.Exec(ctx, updateNodeJobSQL, jobUUID, batch.Seq, string(hiJSON), nextState); err != nil {
+		if _, err := tx.Exec(ctx, updateNodeJobSQL, jobUUID, batch.Seq, hiJSON, nextState); err != nil {
 			return fmt.Errorf("update migration_job node progress: %w", err)
 		}
 	} else {
@@ -434,7 +501,7 @@ SET last_edge_batch = $2,
     updated_at = clock_timestamp()
 WHERE job_id = $1::uuid
 `
-		if _, err := tx.Exec(ctx, updateEdgeJobSQL, jobUUID, batch.Seq, string(hiJSON), nextState); err != nil {
+		if _, err := tx.Exec(ctx, updateEdgeJobSQL, jobUUID, batch.Seq, hiJSON, nextState); err != nil {
 			return fmt.Errorf("update migration_job edge progress: %w", err)
 		}
 	}

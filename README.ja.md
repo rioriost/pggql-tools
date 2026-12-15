@@ -60,11 +60,11 @@
 | ソースコネクタ (`source.kind`) | 対応バージョン / 形式 | ページネーション＆ストリーミング方式 | クラッシュからの再開 | 認証オプション |
 | :--- | :--- | :--- | :---: | :--- |
 | **CSV ファイル** (`csv`) | RFC 4180 CSV / 任意区切り文字、複数ノード・エッジファイル対応 | バイトオフセット＋行番号ストリーミングリーダー | 対応（`offset` + `line` カーソル） | ローカルファイルシステム / コンテナマウントボリューム |
-| **PostgreSQL リレーショナル** (`postgres`) | PostgreSQL 12 – 19 のテーブル、ビュー、任意 SQL クエリ | キーセットページネーション（`readMode: keyset`）または `REPEATABLE READ SNAPSHOT` カーソル | 対応（決定論的キーセットカーソル） | 標準 libpq / `pgx` DSN（`dsnEnv`）、TLS、SCRAM-SHA-256 |
-| **Apache AGE** (`age`) | Apache AGE 1.5+（`ag_catalog.ag_graph`、`agtype` 頂点・エッジ） | ラベルテーブル単位の `ag_catalog.graphid` キーセットページネーション | 対応（`label_id` + `graphid` カーソル） | PostgreSQL DSN（`dsnEnv`）、TLS |
-| **Neo4j** (`neo4j`) | Neo4j 5.x（Community / Enterprise）Bolt v5 プロトコル | `elementId` またはノード・エッジのビジネスキーによる順序付きキーセット取得 | 対応（最終コミット済みキー） | Bolt URI（`uriEnv`）+ Basic 認証（`authEnv` `user:password`）/ TLS |
-| **Azure Cosmos DB — NoSQL API** (`cosmos`, `mode: nosql`) | Azure Cosmos DB for NoSQL（JSON Pointer 抽出方式） | パーティション対応 SQL クエリ＋継続トークン（`pageSize`） | 対応（継続トークン＋キーカーソル） | **Microsoft Entra ID RBAC**（`auth: default_azure_credential`）または共有キー（`key_env` / `authEnv`） |
-| **Azure Cosmos DB — Gremlin API** (`cosmos`, `mode: gremlin`) | Azure Cosmos DB for Apache Gremlin（GraphSON 頂点・エッジコンテナ） | Gremlin 頂点ドキュメントと `_isEdge=true` エッジドキュメントの2パス走査 | 対応（継続トークン＋キーカーソル） | **Microsoft Entra ID RBAC**（`auth: default_azure_credential`）または共有キー（`key_env` / `authEnv`） |
+| **PostgreSQL リレーショナル** (`postgres`) | PostgreSQL 12 – 19 のテーブル、ビュー、任意 SQL クエリ | 主キー範囲並列スライス（`pk_range`）＋キーセットページネーション（`readMode: keyset`） | 対応（ユニット別決定論的キーセットカーソル） | 標準 libpq / `pgx` DSN（`dsnEnv`）、TLS、SCRAM-SHA-256 |
+| **Apache AGE** (`age`) | Apache AGE 1.5+（`ag_catalog.ag_graph`、`agtype` 頂点・エッジ） | ラベルテーブル単位の `ag_catalog.graphid` 範囲並列スライス＋キーセット取得 | 対応（`label_id` + `graphid` カーソル） | PostgreSQL DSN（`dsnEnv`）、TLS |
+| **Neo4j** (`neo4j`) | Neo4j 4.4+ & 5.x（Community / Enterprise）Bolt v4.4 / v5 | ラベル別インデックス並列スライス（`id_prefix`）＋`elementId` / `id` / ビジネスキー取得 | 対応（ユニット別最終コミット済みキー） | Bolt URI（`uriEnv`）+ Basic 認証（`authEnv` `user:password`）/ TLS |
+| **Azure Cosmos DB — NoSQL API** (`cosmos`, `mode: nosql`) | Azure Cosmos DB for NoSQL（JSON Pointer 抽出方式） | マルチコンテナ物理 `PartitionKeyRanges` ラウンドロビン並列取得＋継続トークン | 対応（継続トークン＋キーカーソル） | **Microsoft Entra ID RBAC**（`auth: default_azure_credential`）または共有キー（`key_env` / `authEnv`） |
+| **Azure Cosmos DB — Gremlin API** (`cosmos`, `mode: gremlin`) | Azure Cosmos DB for Apache Gremlin（GraphSON 頂点・エッジコンテナ） | マルチコンテナ物理 `PartitionKeyRanges` 並列走査（頂点＋`_isEdge=true` エッジ） | 対応（継続トークン＋キーカーソル） | **Microsoft Entra ID RBAC**（`auth: default_azure_credential`）または共有キー（`key_env` / `authEnv`） |
 
 ### ターゲット要件
 
@@ -697,6 +697,22 @@ az deployment group create \
 
 ---
 
+## 🏗️ 大規模本番想定検証（`tiny` – `P3`: ルートあたり最大 5.6億レコード）
+
+`pggql-tools` は、決定論的サプライチェーン・グラフ（`seed = 20260829`、頂点9ラベル・エッジ9タイプ、`native-typed-v3` の全5種ワイヤタグ `0x11..0x15` を網羅）を用いた **5段階のデータ規模（`tiny` / `P0` / `P1` / `P2` / `P3`）× 全7種のソース環境（`csv`, `postgres`, `age` 1.7, `neo4j44` 4.4.48, `neo4j526` 5.26.30, `cosmos` NoSQL, `gremlin` Cosmos Gremlin）× 全2種のターゲット環境（PostgreSQL 18 / 19 上の `pggql`）** の全組み合わせ、ならびに移行途中の障害注入からの再開検証（`F1`: 進捗40%以上での `SIGKILL`、`F2`: ターゲット PostgreSQL 切断・再起動、`F3`: ソース Neo4j コンテナ再起動、`F4`: Cosmos DB HTTP `429` レート制限バックオフ）において完全一致（PASS）を実証しています。
+
+| Wave | スケール | 頂点数 | エッジ数 | ルートあたり総レコード数 | 検証結果 | 重複 V/E | 正規化レンジ Merkle `RootSHA256` | 証跡サマリ |
+| :--- | :--- | ---: | ---: | ---: | :---: | :---: | :--- | :--- |
+| **Wave 0**（ローカル） | `tiny` | 160 | 400 | 560 | `9 / 9 PASS` | `0 / 0` | `c92843d7a764aeeb...` | [`results/wave0/SUMMARY.md`](production-simulation/results/wave0/SUMMARY.md) |
+| **Wave 1**（Azure） | `tiny` + `P0` | 100,000 | 358,000 | 458,000 | `34 / 34 PASS` | `0 / 0` | `3a31d020a4ec2d94...` | [`results/wave1/SUMMARY.md`](production-simulation/results/wave1/SUMMARY.md) |
+| **Wave 2**（Azure） | `P1` | 1,600,000 | 4,000,000 | 5,600,000 | `20 / 20 PASS` | `0 / 0` | `04f9889aa4d902fa...` | [`results/wave2/SUMMARY.md`](production-simulation/results/wave2/SUMMARY.md) |
+| **Wave 3**（Azure） | `P2` | 16,000,000 | 40,000,000 | 56,000,000 | `20 / 20 PASS` | `0 / 0` | `e4e3b00b99028ebc...` | [`results/wave3/SUMMARY.md`](production-simulation/results/wave3/SUMMARY.md) |
+| **Wave 4**（Azure） | `P3` | 160,000,000 | 400,000,000 | 560,000,000（59.2億属性） | `20 / 20 PASS` | `0 / 0` | `3126f35c646a8e38...` | [`results/wave4/SUMMARY.md`](production-simulation/results/wave4/SUMMARY.md) |
+
+マルチリージョン Azure Bicep 検証基盤、障害注入スクリプト、およびリソース完全削除レシートの詳細は [`production-simulation/README.md`](production-simulation/README.md) を参照してください。
+
+---
+
 ## 📚 ドキュメント一覧・コントリビューション・ライセンス
 
 ### ドキュメント一覧
@@ -707,6 +723,7 @@ az deployment group create \
 | **インタラクティブ視覚アーキテクチャ仕様書** | [docs/architecture.html](docs/architecture.html) | [docs/architecture.html](docs/architecture.html) |
 | **ソースコネクタ詳細ガイド** | [docs/connectors_en.md](docs/connectors_en.md) | [docs/connectors_ja.md](docs/connectors_ja.md) |
 | **開発者＆内部設計ガイド** | [docs/developer_guide_en.md](docs/developer_guide_en.md) | [docs/developer_guide_ja.md](docs/developer_guide_ja.md) |
+| **大規模本番想定検証（`tiny`–`P3`）** | [production-simulation/README.md](production-simulation/README.md) | — |
 | **Docker Hub 概要ページ** | [docs/dockerhub_overview.md](docs/dockerhub_overview.md) | — |
 | **移行基本契約仕様（`MIG-01`–`MIG-04`）** | [spec/MIG-01-type-mapping.md](spec/MIG-01-type-mapping.md) · [MIG-02](spec/MIG-02-key-mapping.md) · [MIG-03](spec/MIG-03-recovery.md) · [MIG-04](spec/MIG-04-equivalence.md) | — |
 | **形式検証コード（Lean 4 & TLA+）** | [formal/Migration.lean](formal/Migration.lean) · [formal/tla/Recovery.tla](formal/tla/Recovery.tla) | — |

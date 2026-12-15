@@ -1,9 +1,18 @@
 package cosmos
 
 import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/rioriost/pggql-tools/internal/config"
 	"github.com/rioriost/pggql-tools/internal/model"
 )
@@ -335,3 +344,393 @@ func TestBuildKeysetQuery(t *testing.T) {
 		t.Fatalf("unexpected keyset query with WHERE: %q", q3)
 	}
 }
+
+func TestCosmosRetryDelay(t *testing.T) {
+	hdr := make(http.Header)
+	hdr.Set("x-ms-retry-after-ms", "1500")
+	err429 := &azcore.ResponseError{
+		StatusCode:  http.StatusTooManyRequests,
+		ErrorCode:   "TooManyRequests",
+		RawResponse: &http.Response{StatusCode: http.StatusTooManyRequests, Header: hdr},
+	}
+	d, ok := cosmosRetryDelay(err429, 0)
+	if !ok || d < 1500*time.Millisecond {
+		t.Fatalf("expected retryable 429 with >=1500ms delay, got ok=%v delay=%v", ok, d)
+	}
+
+	err404 := &azcore.ResponseError{
+		StatusCode: http.StatusNotFound,
+		ErrorCode:  "NotFound",
+	}
+	if _, ok := cosmosRetryDelay(err404, 0); ok {
+		t.Fatalf("expected 404 not to be retryable")
+	}
+	if _, ok := cosmosRetryDelay(context.Canceled, 0); ok {
+		t.Fatalf("expected context.Canceled not to be retryable")
+	}
+}
+
+func TestReaderPKRangeExpansionAndResume(t *testing.T) {
+	var throttledOnce atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/pkranges") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"PartitionKeyRanges":[{"id":"1"},{"id":"0"}]}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/docs") {
+			if !throttledOnce.Swap(true) {
+				w.Header().Set("x-ms-retry-after-ms", "10")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"code":"429"}`))
+				return
+			}
+			pkRangeID := r.Header.Get("x-ms-documentdb-partitionkeyrangeid")
+			if pkRangeID == "" {
+				t.Errorf("expected x-ms-documentdb-partitionkeyrangeid header")
+			}
+			var body struct {
+				Query string `json:"query"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(body.Query, "COUNT(1)") {
+				if strings.Contains(body.Query, "kind = 'node'") {
+					_, _ = w.Write([]byte(`{"Documents":[2]}`))
+				} else {
+					_, _ = w.Write([]byte(`{"Documents":[1]}`))
+				}
+				return
+			}
+			isC0 := strings.Contains(r.URL.Path, "/colls/c0/")
+			prefix := "c1"
+			if isC0 {
+				prefix = "c0"
+			}
+			if strings.Contains(body.Query, "kind = 'node'") {
+				cont := r.Header.Get("x-ms-continuation")
+				if cont == "" {
+					w.Header().Set("x-ms-continuation", "page2")
+					_, _ = w.Write([]byte(`{"Documents":[{"id":"` + prefix + `-` + pkRangeID + `-n1","kind":"node","label":"Supplier","name":"A"}]}`))
+				} else {
+					_, _ = w.Write([]byte(`{"Documents":[{"id":"` + prefix + `-` + pkRangeID + `-n2","kind":"node","label":"Supplier","name":"B"}]}`))
+				}
+				return
+			}
+			_, _ = w.Write([]byte(`{"Documents":[{"id":"` + prefix + `-` + pkRangeID + `-e1","kind":"edge","label":"SUPPLIES","from":"c0-0-n1","to":"c0-0-n2"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	testKey := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+	directed := true
+	cfg := config.CosmosConfig{
+		Endpoint: srv.URL,
+		Database: "testdb",
+		Mode:     "nosql",
+		PageSize: 1,
+		Nodes: []config.CosmosNodeMapping{
+			{
+				Container:     "c0,c1",
+				Query:         "SELECT * FROM c WHERE c.kind = 'node'",
+				KeyPointer:    "/id",
+				LabelsPointer: "/label",
+			},
+		},
+		Edges: []config.CosmosEdgeMapping{
+			{
+				Container:    "c0,c1",
+				Query:        "SELECT * FROM c WHERE c.kind = 'edge'",
+				KeyPointer:   "/id",
+				FromPointer:  "/from",
+				ToPointer:    "/to",
+				LabelPointer: "/label",
+				Directed:     &directed,
+			},
+		},
+	}
+
+	ctx := context.Background()
+	rd, err := NewReader(ctx, cfg, WithKey(testKey))
+	if err != nil {
+		t.Fatalf("NewReader: %v", err)
+	}
+	defer rd.Close()
+
+	insp, err := rd.Inspect(ctx)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if insp.EstimatedNodes != 8 || insp.EstimatedEdges != 4 {
+		t.Fatalf("unexpected counts: nodes=%d edges=%d, want 8 and 4", insp.EstimatedNodes, insp.EstimatedEdges)
+	}
+
+	it, err := rd.OpenNodes(ctx, nil)
+	if err != nil {
+		t.Fatalf("OpenNodes: %v", err)
+	}
+	var ids []string
+	var cursors []model.Cursor
+	for {
+		rec, ok, err := it.Next(ctx)
+		if err != nil {
+			t.Fatalf("Next: %v", err)
+		}
+		if !ok {
+			break
+		}
+		ids = append(ids, rec.Key.String())
+		cursors = append(cursors, rec.Cursor)
+	}
+	_ = it.Close()
+	rawWant := []string{
+		"c0-0-n1", "c1-0-n1", "c0-1-n1", "c1-1-n1",
+		"c0-0-n2", "c1-0-n2", "c0-1-n2", "c1-1-n2",
+	}
+	wantIDs := make([]string, len(rawWant))
+	for i, w := range rawWant {
+		wantIDs[i] = model.NewUTF8Key(model.KindNode, "", w).String()
+	}
+	if !reflect.DeepEqual(ids, wantIDs) {
+		t.Fatalf("round-robin node IDs = %v, want %v", ids, wantIDs)
+	}
+
+	for cut := 0; cut < len(cursors); cut++ {
+		rawCur, err := json.Marshal(cursors[cut])
+		if err != nil {
+			t.Fatalf("marshal cursor[%d]: %v", cut, err)
+		}
+		var persisted model.Cursor
+		if err := json.Unmarshal(rawCur, &persisted); err != nil {
+			t.Fatalf("unmarshal cursor[%d]: %v", cut, err)
+		}
+		resumedIt, err := rd.OpenNodes(ctx, &persisted)
+		if err != nil {
+			t.Fatalf("OpenNodes(resume=%d): %v", cut, err)
+		}
+		var resumedIDs []string
+		for {
+			rec, ok, err := resumedIt.Next(ctx)
+			if err != nil {
+				t.Fatalf("resumed Next(cut=%d): %v", cut, err)
+			}
+			if !ok {
+				break
+			}
+			resumedIDs = append(resumedIDs, rec.Key.String())
+		}
+		_ = resumedIt.Close()
+		wantTail := wantIDs[cut+1:]
+		if len(wantTail) == 0 {
+			wantTail = nil
+		}
+		if !reflect.DeepEqual(resumedIDs, wantTail) {
+			t.Fatalf("resumed node IDs at cut=%d: got %v, want %v", cut, resumedIDs, wantTail)
+		}
+	}
+}
+
+func TestReaderGremlinRoundRobinMidPageAndUnevenPKRangesResume(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/pkranges") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"PartitionKeyRanges":[{"id":"0"},{"id":"1"}]}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/docs") {
+			pkRangeID := r.Header.Get("x-ms-documentdb-partitionkeyrangeid")
+			cont := r.Header.Get("x-ms-continuation")
+			isG0 := strings.Contains(r.URL.Path, "/colls/g0/")
+			unitKey := "g1-" + pkRangeID
+			if isG0 {
+				unitKey = "g0-" + pkRangeID
+			}
+			w.Header().Set("Content-Type", "application/json")
+
+			switch unitKey {
+			case "g0-0":
+				if cont == "" {
+					w.Header().Set("x-ms-continuation", "g00-p2")
+					_, _ = w.Write([]byte(`{"Documents":[
+						{"id":"v-g00-1","label":"Product","partitionKey":"p"},
+						{"id":"e-g00-1","label":"CONTAINS","_isEdge":true,"_vertexId":"v-g00-1","_sink":"v-g00-2","partitionKey":"p"},
+						{"id":"v-g00-2","label":"Product","partitionKey":"p"}
+					]}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"Documents":[
+					{"id":"v-g00-3","label":"Product","partitionKey":"p"},
+					{"id":"e-g00-2","label":"CONTAINS","_isEdge":true,"_vertexId":"v-g00-2","_sink":"v-g00-3","partitionKey":"p"}
+				]}`))
+				return
+			case "g1-0":
+				// Empty PK range
+				_, _ = w.Write([]byte(`{"Documents":[]}`))
+				return
+			case "g0-1":
+				// Single page
+				_, _ = w.Write([]byte(`{"Documents":[
+					{"id":"e-g01-1","label":"CONTAINS","_isEdge":true,"_vertexId":"v-g00-1","_sink":"v-g01-1","partitionKey":"p"},
+					{"id":"v-g01-1","label":"Product","partitionKey":"p"}
+				]}`))
+				return
+			case "g1-1":
+				// Three pages, middle page has only edges for vertex scan
+				switch cont {
+				case "":
+					w.Header().Set("x-ms-continuation", "g11-p2")
+					_, _ = w.Write([]byte(`{"Documents":[
+						{"id":"v-g11-1","label":"Product","partitionKey":"p"},
+						{"id":"v-g11-2","label":"Product","partitionKey":"p"}
+					]}`))
+				case "g11-p2":
+					w.Header().Set("x-ms-continuation", "g11-p3")
+					_, _ = w.Write([]byte(`{"Documents":[
+						{"id":"e-g11-1","label":"CONTAINS","_isEdge":true,"_vertexId":"v-g11-1","_sink":"v-g11-2","partitionKey":"p"}
+					]}`))
+				default:
+					_, _ = w.Write([]byte(`{"Documents":[
+						{"id":"v-g11-3","label":"Product","partitionKey":"p"}
+					]}`))
+				}
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	testKey := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+	cfg := config.CosmosConfig{
+		Endpoint: srv.URL,
+		Database: "testdb",
+		Mode:     "gremlin",
+		PageSize: 3,
+		Gremlin: &config.CosmosGremlinSpec{
+			Containers: []string{"g0", "g1"},
+		},
+	}
+
+	ctx := context.Background()
+	rd, err := NewReader(ctx, cfg, WithKey(testKey))
+	if err != nil {
+		t.Fatalf("NewReader: %v", err)
+	}
+	defer rd.Close()
+
+	// Full node scan + resume from every record index.
+	nit, err := rd.OpenNodes(ctx, nil)
+	if err != nil {
+		t.Fatalf("OpenNodes: %v", err)
+	}
+	var nodeIDs []string
+	var nodeCursors []model.Cursor
+	for {
+		rec, ok, err := nit.Next(ctx)
+		if err != nil {
+			t.Fatalf("node Next: %v", err)
+		}
+		if !ok {
+			break
+		}
+		nodeIDs = append(nodeIDs, rec.Key.String())
+		nodeCursors = append(nodeCursors, rec.Cursor)
+	}
+	_ = nit.Close()
+	if len(nodeIDs) != 7 {
+		t.Fatalf("got %d nodes (%v), want 7", len(nodeIDs), nodeIDs)
+	}
+	for cut := 0; cut < len(nodeCursors); cut++ {
+		raw, err := json.Marshal(nodeCursors[cut])
+		if err != nil {
+			t.Fatalf("marshal node cursor[%d]: %v", cut, err)
+		}
+		var persisted model.Cursor
+		if err := json.Unmarshal(raw, &persisted); err != nil {
+			t.Fatalf("unmarshal node cursor[%d]: %v", cut, err)
+		}
+		rit, err := rd.OpenNodes(ctx, &persisted)
+		if err != nil {
+			t.Fatalf("OpenNodes(cut=%d): %v", cut, err)
+		}
+		var tail []string
+		for {
+			rec, ok, err := rit.Next(ctx)
+			if err != nil {
+				t.Fatalf("resumed node Next(cut=%d): %v", cut, err)
+			}
+			if !ok {
+				break
+			}
+			tail = append(tail, rec.Key.String())
+		}
+		_ = rit.Close()
+		want := nodeIDs[cut+1:]
+		if len(want) == 0 {
+			want = nil
+		}
+		if !reflect.DeepEqual(tail, want) {
+			t.Fatalf("resumed nodes at cut=%d: got %v, want %v", cut, tail, want)
+		}
+	}
+
+	// Full edge scan + resume from every record index.
+	eit, err := rd.OpenEdges(ctx, nil)
+	if err != nil {
+		t.Fatalf("OpenEdges: %v", err)
+	}
+	var edgeIDs []string
+	var edgeCursors []model.Cursor
+	for {
+		rec, ok, err := eit.Next(ctx)
+		if err != nil {
+			t.Fatalf("edge Next: %v", err)
+		}
+		if !ok {
+			break
+		}
+		edgeIDs = append(edgeIDs, rec.Key.String())
+		edgeCursors = append(edgeCursors, rec.Cursor)
+	}
+	_ = eit.Close()
+	if len(edgeIDs) != 4 {
+		t.Fatalf("got %d edges (%v), want 4", len(edgeIDs), edgeIDs)
+	}
+	for cut := 0; cut < len(edgeCursors); cut++ {
+		raw, err := json.Marshal(edgeCursors[cut])
+		if err != nil {
+			t.Fatalf("marshal edge cursor[%d]: %v", cut, err)
+		}
+		var persisted model.Cursor
+		if err := json.Unmarshal(raw, &persisted); err != nil {
+			t.Fatalf("unmarshal edge cursor[%d]: %v", cut, err)
+		}
+		rit, err := rd.OpenEdges(ctx, &persisted)
+		if err != nil {
+			t.Fatalf("OpenEdges(cut=%d): %v", cut, err)
+		}
+		var tail []string
+		for {
+			rec, ok, err := rit.Next(ctx)
+			if err != nil {
+				t.Fatalf("resumed edge Next(cut=%d): %v", cut, err)
+			}
+			if !ok {
+				break
+			}
+			tail = append(tail, rec.Key.String())
+		}
+		_ = rit.Close()
+		want := edgeIDs[cut+1:]
+		if len(want) == 0 {
+			want = nil
+		}
+		if !reflect.DeepEqual(tail, want) {
+			t.Fatalf("resumed edges at cut=%d: got %v, want %v", cut, tail, want)
+		}
+	}
+}
+
+

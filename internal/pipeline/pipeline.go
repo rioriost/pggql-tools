@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"os"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -124,10 +128,11 @@ func RunLoadWithJobID(ctx context.Context, pool *pgxpool.Pool, reader source.Rea
 	batchRows := cfg.Limits.BatchRows
 	batchBytes := cfg.Limits.BatchBytes
 	memoryBytes := cfg.Limits.MemoryBytes
+	workers := resolveWriterWorkers(cfg)
 
 	// Phase 1: Stream & commit node batches if prior to FINALIZE_NODES.
 	if shouldRunNodes(job.State) {
-		if err := streamNodes(ctx, pool, reader, job, preflight.StorageSchema, deduplicateLabels, batchRows, batchBytes, memoryBytes, stats); err != nil {
+		if err := streamNodes(ctx, pool, reader, job, preflight.StorageSchema, deduplicateLabels, batchRows, batchBytes, memoryBytes, workers, stats); err != nil {
 			stats.Duration = time.Since(start)
 			return stats, err
 		}
@@ -141,7 +146,7 @@ func RunLoadWithJobID(ctx context.Context, pool *pgxpool.Pool, reader source.Rea
 
 	// Phase 2: Stream & commit edge batches if prior to FINALIZE_GRAPH.
 	if shouldRunEdges(job.State) {
-		if err := streamEdges(ctx, pool, reader, job, preflight.StorageSchema, batchRows, batchBytes, memoryBytes, stats); err != nil {
+		if err := streamEdges(ctx, pool, reader, job, preflight.StorageSchema, batchRows, batchBytes, memoryBytes, workers, stats); err != nil {
 			stats.Duration = time.Since(start)
 			return stats, err
 		}
@@ -157,6 +162,34 @@ func RunLoadWithJobID(ctx context.Context, pool *pgxpool.Pool, reader source.Rea
 
 	stats.Duration = time.Since(start)
 	return stats, nil
+}
+
+func resolveWriterWorkers(cfg *config.JobConfig) int {
+	if raw := strings.TrimSpace(os.Getenv("PGGQL_WRITER_WORKERS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			if n > 32 {
+				return 32
+			}
+			return n
+		}
+	}
+	if cfg != nil && cfg.Limits.Workers > 0 {
+		if cfg.Limits.Workers > 32 {
+			return 32
+		}
+		return cfg.Limits.Workers
+	}
+	if cfg != nil && cfg.Limits.MemoryBytes > 0 && cfg.Limits.MemoryBytes < 64*1024*1024 {
+		return 1
+	}
+	procs := runtime.GOMAXPROCS(0)
+	if procs < 1 {
+		procs = 1
+	}
+	if procs > 12 {
+		procs = 12
+	}
+	return procs
 }
 
 func shouldRunNodes(state string) bool {
@@ -177,6 +210,144 @@ func shouldRunEdges(state string) bool {
 	}
 }
 
+type batchCommitResult struct {
+	seq       int64
+	cursor    model.Cursor
+	rows      int64
+	committed bool
+	err       error
+}
+
+// runSlidingWindowBatches executes producer + W parallel commitFn workers while advancing the contiguous
+// watermark monotonically whenever all batches <= seq have finished.
+func runSlidingWindowBatches(
+	ctx context.Context,
+	initialSeq int64,
+	workers int,
+	produce func(streamCtx context.Context, emit func(model.Batch) error) error,
+	commitBatch func(workerCtx context.Context, workerID int, batch model.Batch) (bool, error),
+	onBatchCommitted func(committed bool, rows int64),
+	onWatermarkAdvance func(contiguousSeq int64, contiguousCursor model.Cursor) error,
+) error {
+	if workers < 1 {
+		workers = 1
+	}
+	maxWindow := workers * 3
+	if maxWindow < 4 {
+		maxWindow = 4
+	}
+
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	windowSem := make(chan struct{}, maxWindow)
+	batchCh := make(chan model.Batch, workers)
+	doneCh := make(chan batchCommitResult, maxWindow)
+	readerErrCh := make(chan error, 1)
+
+	go func() {
+		defer close(batchCh)
+		err := produce(streamCtx, func(b model.Batch) error {
+			select {
+			case windowSem <- struct{}{}:
+			case <-streamCtx.Done():
+				return streamCtx.Err()
+			}
+			select {
+			case batchCh <- b:
+				return nil
+			case <-streamCtx.Done():
+				<-windowSem
+				return streamCtx.Err()
+			}
+		})
+		readerErrCh <- err
+	}()
+
+	var workerWg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		workerID := w
+		workerWg.Add(1)
+		go func() {
+			defer workerWg.Done()
+			for batch := range batchCh {
+				if streamCtx.Err() != nil {
+					doneCh <- batchCommitResult{seq: batch.Seq, err: streamCtx.Err()}
+					return
+				}
+				committed, err := commitBatch(streamCtx, workerID, batch)
+				cursorHi := batch.Cursor
+				if batch.Phase == model.PhaseNodes && len(batch.Nodes) > 0 && cursorHi.Snapshot == "" && !cursorHi.HasLastKey && len(cursorHi.Token) == 0 {
+					cursorHi = batch.Nodes[len(batch.Nodes)-1].Cursor
+				} else if batch.Phase == model.PhaseEdges && len(batch.Edges) > 0 && cursorHi.Snapshot == "" && !cursorHi.HasLastKey && len(cursorHi.Token) == 0 {
+					cursorHi = batch.Edges[len(batch.Edges)-1].Cursor
+				}
+				doneCh <- batchCommitResult{
+					seq:       batch.Seq,
+					cursor:    cursorHi,
+					rows:      int64(batch.RowCount()),
+					committed: committed,
+					err:       err,
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+	}
+
+	go func() {
+		workerWg.Wait()
+		close(doneCh)
+	}()
+
+	contiguousSeq := initialSeq
+	var contiguousCursor model.Cursor
+	completed := make(map[int64]model.Cursor, maxWindow)
+	var firstErr error
+
+	for res := range doneCh {
+		if res.err != nil {
+			if firstErr == nil {
+				firstErr = res.err
+				cancel()
+			}
+			continue
+		}
+		if onBatchCommitted != nil {
+			onBatchCommitted(res.committed, res.rows)
+		}
+		completed[res.seq] = res.cursor
+		advanced := false
+		for {
+			nextCur, ok := completed[contiguousSeq+1]
+			if !ok {
+				break
+			}
+			delete(completed, contiguousSeq+1)
+			contiguousSeq++
+			contiguousCursor = nextCur
+			<-windowSem
+			advanced = true
+		}
+		if advanced && onWatermarkAdvance != nil && ctx.Err() == nil {
+			if wErr := onWatermarkAdvance(contiguousSeq, contiguousCursor); wErr != nil && firstErr == nil {
+				firstErr = wErr
+				cancel()
+			}
+		}
+	}
+
+	rErr := <-readerErrCh
+	if firstErr != nil {
+		return firstErr
+	}
+	if rErr != nil {
+		return rErr
+	}
+	return nil
+}
+
 func streamNodes(
 	ctx context.Context,
 	pool *pgxpool.Pool,
@@ -187,6 +358,7 @@ func streamNodes(
 	batchRows int,
 	batchBytes int64,
 	memoryBytes int64,
+	workers int,
 	stats *RunStats,
 ) error {
 	iter, err := reader.OpenNodes(ctx, job.LastNodeCursor)
@@ -197,94 +369,103 @@ func streamNodes(
 		_ = iter.Close()
 	}()
 
-	streamCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	batchCh := make(chan model.Batch, 2)
-	errCh := make(chan error, 1)
-
-	go func() {
-		defer close(batchCh)
-		seq := job.LastNodeBatch + 1
-		cur := model.Batch{
-			Phase: model.PhaseNodes,
-			Seq:   seq,
-			Nodes: make([]model.NodeRecord, 0, minInt(batchRows, 1024)),
-		}
-		for {
-			rec, ok, err := iter.Next(streamCtx)
-			if err != nil {
-				errCh <- fmt.Errorf("read node record: %w", err)
-				return
-			}
-			if !ok {
-				break
-			}
-			normLabels, err := model.NormalizeNodeLabels(rec.Labels, deduplicateLabels)
-			if err != nil {
-				errCh <- err
-				return
-			}
-			rec.Labels = normLabels
-			if err := model.ValidateProperties(rec.Properties); err != nil {
-				errCh <- err
-				return
-			}
-			recBytes := rec.ApproxBytes()
-			if recBytes > memoryBytes {
-				errCh <- fmt.Errorf("%s: node %s size %d exceeds memoryBytes %d", ErrSingleRecordExceedsMemLimit, rec.Key, recBytes, memoryBytes)
-				return
-			}
-			if len(cur.Nodes) > 0 && (len(cur.Nodes) >= batchRows || cur.ByteSize+recBytes > batchBytes) {
-				select {
-				case batchCh <- cur:
-				case <-streamCtx.Done():
-					errCh <- streamCtx.Err()
-					return
-				}
-				seq++
-				cur = model.Batch{
-					Phase: model.PhaseNodes,
-					Seq:   seq,
-					Nodes: make([]model.NodeRecord, 0, minInt(batchRows, 1024)),
-				}
-			}
-			cur.Nodes = append(cur.Nodes, rec)
-			cur.ByteSize += recBytes
-			cur.Cursor = rec.Cursor
-		}
-		if len(cur.Nodes) > 0 {
-			select {
-			case batchCh <- cur:
-			case <-streamCtx.Done():
-				errCh <- streamCtx.Err()
-				return
-			}
-		}
-		errCh <- nil
-	}()
-
-	for batch := range batchCh {
-		committed, err := pggql.CommitNodeBatchWithLabelsMode(ctx, pool, job.JobID, storageSchema, batch, deduplicateLabels)
-		if err != nil {
-			cancel()
+	if job.State != ledger.StateStageNodes {
+		if err := ledger.UpdateJobState(ctx, pool, job.JobID, ledger.StateStageNodes); err != nil {
 			return err
 		}
-		if committed {
-			stats.NodeBatches++
-			stats.NodeRows += int64(len(batch.Nodes))
-		} else {
-			stats.SkippedNodeBatches++
-		}
-		job.LastNodeBatch = batch.Seq
-		c := batch.Cursor
-		job.LastNodeCursor = &c
+		job.State = ledger.StateStageNodes
 	}
 
-	if err := <-errCh; err != nil {
-		return err
-	}
-	return nil
+	workerConns := make([]*pgxpool.Conn, workers)
+	defer func() {
+		for _, c := range workerConns {
+			if c != nil {
+				c.Release()
+			}
+		}
+	}()
+
+	return runSlidingWindowBatches(
+		ctx,
+		job.LastNodeBatch,
+		workers,
+		func(streamCtx context.Context, emit func(model.Batch) error) error {
+			seq := job.LastNodeBatch + 1
+			cur := model.Batch{
+				Phase: model.PhaseNodes,
+				Seq:   seq,
+				Nodes: make([]model.NodeRecord, 0, minInt(batchRows, 1024)),
+			}
+			for {
+				rec, ok, err := iter.Next(streamCtx)
+				if err != nil {
+					return fmt.Errorf("read node record: %w", err)
+				}
+				if !ok {
+					break
+				}
+				normLabels, err := model.NormalizeNodeLabels(rec.Labels, deduplicateLabels)
+				if err != nil {
+					return err
+				}
+				rec.Labels = normLabels
+				recBytes := rec.ApproxBytes()
+				if recBytes > memoryBytes {
+					return fmt.Errorf("%s: node %s size %d exceeds memoryBytes %d", ErrSingleRecordExceedsMemLimit, rec.Key, recBytes, memoryBytes)
+				}
+				if len(cur.Nodes) > 0 && (len(cur.Nodes) >= batchRows || cur.ByteSize+recBytes > batchBytes) {
+					if err := emit(cur); err != nil {
+						return err
+					}
+					seq++
+					cur = model.Batch{
+						Phase: model.PhaseNodes,
+						Seq:   seq,
+						Nodes: make([]model.NodeRecord, 0, minInt(batchRows, 1024)),
+					}
+				}
+				cur.Nodes = append(cur.Nodes, rec)
+				cur.ByteSize += recBytes
+				cur.Cursor = rec.Cursor
+			}
+			if len(cur.Nodes) > 0 {
+				if err := emit(cur); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		func(workerCtx context.Context, workerID int, batch model.Batch) (bool, error) {
+			conn := workerConns[workerID]
+			if conn == nil {
+				acquired, err := pool.Acquire(workerCtx)
+				if err != nil {
+					return false, fmt.Errorf("acquire node writer connection: %w", err)
+				}
+				_, _ = acquired.Exec(workerCtx, `SET temp_buffers = '64MB'`)
+				workerConns[workerID] = acquired
+				conn = acquired
+			}
+			return pggql.CommitNodeBatchWorker(workerCtx, conn, job.JobID, storageSchema, batch, deduplicateLabels)
+		},
+		func(committed bool, rows int64) {
+			if committed {
+				stats.NodeBatches++
+				stats.NodeRows += rows
+			} else {
+				stats.SkippedNodeBatches++
+			}
+		},
+		func(contiguousSeq int64, contiguousCursor model.Cursor) error {
+			if err := ledger.AdvanceJobWatermark(ctx, pool, job.JobID, ledger.PhaseNodes, contiguousSeq, contiguousCursor, ledger.StateStageNodes); err != nil {
+				return err
+			}
+			job.LastNodeBatch = contiguousSeq
+			c := contiguousCursor
+			job.LastNodeCursor = &c
+			return nil
+		},
+	)
 }
 
 func streamEdges(
@@ -296,6 +477,7 @@ func streamEdges(
 	batchRows int,
 	batchBytes int64,
 	memoryBytes int64,
+	workers int,
 	stats *RunStats,
 ) error {
 	iter, err := reader.OpenEdges(ctx, job.LastEdgeCursor)
@@ -306,92 +488,98 @@ func streamEdges(
 		_ = iter.Close()
 	}()
 
-	streamCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	batchCh := make(chan model.Batch, 2)
-	errCh := make(chan error, 1)
-
-	go func() {
-		defer close(batchCh)
-		seq := job.LastEdgeBatch + 1
-		cur := model.Batch{
-			Phase: model.PhaseEdges,
-			Seq:   seq,
-			Edges: make([]model.EdgeRecord, 0, minInt(batchRows, 1024)),
-		}
-		for {
-			rec, ok, err := iter.Next(streamCtx)
-			if err != nil {
-				errCh <- fmt.Errorf("read edge record: %w", err)
-				return
-			}
-			if !ok {
-				break
-			}
-			if err := model.ValidateIdentifier(rec.Label); err != nil {
-				errCh <- fmt.Errorf("invalid edge label %q: %w", rec.Label, err)
-				return
-			}
-			if err := model.ValidateProperties(rec.Properties); err != nil {
-				errCh <- err
-				return
-			}
-			recBytes := rec.ApproxBytes()
-			if recBytes > memoryBytes {
-				errCh <- fmt.Errorf("%s: edge %s size %d exceeds memoryBytes %d", ErrSingleRecordExceedsMemLimit, rec.Key, recBytes, memoryBytes)
-				return
-			}
-			if len(cur.Edges) > 0 && (len(cur.Edges) >= batchRows || cur.ByteSize+recBytes > batchBytes) {
-				select {
-				case batchCh <- cur:
-				case <-streamCtx.Done():
-					errCh <- streamCtx.Err()
-					return
-				}
-				seq++
-				cur = model.Batch{
-					Phase: model.PhaseEdges,
-					Seq:   seq,
-					Edges: make([]model.EdgeRecord, 0, minInt(batchRows, 1024)),
-				}
-			}
-			cur.Edges = append(cur.Edges, rec)
-			cur.ByteSize += recBytes
-			cur.Cursor = rec.Cursor
-		}
-		if len(cur.Edges) > 0 {
-			select {
-			case batchCh <- cur:
-			case <-streamCtx.Done():
-				errCh <- streamCtx.Err()
-				return
-			}
-		}
-		errCh <- nil
-	}()
-
-	for batch := range batchCh {
-		committed, err := pggql.CommitEdgeBatch(ctx, pool, job.JobID, storageSchema, batch)
-		if err != nil {
-			cancel()
+	if job.State != ledger.StateStageEdges {
+		if err := ledger.UpdateJobState(ctx, pool, job.JobID, ledger.StateStageEdges); err != nil {
 			return err
 		}
-		if committed {
-			stats.EdgeBatches++
-			stats.EdgeRows += int64(len(batch.Edges))
-		} else {
-			stats.SkippedEdgeBatches++
-		}
-		job.LastEdgeBatch = batch.Seq
-		c := batch.Cursor
-		job.LastEdgeCursor = &c
+		job.State = ledger.StateStageEdges
 	}
 
-	if err := <-errCh; err != nil {
-		return err
-	}
-	return nil
+	workerConns := make([]*pgxpool.Conn, workers)
+	defer func() {
+		for _, c := range workerConns {
+			if c != nil {
+				c.Release()
+			}
+		}
+	}()
+
+	return runSlidingWindowBatches(
+		ctx,
+		job.LastEdgeBatch,
+		workers,
+		func(streamCtx context.Context, emit func(model.Batch) error) error {
+			seq := job.LastEdgeBatch + 1
+			cur := model.Batch{
+				Phase: model.PhaseEdges,
+				Seq:   seq,
+				Edges: make([]model.EdgeRecord, 0, minInt(batchRows, 1024)),
+			}
+			for {
+				rec, ok, err := iter.Next(streamCtx)
+				if err != nil {
+					return fmt.Errorf("read edge record: %w", err)
+				}
+				if !ok {
+					break
+				}
+				recBytes := rec.ApproxBytes()
+				if recBytes > memoryBytes {
+					return fmt.Errorf("%s: edge %s size %d exceeds memoryBytes %d", ErrSingleRecordExceedsMemLimit, rec.Key, recBytes, memoryBytes)
+				}
+				if len(cur.Edges) > 0 && (len(cur.Edges) >= batchRows || cur.ByteSize+recBytes > batchBytes) {
+					if err := emit(cur); err != nil {
+						return err
+					}
+					seq++
+					cur = model.Batch{
+						Phase: model.PhaseEdges,
+						Seq:   seq,
+						Edges: make([]model.EdgeRecord, 0, minInt(batchRows, 1024)),
+					}
+				}
+				cur.Edges = append(cur.Edges, rec)
+				cur.ByteSize += recBytes
+				cur.Cursor = rec.Cursor
+			}
+			if len(cur.Edges) > 0 {
+				if err := emit(cur); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		func(workerCtx context.Context, workerID int, batch model.Batch) (bool, error) {
+			conn := workerConns[workerID]
+			if conn == nil {
+				acquired, err := pool.Acquire(workerCtx)
+				if err != nil {
+					return false, fmt.Errorf("acquire edge writer connection: %w", err)
+				}
+				_, _ = acquired.Exec(workerCtx, `SET temp_buffers = '64MB'`)
+				workerConns[workerID] = acquired
+				conn = acquired
+			}
+			return pggql.CommitEdgeBatchWorker(workerCtx, conn, job.JobID, storageSchema, batch)
+		},
+		func(committed bool, rows int64) {
+			if committed {
+				stats.EdgeBatches++
+				stats.EdgeRows += rows
+			} else {
+				stats.SkippedEdgeBatches++
+			}
+		},
+		func(contiguousSeq int64, contiguousCursor model.Cursor) error {
+			if err := ledger.AdvanceJobWatermark(ctx, pool, job.JobID, ledger.PhaseEdges, contiguousSeq, contiguousCursor, ledger.StateStageEdges); err != nil {
+				return err
+			}
+			job.LastEdgeBatch = contiguousSeq
+			c := contiguousCursor
+			job.LastEdgeCursor = &c
+			return nil
+		},
+	)
 }
 
 func minInt(a, b int) int {

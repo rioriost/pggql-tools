@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
@@ -27,6 +28,10 @@ const (
 	internalVertexLabel    = "_ag_label_vertex"
 	internalEdgeLabel      = "_ag_label_edge"
 	agtypeNumericSentinel  = "__pggql_agtype_numeric__"
+	ageParallelMinRows     = 50000
+	ageParallelStep        = 100000
+	ageParallelWorkers     = 8
+	ageParallelWindow      = 16
 )
 
 type Option func(*readerOptions)
@@ -126,7 +131,7 @@ func NewReader(ctx context.Context, cfg config.AGEConfig, opts ...Option) (*Read
 		deduplicateLabels: ro.deduplicateLabels,
 	}
 	if r.pool == nil && r.dsn != "" {
-		pool, err := pgxpool.New(ctx, r.dsn)
+		pool, err := newAGEPool(ctx, r.dsn)
 		if err != nil {
 			return nil, fmt.Errorf("create age postgres pool: %w", err)
 		}
@@ -134,6 +139,17 @@ func NewReader(ctx context.Context, cfg config.AGEConfig, opts ...Option) (*Read
 		r.ownsPool = true
 	}
 	return r, nil
+}
+
+func newAGEPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if poolCfg.MaxConns < 16 {
+		poolCfg.MaxConns = 16
+	}
+	return pgxpool.NewWithConfig(ctx, poolCfg)
 }
 
 func NewReaderWithDSN(ctx context.Context, dsn string, cfg config.AGEConfig) (*Reader, error) {
@@ -164,7 +180,7 @@ func (r *Reader) ensurePool(ctx context.Context) (*pgxpool.Pool, error) {
 	if dsn == "" {
 		return nil, errors.New("age source DSN is not configured")
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := newAGEPool(ctx, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("connect age postgres source: %w", err)
 	}
@@ -316,11 +332,15 @@ func (r *Reader) OpenNodes(ctx context.Context, cursor *model.Cursor) (source.No
 		return nil, err
 	}
 
+	var snapshotID string
+	_ = tx.QueryRow(ctx, "SELECT pg_catalog.pg_export_snapshot()").Scan(&snapshotID)
+
 	res := parseAGECursor(cursor)
 	return &ageNodeIterator{
 		reader:      r,
 		conn:        conn,
 		tx:          tx,
+		snapshotID:  snapshotID,
 		labels:      vLabels,
 		fileIndex:   res.fileIndex,
 		resumeState: res,
@@ -357,11 +377,15 @@ func (r *Reader) OpenEdges(ctx context.Context, cursor *model.Cursor) (source.Ed
 		return nil, err
 	}
 
+	var snapshotID string
+	_ = tx.QueryRow(ctx, "SELECT pg_catalog.pg_export_snapshot()").Scan(&snapshotID)
+
 	res := parseAGECursor(cursor)
 	return &ageEdgeIterator{
 		reader:      r,
 		conn:        conn,
 		tx:          tx,
+		snapshotID:  snapshotID,
 		labels:      eLabels,
 		fileIndex:   res.fileIndex,
 		resumeState: res,
@@ -425,16 +449,46 @@ func (st ageResumeState) shouldSkip(fileIndex int, gid int64) bool {
 	return false
 }
 
+type ageNodeChunkResult struct {
+	records []model.NodeRecord
+	err     error
+}
+
+type ageEdgeChunkResult struct {
+	records []model.EdgeRecord
+	err     error
+}
+
 type ageNodeIterator struct {
 	reader      *Reader
 	conn        *pgxpool.Conn
 	tx          pgx.Tx
+	snapshotID  string
 	labels      []labelTable
 	fileIndex   int
 	resumeState ageResumeState
 
-	rows   pgx.Rows
-	closed bool
+	rows        pgx.Rows
+	buf         []model.NodeRecord
+	bufIdx      int
+	orderedCh   <-chan chan ageNodeChunkResult
+	rangeCancel context.CancelFunc
+	rangeDone   <-chan struct{}
+	closed      bool
+}
+
+func (it *ageNodeIterator) closeRangeStream() {
+	if it.rangeCancel != nil {
+		it.rangeCancel()
+		it.rangeCancel = nil
+	}
+	if it.rangeDone != nil {
+		<-it.rangeDone
+		it.rangeDone = nil
+	}
+	it.orderedCh = nil
+	it.buf = nil
+	it.bufIdx = 0
 }
 
 func (it *ageNodeIterator) Next(ctx context.Context) (model.NodeRecord, bool, error) {
@@ -445,9 +499,60 @@ func (it *ageNodeIterator) Next(ctx context.Context) (model.NodeRecord, bool, er
 		if err := ctx.Err(); err != nil {
 			return model.NodeRecord{}, false, err
 		}
+		if it.orderedCh != nil {
+			for it.bufIdx >= len(it.buf) {
+				var (
+					resCh chan ageNodeChunkResult
+					ok    bool
+				)
+				select {
+				case <-ctx.Done():
+					return model.NodeRecord{}, false, ctx.Err()
+				case resCh, ok = <-it.orderedCh:
+				}
+				if !ok {
+					it.closeRangeStream()
+					it.fileIndex++
+					break
+				}
+				var chunk ageNodeChunkResult
+				select {
+				case <-ctx.Done():
+					return model.NodeRecord{}, false, ctx.Err()
+				case chunk = <-resCh:
+				}
+				if chunk.err != nil {
+					it.closeRangeStream()
+					return model.NodeRecord{}, false, chunk.err
+				}
+				it.buf = chunk.records
+				it.bufIdx = 0
+			}
+			if it.orderedCh == nil {
+				continue
+			}
+			rec := it.buf[it.bufIdx]
+			it.bufIdx++
+			if it.resumeState.shouldSkip(it.fileIndex, rec.Key.Int64) {
+				continue
+			}
+			return rec, true, nil
+		}
+
 		if it.rows == nil {
 			if it.fileIndex >= len(it.labels) {
 				return model.NodeRecord{}, false, nil
+			}
+			started, empty, err := it.tryStartRangeStream(ctx)
+			if err != nil {
+				return model.NodeRecord{}, false, err
+			}
+			if empty {
+				it.fileIndex++
+				continue
+			}
+			if started {
+				continue
 			}
 			if err := it.openCurrentTable(ctx); err != nil {
 				return model.NodeRecord{}, false, err
@@ -504,6 +609,223 @@ func (it *ageNodeIterator) Next(ctx context.Context) (model.NodeRecord, bool, er
 	}
 }
 
+func (it *ageNodeIterator) tryStartRangeStream(ctx context.Context) (started bool, empty bool, err error) {
+	lt := it.labels[it.fileIndex]
+	if it.snapshotID == "" || lt.rowCount < ageParallelMinRows || it.reader.pool == nil {
+		return false, false, nil
+	}
+
+	var minGID, maxGID int64
+	if it.resumeState.hasCursor && it.fileIndex == it.resumeState.fileIndex && it.resumeState.hasLastInt {
+		minSQL := fmt.Sprintf(
+			`SELECT id::pg_catalog.text::pg_catalog.int8 FROM ONLY %s WHERE id OPERATOR(ag_catalog.>) ($1::pg_catalog.int8::pg_catalog.text)::ag_catalog.graphid ORDER BY id ASC LIMIT 1`,
+			lt.relation,
+		)
+		if qErr := it.tx.QueryRow(ctx, minSQL, it.resumeState.lastInt).Scan(&minGID); qErr != nil {
+			if errors.Is(qErr, pgx.ErrNoRows) {
+				return false, true, nil
+			}
+			return false, false, nil
+		}
+	} else {
+		minSQL := fmt.Sprintf(
+			`SELECT id::pg_catalog.text::pg_catalog.int8 FROM ONLY %s ORDER BY id ASC LIMIT 1`,
+			lt.relation,
+		)
+		if qErr := it.tx.QueryRow(ctx, minSQL).Scan(&minGID); qErr != nil {
+			if errors.Is(qErr, pgx.ErrNoRows) {
+				return false, true, nil
+			}
+			return false, false, nil
+		}
+	}
+
+	maxSQL := fmt.Sprintf(
+		`SELECT id::pg_catalog.text::pg_catalog.int8 FROM ONLY %s ORDER BY id DESC LIMIT 1`,
+		lt.relation,
+	)
+	if qErr := it.tx.QueryRow(ctx, maxSQL).Scan(&maxGID); qErr != nil {
+		if errors.Is(qErr, pgx.ErrNoRows) {
+			return false, true, nil
+		}
+		return false, false, nil
+	}
+	if minGID < 0 || maxGID < minGID || maxGID-minGID < ageParallelMinRows {
+		return false, false, nil
+	}
+
+	step := int64(ageParallelStep)
+	if (maxGID-minGID)/step > 4096 {
+		step = (maxGID-minGID)/4096 + 1
+	}
+
+	fileIdx := it.fileIndex
+	snapSQL := fmt.Sprintf("SET TRANSACTION SNAPSHOT '%s'", strings.ReplaceAll(it.snapshotID, "'", "''"))
+	rangeSQL := fmt.Sprintf(
+		`SELECT id::pg_catalog.text::pg_catalog.int8 AS gid,
+		        properties::pg_catalog.text AS properties
+		 FROM ONLY %s
+		 WHERE id OPERATOR(ag_catalog.>=) ($1::pg_catalog.int8::pg_catalog.text)::ag_catalog.graphid
+		   AND id OPERATOR(ag_catalog.<=) ($2::pg_catalog.int8::pg_catalog.text)::ag_catalog.graphid
+		 ORDER BY id ASC`,
+		lt.relation,
+	)
+	labelsProp := it.reader.cfg.LabelsProperty
+	dedup := it.reader.deduplicateLabels
+	graphName := it.reader.cfg.GraphName
+	snapshotName := it.reader.snapshot
+	pool := it.reader.pool
+
+	rangeCtx, rangeCancel := context.WithCancel(context.Background())
+	orderedCh := make(chan chan ageNodeChunkResult, ageParallelWindow)
+	doneCh := make(chan struct{})
+
+	go func() {
+		defer close(doneCh)
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, ageParallelWorkers)
+
+		for lo := minGID; lo <= maxGID; {
+			hi := lo + step - 1
+			if hi > maxGID || hi < lo {
+				hi = maxGID
+			}
+			select {
+			case <-rangeCtx.Done():
+				lo = maxGID + 1
+				continue
+			case sem <- struct{}{}:
+			}
+
+			resCh := make(chan ageNodeChunkResult, 1)
+			select {
+			case <-rangeCtx.Done():
+				<-sem
+				lo = maxGID + 1
+				continue
+			case orderedCh <- resCh:
+			}
+
+			chunkLo, chunkHi := lo, hi
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+
+				records, wErr := fetchAGENodeRange(rangeCtx, pool, snapSQL, rangeSQL, lt, fileIdx, labelsProp, dedup, graphName, snapshotName, chunkLo, chunkHi)
+				resCh <- ageNodeChunkResult{records: records, err: wErr}
+			}()
+
+			if hi == maxGID {
+				break
+			}
+			lo = hi + 1
+		}
+
+		wg.Wait()
+		close(orderedCh)
+	}()
+
+	it.orderedCh = orderedCh
+	it.rangeCancel = rangeCancel
+	it.rangeDone = doneCh
+	return true, false, nil
+}
+
+func fetchAGENodeRange(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	snapSQL string,
+	rangeSQL string,
+	lt labelTable,
+	fileIdx int,
+	labelsProp string,
+	dedup bool,
+	graphName string,
+	snapshotName string,
+	lo, hi int64,
+) ([]model.NodeRecord, error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("acquire age range worker conn: %w", err)
+	}
+	defer conn.Release()
+
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("begin age range worker tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	if _, err := tx.Exec(ctx, snapSQL); err != nil {
+		return nil, fmt.Errorf("set age worker snapshot: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `SET LOCAL search_path = ag_catalog, "$user", public`); err != nil {
+		return nil, fmt.Errorf("set age worker search_path: %w", err)
+	}
+
+	rows, err := tx.Query(ctx, rangeSQL, lo, hi)
+	if err != nil {
+		return nil, fmt.Errorf("query age vertex range %s [%d..%d]: %w", lt.relation, lo, hi, err)
+	}
+	defer rows.Close()
+
+	capHint := int(hi - lo + 1)
+	if capHint > ageParallelStep {
+		capHint = ageParallelStep
+	}
+	out := make([]model.NodeRecord, 0, capHint)
+	var staticLabels []string
+	if lt.name != internalVertexLabel && lt.name != "" {
+		staticLabels, err = model.NormalizeNodeLabels([]string{lt.name}, dedup)
+		if err != nil {
+			return nil, fmt.Errorf("age vertex label %s: %w", lt.name, err)
+		}
+	}
+
+	for rows.Next() {
+		var gid int64
+		var rawProps string
+		if err := rows.Scan(&gid, &rawProps); err != nil {
+			return nil, fmt.Errorf("scan age vertex row: %w", err)
+		}
+		props, extraLabels, err := parseAgtypePropertiesWithLabels(rawProps, labelsProp)
+		if err != nil {
+			return nil, fmt.Errorf("age vertex %d (%s) properties: %w", gid, lt.name, err)
+		}
+		labels := staticLabels
+		if len(extraLabels) > 0 {
+			rawLabels := make([]string, 0, len(staticLabels)+len(extraLabels))
+			if lt.name != internalVertexLabel && lt.name != "" {
+				rawLabels = append(rawLabels, lt.name)
+			}
+			rawLabels = append(rawLabels, extraLabels...)
+			labels, err = model.NormalizeNodeLabels(rawLabels, dedup)
+			if err != nil {
+				return nil, fmt.Errorf("age vertex %d (%s) labels: %w", gid, lt.name, err)
+			}
+		}
+		if err := model.ValidateProperties(props); err != nil {
+			return nil, fmt.Errorf("age vertex %d (%s): %w", gid, lt.name, err)
+		}
+		key := model.NewGraphIDKey(model.KindNode, graphName, gid)
+		cursor := buildAGECursor(snapshotName, model.PhaseNodes, fileIdx, gid)
+		out = append(out, model.NodeRecord{
+			Key:        key,
+			Labels:     labels,
+			Properties: props,
+			Cursor:     cursor,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate age vertex range %s [%d..%d]: %w", lt.relation, lo, hi, err)
+	}
+	return out, nil
+}
+
 func (it *ageNodeIterator) openCurrentTable(ctx context.Context) error {
 	lt := it.labels[it.fileIndex]
 	if it.resumeState.hasCursor && it.fileIndex == it.resumeState.fileIndex && it.resumeState.hasLastInt {
@@ -543,6 +865,7 @@ func (it *ageNodeIterator) Close() error {
 		return nil
 	}
 	it.closed = true
+	it.closeRangeStream()
 	if it.rows != nil {
 		it.rows.Close()
 		it.rows = nil
@@ -562,12 +885,32 @@ type ageEdgeIterator struct {
 	reader      *Reader
 	conn        *pgxpool.Conn
 	tx          pgx.Tx
+	snapshotID  string
 	labels      []labelTable
 	fileIndex   int
 	resumeState ageResumeState
 
-	rows   pgx.Rows
-	closed bool
+	rows        pgx.Rows
+	buf         []model.EdgeRecord
+	bufIdx      int
+	orderedCh   <-chan chan ageEdgeChunkResult
+	rangeCancel context.CancelFunc
+	rangeDone   <-chan struct{}
+	closed      bool
+}
+
+func (it *ageEdgeIterator) closeRangeStream() {
+	if it.rangeCancel != nil {
+		it.rangeCancel()
+		it.rangeCancel = nil
+	}
+	if it.rangeDone != nil {
+		<-it.rangeDone
+		it.rangeDone = nil
+	}
+	it.orderedCh = nil
+	it.buf = nil
+	it.bufIdx = 0
 }
 
 func (it *ageEdgeIterator) Next(ctx context.Context) (model.EdgeRecord, bool, error) {
@@ -578,9 +921,60 @@ func (it *ageEdgeIterator) Next(ctx context.Context) (model.EdgeRecord, bool, er
 		if err := ctx.Err(); err != nil {
 			return model.EdgeRecord{}, false, err
 		}
+		if it.orderedCh != nil {
+			for it.bufIdx >= len(it.buf) {
+				var (
+					resCh chan ageEdgeChunkResult
+					ok    bool
+				)
+				select {
+				case <-ctx.Done():
+					return model.EdgeRecord{}, false, ctx.Err()
+				case resCh, ok = <-it.orderedCh:
+				}
+				if !ok {
+					it.closeRangeStream()
+					it.fileIndex++
+					break
+				}
+				var chunk ageEdgeChunkResult
+				select {
+				case <-ctx.Done():
+					return model.EdgeRecord{}, false, ctx.Err()
+				case chunk = <-resCh:
+				}
+				if chunk.err != nil {
+					it.closeRangeStream()
+					return model.EdgeRecord{}, false, chunk.err
+				}
+				it.buf = chunk.records
+				it.bufIdx = 0
+			}
+			if it.orderedCh == nil {
+				continue
+			}
+			rec := it.buf[it.bufIdx]
+			it.bufIdx++
+			if it.resumeState.shouldSkip(it.fileIndex, rec.Key.Int64) {
+				continue
+			}
+			return rec, true, nil
+		}
+
 		if it.rows == nil {
 			if it.fileIndex >= len(it.labels) {
 				return model.EdgeRecord{}, false, nil
+			}
+			started, empty, err := it.tryStartRangeStream(ctx)
+			if err != nil {
+				return model.EdgeRecord{}, false, err
+			}
+			if empty {
+				it.fileIndex++
+				continue
+			}
+			if started {
+				continue
 			}
 			if err := it.openCurrentTable(ctx); err != nil {
 				return model.EdgeRecord{}, false, err
@@ -638,6 +1032,211 @@ func (it *ageEdgeIterator) Next(ctx context.Context) (model.EdgeRecord, bool, er
 	}
 }
 
+func (it *ageEdgeIterator) tryStartRangeStream(ctx context.Context) (started bool, empty bool, err error) {
+	lt := it.labels[it.fileIndex]
+	if it.snapshotID == "" || lt.rowCount < ageParallelMinRows || it.reader.pool == nil {
+		return false, false, nil
+	}
+	if err := model.ValidateIdentifier(lt.name); err != nil {
+		return false, false, fmt.Errorf("invalid age edge label %q: %w", lt.name, err)
+	}
+
+	var minGID, maxGID int64
+	if it.resumeState.hasCursor && it.fileIndex == it.resumeState.fileIndex && it.resumeState.hasLastInt {
+		minSQL := fmt.Sprintf(
+			`SELECT id::pg_catalog.text::pg_catalog.int8 FROM ONLY %s WHERE id OPERATOR(ag_catalog.>) ($1::pg_catalog.int8::pg_catalog.text)::ag_catalog.graphid ORDER BY id ASC LIMIT 1`,
+			lt.relation,
+		)
+		if qErr := it.tx.QueryRow(ctx, minSQL, it.resumeState.lastInt).Scan(&minGID); qErr != nil {
+			if errors.Is(qErr, pgx.ErrNoRows) {
+				return false, true, nil
+			}
+			return false, false, nil
+		}
+	} else {
+		minSQL := fmt.Sprintf(
+			`SELECT id::pg_catalog.text::pg_catalog.int8 FROM ONLY %s ORDER BY id ASC LIMIT 1`,
+			lt.relation,
+		)
+		if qErr := it.tx.QueryRow(ctx, minSQL).Scan(&minGID); qErr != nil {
+			if errors.Is(qErr, pgx.ErrNoRows) {
+				return false, true, nil
+			}
+			return false, false, nil
+		}
+	}
+
+	maxSQL := fmt.Sprintf(
+		`SELECT id::pg_catalog.text::pg_catalog.int8 FROM ONLY %s ORDER BY id DESC LIMIT 1`,
+		lt.relation,
+	)
+	if qErr := it.tx.QueryRow(ctx, maxSQL).Scan(&maxGID); qErr != nil {
+		if errors.Is(qErr, pgx.ErrNoRows) {
+			return false, true, nil
+		}
+		return false, false, nil
+	}
+	if minGID < 0 || maxGID < minGID || maxGID-minGID < ageParallelMinRows {
+		return false, false, nil
+	}
+
+	step := int64(ageParallelStep)
+	if (maxGID-minGID)/step > 4096 {
+		step = (maxGID-minGID)/4096 + 1
+	}
+
+	fileIdx := it.fileIndex
+	snapSQL := fmt.Sprintf("SET TRANSACTION SNAPSHOT '%s'", strings.ReplaceAll(it.snapshotID, "'", "''"))
+	rangeSQL := fmt.Sprintf(
+		`SELECT id::pg_catalog.text::pg_catalog.int8 AS gid,
+		        start_id::pg_catalog.text::pg_catalog.int8 AS start_id,
+		        end_id::pg_catalog.text::pg_catalog.int8 AS end_id,
+		        properties::pg_catalog.text AS properties
+		 FROM ONLY %s
+		 WHERE id OPERATOR(ag_catalog.>=) ($1::pg_catalog.int8::pg_catalog.text)::ag_catalog.graphid
+		   AND id OPERATOR(ag_catalog.<=) ($2::pg_catalog.int8::pg_catalog.text)::ag_catalog.graphid
+		 ORDER BY id ASC`,
+		lt.relation,
+	)
+	graphName := it.reader.cfg.GraphName
+	snapshotName := it.reader.snapshot
+	pool := it.reader.pool
+
+	rangeCtx, rangeCancel := context.WithCancel(context.Background())
+	orderedCh := make(chan chan ageEdgeChunkResult, ageParallelWindow)
+	doneCh := make(chan struct{})
+
+	go func() {
+		defer close(doneCh)
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, ageParallelWorkers)
+
+		for lo := minGID; lo <= maxGID; {
+			hi := lo + step - 1
+			if hi > maxGID || hi < lo {
+				hi = maxGID
+			}
+			select {
+			case <-rangeCtx.Done():
+				lo = maxGID + 1
+				continue
+			case sem <- struct{}{}:
+			}
+
+			resCh := make(chan ageEdgeChunkResult, 1)
+			select {
+			case <-rangeCtx.Done():
+				<-sem
+				lo = maxGID + 1
+				continue
+			case orderedCh <- resCh:
+			}
+
+			chunkLo, chunkHi := lo, hi
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+
+				records, wErr := fetchAGEEdgeRange(rangeCtx, pool, snapSQL, rangeSQL, lt, fileIdx, graphName, snapshotName, chunkLo, chunkHi)
+				resCh <- ageEdgeChunkResult{records: records, err: wErr}
+			}()
+
+			if hi == maxGID {
+				break
+			}
+			lo = hi + 1
+		}
+
+		wg.Wait()
+		close(orderedCh)
+	}()
+
+	it.orderedCh = orderedCh
+	it.rangeCancel = rangeCancel
+	it.rangeDone = doneCh
+	return true, false, nil
+}
+
+func fetchAGEEdgeRange(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	snapSQL string,
+	rangeSQL string,
+	lt labelTable,
+	fileIdx int,
+	graphName string,
+	snapshotName string,
+	lo, hi int64,
+) ([]model.EdgeRecord, error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("acquire age edge range worker conn: %w", err)
+	}
+	defer conn.Release()
+
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("begin age edge range worker tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	if _, err := tx.Exec(ctx, snapSQL); err != nil {
+		return nil, fmt.Errorf("set age edge worker snapshot: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `SET LOCAL search_path = ag_catalog, "$user", public`); err != nil {
+		return nil, fmt.Errorf("set age edge worker search_path: %w", err)
+	}
+
+	rows, err := tx.Query(ctx, rangeSQL, lo, hi)
+	if err != nil {
+		return nil, fmt.Errorf("query age edge range %s [%d..%d]: %w", lt.relation, lo, hi, err)
+	}
+	defer rows.Close()
+
+	capHint := int(hi - lo + 1)
+	if capHint > ageParallelStep {
+		capHint = ageParallelStep
+	}
+	out := make([]model.EdgeRecord, 0, capHint)
+	label := lt.name
+
+	for rows.Next() {
+		var gid, startID, endID int64
+		var rawProps string
+		if err := rows.Scan(&gid, &startID, &endID, &rawProps); err != nil {
+			return nil, fmt.Errorf("scan age edge row: %w", err)
+		}
+		props, err := ParseAgtypeProperties(rawProps)
+		if err != nil {
+			return nil, fmt.Errorf("age edge %d (%s) properties: %w", gid, label, err)
+		}
+		if err := model.ValidateProperties(props); err != nil {
+			return nil, fmt.Errorf("age edge %d (%s): %w", gid, label, err)
+		}
+		key := model.NewGraphIDKey(model.KindEdge, graphName, gid)
+		fromKey := model.NewGraphIDKey(model.KindNode, graphName, startID)
+		toKey := model.NewGraphIDKey(model.KindNode, graphName, endID)
+		cursor := buildAGECursor(snapshotName, model.PhaseEdges, fileIdx, gid)
+		out = append(out, model.EdgeRecord{
+			Key:        key,
+			FromKey:    fromKey,
+			ToKey:      toKey,
+			Label:      label,
+			Directed:   true,
+			Properties: props,
+			Cursor:     cursor,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate age edge range %s [%d..%d]: %w", lt.relation, lo, hi, err)
+	}
+	return out, nil
+}
+
 func (it *ageEdgeIterator) openCurrentTable(ctx context.Context) error {
 	lt := it.labels[it.fileIndex]
 	if it.resumeState.hasCursor && it.fileIndex == it.resumeState.fileIndex && it.resumeState.hasLastInt {
@@ -681,6 +1280,7 @@ func (it *ageEdgeIterator) Close() error {
 		return nil
 	}
 	it.closed = true
+	it.closeRangeStream()
 	if it.rows != nil {
 		it.rows.Close()
 		it.rows = nil
