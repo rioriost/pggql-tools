@@ -4,7 +4,7 @@
 #   1. Formats and mounts the Premium SSD v2 data disk at /data (XFS, noatime).
 #   2. Installs Docker, PostgreSQL client, and Go binaries (pggql-tools, pggql-sim).
 #   3. Starts the requested source (postgres, age, neo4j:4.4.48, neo4j:5.26.21)
-#      or target (rioriost/pggql:1.0.0-rc3-pg18, rioriost/pggql:1.0.0-rc3-pg19)
+#      or target (rioriost/pggql:1.0.0-pg18, rioriost/pggql:1.0.0-pg19)
 #      containers with tuned memory and WAL parameters.
 
 set -euo pipefail
@@ -335,7 +335,7 @@ start_service() {
                 sleep 1
             done
             ;;
-        pg18|rioriost/pggql:1.0.0-rc3-pg18)
+        pg18|rioriost/pggql:1.0.0-pg18|rioriost/pggql:1.0.0-rc3-pg18)
             local pg18_port="${PG18_HOST_PORT:-5432}"
             log_step "Starting Target PostgreSQL 18 + pggql container (sim-target-pg18) on port ${pg18_port}"
             container_rm_force "$RUNTIME" "sim-target-pg18"
@@ -363,7 +363,7 @@ start_service() {
                 -c synchronous_commit=off
             wait_for_postgres_ready "$RUNTIME" "sim-target-pg18" "true" 90
             ;;
-        pg19|rioriost/pggql:1.0.0-rc3-pg19)
+        pg19|rioriost/pggql:1.0.0-pg19|rioriost/pggql:1.0.0-rc3-pg19)
             local pg19_port="${PG19_HOST_PORT:-5432}"
             log_step "Starting Target PostgreSQL 19 + pggql container (sim-target-pg19) on port ${pg19_port}"
             container_rm_force "$RUNTIME" "sim-target-pg19"

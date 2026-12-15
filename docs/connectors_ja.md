@@ -262,7 +262,7 @@ mapping:
 
 ## 5. コネクタ 4: Neo4j 4.4 & 5.x (`kind: neo4j`)
 
-Neo4j コネクタ（`internal/source/neo4j/reader.go`）は、公式 Neo4j Go Driver v5（`github.com/neo4j/neo4j-go-driver/v5`）を用いて **Neo4j 4.4+** および **Neo4j 5.x**（Community / Enterprise）へ Bolt v4.4 / v5 プロトコル（`bolt://`、`bolt+s://`、`neo4j://`、`neo4j+s://`）で接続します。
+Neo4j コネクタ（`internal/source/neo4j/reader.go`）は、公式 Neo4j Go Driver（`github.com/neo4j/neo4j-go-driver/v6`）を用いて **Neo4j 4.4+** および **Neo4j 5.x**（Community / Enterprise）へ Bolt v4.4 / v5 プロトコル（`bolt://`、`bolt+s://`、`neo4j://`、`neo4j+s://`）で接続します。
 
 ### 主な機能
 

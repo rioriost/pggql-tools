@@ -196,7 +196,7 @@ a{text-decoration:none}
 <a class="brand" href="#overview">
 <svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="9" fill="#123348"/><path d="M9 12 23 7 26 24 12 28 9 12 26 24" stroke="#9ce0d0" stroke-width="2" fill="none"/><g fill="#fff"><circle cx="9" cy="12" r="3.5"/><circle cx="23" cy="7" r="3.5"/><circle cx="12" cy="28" r="3.5"/></g><circle cx="26" cy="24" r="4.2" fill="#4cd0ac"/></svg>
 pggql-tools</a>
-<div class="edition">ARCHITECTURE  /  0.3<br>2026.12.13 &nbsp;·&nbsp; 設計・実装仕様</div>
+<div class="edition">ARCHITECTURE  /  1.0.0<br>2026.12.16 &nbsp;·&nbsp; 設計・実装仕様</div>
 <nav aria-label="目次">
 <a href="#overview" aria-current="location"><span>01</span>全体像</a>
 <a href="#decisions"><span>02</span>設計判断と責務</a>
@@ -213,7 +213,7 @@ pggql-tools</a>
 </aside>
 <main>
 <section id="overview" aria-labelledby="top">
-<div class="head"><span>01 / Architecture</span><span>設計・実装仕様 v0.3　2026.12.13</span></div>
+<div class="head"><span>01 / Architecture</span><span>設計・実装仕様 v1.0.0　2026.12.16</span></div>
 <h1 id="top"><b>pggql-tools</b>グラフ移行ツールの設計案</h1>
 <p class="lead">Neo4j、CSV、PostgreSQL、Apache AGE、Azure Cosmos DB（NoSQL / Gremlin）のグラフデータを PostgreSQL 上の pggql に移し、移行元と同じノード、エッジ、プロパティをたどれることを確かめる。更新を止めたスナップショットまたは不変入力を対象に、新規グラフへの全件移行、隣接圧縮（<code>gql.compact</code>）、障害後の再開、双方向全件検証を提供する。</p>
 <figure>
@@ -256,7 +256,7 @@ pggql-tools</a>
 <div class="rule"><h3>再開の単位はバッチ</h3><p>移行中のグラフには利用者のアクセス権を付与しない。障害時は最後に確定した位置から再開し、全件照合に合格した後に公開する。</p></div>
 </div>
 <div class="call"><strong>初版の境界</strong>　Go 製の単一 CLI として新規実装する。対象ソースは Neo4j、CSV、PostgreSQL、Apache AGE、Azure Cosmos DB（NoSQL / Gremlin）の 5 系統とする。pggql 本体の改修、稼働中の CDC 追従、既存グラフへの追記・置換、Cypher の自動翻訳は対象外とする。AI は開発・検証に使い、移行時の外部 AI 接続は不要とする。</div>
-<p class="note"><strong>v0.3 の変更点</strong>　<a href="https://github.com/rioriost/pggql/releases/tag/pggql-1.0.0-rc3">pggql 1.0.0-rc3</a>（<code>025a04b</code>）の実コードに合わせて、(1) 5 系統のソースコネクター（Neo4j / CSV / PostgreSQL / Apache AGE / Cosmos DB）の初版統合、(2) <code>gql.graphs</code> による物理 <code>storage_schema</code> 解決と <code>wal_level &lt;&gt; 'logical'</code> 検査、(3) オープングラフにおけるノードラベルの UTF-8 バイト順整列・重複排除、(4) ロード完了後の <code>gql.compact</code> 反復実行と <code>ANALYZE</code>、(5) <code>_ids</code> / <code>nodes</code>（<code>FOR KEY SHARE</code> 用 <code>UPDATE</code> 含む）の正確な権限モデル、(6) <code>gql.property_scalar_send</code> の先頭タグバイト（<code>0x11..0x15</code>）に基づく検証復号と <code>-2147483648</code> の <code>GQL_PROPERTY_EXACT</code> 境界、(7) Apple Container と Azure Cosmos DB 実環境を用いた移行試験仕様を反映した。</p>
+<p class="note"><strong>v1.0.0（GA）の変更点</strong>　<a href="https://github.com/rioriost/pggql/releases/tag/pggql-1.0.0">pggql 1.0.0</a>（<code>af1bba7</code>）正式版に合わせて、(1) 5 系統すべてのソースコネクター（Neo4j 4.4+ / 5.x、CSV、PostgreSQL、Apache AGE、Cosmos DB NoSQL / Gremlin）における <code>PartitionedReader</code> 並列スライス抽出とクラッシュ再開対応、(2) Cosmos DB 複数コンテナ並列 <code>PartitionKeyRanges</code> ラウンドロビン抽出・32 シャード HTTP/2 クライアント、(3) <code>tiny</code>〜<code>P3</code>（1 ルート最大 5.6 億レコード・59.2 億プロパティ）の本番規模検証 <code>103 / 103 PASS</code> 達成、(4) 定数メモリ 3 層検証・レンジダイジェストおよび CodeQL / TLS セキュリティ強化を反映した。</p>
 </section>
 
 <section id="decisions" aria-labelledby="h2">
@@ -378,7 +378,7 @@ pggql-tools</a>
 <section id="writer" aria-labelledby="h5">
 <div class="head"><span>05 / Target writer</span><span>pggql-tools　05 / 10</span></div>
 <h2 id="h5">pggql の予約規則に沿って一括挿入する</h2>
-<p class="lead">移行先は UTF-8 の PostgreSQL と pggql 1.0.0-rc3 を基準にする。<code>plan</code>、<code>load</code>、<code>resume</code> は書き込み前に数値の保存と復元を検査する。</p>
+<p class="lead">移行先は UTF-8 の PostgreSQL（18 / 19）と pggql 1.0.0+ を基準にする。<code>plan</code>、<code>load</code>、<code>resume</code> は書き込み前に数値の保存と復元を検査する。</p>
 <p><strong>互換性の判定</strong>　rc2 と rc3 はどちらも拡張の版と <code>gql.version()</code> が <code>1.0.0</code>。さらに pggql のネイティブ Table AM（<code>graph_node_am</code> / <code>graph_edge_am</code>）は <code>src/native/tuple.c</code> の <code>gql_native_check_write</code> にて <code>wal_level = logical</code> の環境で書き込みを拒否（<code>0A000</code>）し、<code>gql.pack_property_map</code> は <code>UTF8</code> データベースを必須とする。したがって書き込み前に (1) <code>server_encoding = 'UTF8'</code>、(2) <code>wal_level &lt;&gt; 'logical'</code>、(3) <code>to_regprocedure</code> による <code>gql.pack_property_scalar(bigint)</code> と <code>gql.pack_property_scalar(numeric)</code> の存在、(4) 64 ビット整数の最小・最大値（および 32 ビット境界 <code>-2147483648</code>）と小数桁数 4 の十進数（<code>12345678901234567890.1250</code> および <code>0.0000</code>）の往復を検査する。未対応、エラー、NULL、不一致なら作成や再開を止める。</p>
 <details class="detail"><summary>互換性を判定する SQL　UTF-8・wal_level・64 ビット整数・末尾ゼロ十進数</summary>
 <p>既存グラフを変更しない検査。第 1 文が真なら第 2 文を実行する。結果は各 1 行で、いずれも真の場合に限り成功とする。</p>

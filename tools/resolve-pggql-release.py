@@ -15,7 +15,27 @@ import urllib.parse
 import urllib.request
 
 
-DEFAULT_PGGQL_VERSION = "1.0.0-rc3"
+DEFAULT_PGGQL_VERSION = "1.0.0"
+
+
+def semver_sort_key(version: str) -> tuple[int, int, int, int, tuple[tuple[int, int | str], ...]]:
+    core, _, pre = version.partition("-")
+    parts = core.split(".")
+    nums: list[int] = []
+    for i in range(3):
+        try:
+            nums.append(int(parts[i]) if i < len(parts) else 0)
+        except ValueError:
+            nums.append(0)
+    if not pre:
+        return (nums[0], nums[1], nums[2], 1, ())
+    pre_tokens: list[tuple[int, int | str]] = []
+    for tok in re.split(r"[.-]", pre):
+        if tok.isdigit():
+            pre_tokens.append((0, int(tok)))
+        else:
+            pre_tokens.append((1, tok.lower()))
+    return (nums[0], nums[1], nums[2], 0, tuple(pre_tokens))
 
 
 def fetch_json(
@@ -69,6 +89,7 @@ def resolve_latest_pggql_release(
     releases_url = f"https://api.github.com/repos/{upstream_repo}/releases?per_page=20"
     releases = fetch_json(releases_url, github_token=github_token)
     if isinstance(releases, list):
+        candidates: list[tuple[str, str, bool]] = []
         for rel in releases:
             if not isinstance(rel, dict):
                 continue
@@ -80,18 +101,25 @@ def resolve_latest_pggql_release(
             ver = normalize_version(tag_name)
             if ver and ver[0].isdigit():
                 prerelease = bool(rel.get("prerelease")) or is_prerelease_version(ver)
-                return ver, tag_name, prerelease
+                candidates.append((ver, tag_name, prerelease))
+        if candidates:
+            candidates.sort(key=lambda item: semver_sort_key(item[0]), reverse=True)
+            return candidates[0]
 
     tags_url = f"https://api.github.com/repos/{upstream_repo}/tags?per_page=20"
     tags = fetch_json(tags_url, github_token=github_token)
     if isinstance(tags, list):
+        tag_candidates: list[tuple[str, str, bool]] = []
         for item in tags:
             if not isinstance(item, dict):
                 continue
             tag_name = str(item.get("name") or "").strip()
             ver = normalize_version(tag_name)
             if ver and ver[0].isdigit():
-                return ver, tag_name, is_prerelease_version(ver)
+                tag_candidates.append((ver, tag_name, is_prerelease_version(ver)))
+        if tag_candidates:
+            tag_candidates.sort(key=lambda item: semver_sort_key(item[0]), reverse=True)
+            return tag_candidates[0]
 
     return (
         DEFAULT_PGGQL_VERSION,

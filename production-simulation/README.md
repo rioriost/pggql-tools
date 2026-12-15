@@ -55,7 +55,7 @@ Every resource provisioned by `infra/main.bicep` is tagged with:
 ./production-simulation/scripts/run-wave0-local.sh
 ```
 
-Builds `bin/pggql-tools` and `bin/pggql-sim`, generates the deterministic `tiny` Supply-Chain fixture (`seed = 20260829`), launches local `rioriost/pggql:1.0.0-rc3-pg18` and `rioriost/pggql:1.0.0-rc3-pg19` containers via Apple `container` CLI or `docker`, runs `csv` and `postgres` (plus `age` when available) migrations and fault-injection resume (`F1`), and emits verified JSON receipts under `production-simulation/results/wave0/`.
+Builds `bin/pggql-tools` and `bin/pggql-sim`, generates the deterministic `tiny` Supply-Chain fixture (`seed = 20260829`), launches local `rioriost/pggql:1.0.0-pg18` and `rioriost/pggql:1.0.0-pg19` containers via Apple `container` CLI or `docker`, runs `csv` and `postgres` (plus `age` when available) migrations and fault-injection resume (`F1`), and emits verified JSON receipts under `production-simulation/results/wave0/`.
 
 ### 2. Waves 1–4: Parallel Multi-Region Azure Execution
 

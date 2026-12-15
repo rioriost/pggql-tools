@@ -76,7 +76,7 @@ jobs:
         run: |
           VERSION=$(awk -F'[][]' '/^## \[[0-9]/ {print $2; exit}' CHANGELOG.md)
           if [ -z "$VERSION" ]; then
-            VERSION="1.0.0-rc3"
+            VERSION="1.0.0"
           fi
           docker build \
             --build-arg PGGQL_TOOLS_VERSION="${VERSION}" \

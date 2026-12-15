@@ -71,7 +71,7 @@
 | Requirement | Supported Version / Setting | Notes |
 | :--- | :--- | :--- |
 | **PostgreSQL Server** | **PostgreSQL 18** (`18.7+`) or **PostgreSQL 19** (`19.0+`) | Requires `server_encoding = 'UTF8'` and `wal_level <> 'logical'` |
-| **Target Extension** | **[`pggql`](https://github.com/rioriost/pggql)** (`pg_gql` `1.0.0-rc3+`) | Storage layout `native-typed-v3` (`native_typed_v3`), validated automatically during `plan` and `load` preflight |
+| **Target Extension** | **[`pggql`](https://github.com/rioriost/pggql)** (`pg_gql` `1.0.0+`) | Storage layout `native-typed-v3` (`native_typed_v3`), validated automatically during `plan` and `load` preflight |
 
 ---
 
@@ -124,8 +124,8 @@ Prebuilt archives for `darwin/{amd64,arm64}`, `linux/{amd64,arm64}`, and `window
 
 ```bash
 # Download from GitHub Releases (replace amd64 with arm64 on ARM servers)
-curl -LO https://github.com/rioriost/pggql-tools/releases/latest/download/pggql-tools_1.0.0-rc3_amd64.deb
-sudo apt-get install -y ./pggql-tools_1.0.0-rc3_amd64.deb
+curl -LO https://github.com/rioriost/pggql-tools/releases/latest/download/pggql-tools_1.0.0-1_amd64.deb
+sudo apt-get install -y ./pggql-tools_1.0.0-1_amd64.deb
 
 # Or build the .deb package locally from a repository checkout
 sh tools/build-deb-package.sh

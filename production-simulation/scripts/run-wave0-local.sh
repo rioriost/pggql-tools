@@ -4,8 +4,8 @@
 #   1. Builds bin/pggql-tools and bin/pggql-sim.
 #   2. Generates the `tiny` Supply-Chain fixture (160 vertices, 400 edges, seed = 20260829)
 #      and verifies its manifest.json.
-#   3. Starts/uses local PostgreSQL 18 (rioriost/pggql:1.0.0-rc3-pg18) and
-#      PostgreSQL 19 (rioriost/pggql:1.0.0-rc3-pg19) containers via Apple `container` CLI (or `docker`).
+#   3. Starts/uses local PostgreSQL 18 (rioriost/pggql:1.0.0-pg18) and
+#      PostgreSQL 19 (rioriost/pggql:1.0.0-pg19) containers via Apple `container` CLI (or `docker`).
 #   4. Seeds the `postgres` relational source (`sim_src`) and `age` graph source (when AGE extension is present)
 #      and runs `pggql-tools plan`, `pggql-tools migrate`, `pggql-tools verify --level full`, and
 #      `pggql-sim rangedigest` for:

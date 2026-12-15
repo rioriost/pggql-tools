@@ -5,13 +5,13 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/rioriost/pggql-tools/main/tools/install.sh | sh
-#   VERSION=1.0.0-rc3 INSTALL_DIR=$HOME/.local/bin sh tools/install.sh
+#   VERSION=1.0.0 INSTALL_DIR=$HOME/.local/bin sh tools/install.sh
 #   USE_GO_INSTALL=1 sh tools/install.sh
 
 set -eu
 
 REPO="${REPO:-rioriost/pggql-tools}"
-VERSION="${VERSION:-1.0.0-rc3}"
+VERSION="${VERSION:-1.0.0}"
 CLEAN_VERSION=$(printf '%s' "$VERSION" | sed 's/^pggql-tools-//; s/^v//')
 TAG_VERSION="v${CLEAN_VERSION}"
 USE_GO_INSTALL="${USE_GO_INSTALL:-0}"

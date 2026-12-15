@@ -4,7 +4,7 @@
 
 | Version | Target `pggql` (`pg_gql`) Versions | PostgreSQL Versions | Status |
 | :--- | :--- | :--- | :--- |
-| `1.0.x` (`main`) | `pggql` `1.0.0+` (`1.0.0-rc3+`) | PostgreSQL 18.7+, PostgreSQL 19.0+ | Actively supported |
+| `1.0.x` (`main`) | `pggql` `1.0.0+` | PostgreSQL 18.7+, PostgreSQL 19.0+ | Actively supported |
 
 ---
 
@@ -28,7 +28,7 @@ We aim to acknowledge reports within **48 hours** and provide a remediation plan
 `pggql-tools` enforces strict defense-in-depth guarantees across source extraction, staging, verification, and publication:
 
 1. **Read-Only Source Connections:**
-   - All 5 source connectors (CSV, PostgreSQL relational, Apache AGE, Neo4j 5, and Azure Cosmos DB NoSQL / Gremlin) execute strictly read-only queries or file reads and never mutate source datasets.
+   - All 5 source connectors (CSV, PostgreSQL relational, Apache AGE, Neo4j 4.4+ & 5.x, and Azure Cosmos DB NoSQL / Gremlin) execute strictly read-only queries or file reads and never mutate source datasets.
 
 2. **Keyless Cloud Authentication (`DefaultAzureCredential` & `disableLocalAuth: true`):**
    - The Azure Cosmos DB NoSQL (`cosmos_nosql`) and Gremlin (`cosmos_gremlin`) connectors authenticate via Microsoft Entra ID RBAC (`azidentity.NewDefaultAzureCredential`) and operate cleanly on accounts enforcing `disableLocalAuth: true` without requiring shared master keys in configuration files.

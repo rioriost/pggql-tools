@@ -36,8 +36,8 @@ In addition to AGEFreighter's 6 sources, `pggql-tools` includes **Apache AGE (`a
 
 | # | Target ID | Version / Image | Storage Format |
 | --- | --- | --- | --- |
-| 1 | **`pg18`** | PostgreSQL `18` + `pggql 1.0.0-rc3` (`docker.io/rioriost/pggql:1.0.0-rc3-pg18`) | `native-typed-v3` (`gql.property_map` Tags 17/18/19/20/21 + `_adj_delta` CSR compaction) |
-| 2 | **`pg19`** | PostgreSQL `19` + `pggql 1.0.0-rc3` (`docker.io/rioriost/pggql:1.0.0-rc3-pg19`) | `native-typed-v3` (`gql.property_map` Tags 17/18/19/20/21 + `_adj_delta` CSR compaction) |
+| 1 | **`pg18`** | PostgreSQL `18` + `pggql 1.0.0` (`docker.io/rioriost/pggql:1.0.0-pg18`) | `native-typed-v3` (`gql.property_map` Tags 17/18/19/20/21 + `_adj_delta` CSR compaction) |
+| 2 | **`pg19`** | PostgreSQL `19` + `pggql 1.0.0` (`docker.io/rioriost/pggql:1.0.0-pg19`) | `native-typed-v3` (`gql.property_map` Tags 17/18/19/20/21 + `_adj_delta` CSR compaction) |
 
 ### 1.4 Full Combinatorial Matrix (70 Route-Scales / 126 Test Cases)
 

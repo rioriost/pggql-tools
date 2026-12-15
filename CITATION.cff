@@ -10,12 +10,12 @@ url: "https://hub.docker.com/r/rioriost/pggql-tools"
 abstract: >-
   pggql-tools is an offline, batch-first, resumable graph migration and 3-tier
   equivalence verification CLI for PostgreSQL pggql (pg_gql, ISO/IEC 39075:2024 GQL).
-  It extracts property graphs from CSV, PostgreSQL relational tables, Apache AGE,
-  Neo4j 5, and Azure Cosmos DB (NoSQL JSON Pointer and Gremlin with Microsoft
-  Entra ID RBAC), bulk-loads them into pggql native_typed_v3 storage via shadow
-  graphs and a crash-safe pgt_meta key ledger, and verifies structural, SHA-256
-  multiset digest, and live ISO GQL query equivalence backed by Lean 4 and TLA+
-  formal specifications.
+  It extracts property graphs in parallel from CSV, PostgreSQL relational tables,
+  Apache AGE, Neo4j 4.4+ & 5.x, and Azure Cosmos DB (NoSQL JSON Pointer and Gremlin
+  with Microsoft Entra ID RBAC), bulk-loads them into pggql native-typed-v3 storage
+  via shadow graphs and a crash-safe pgt_meta key ledger, and verifies structural,
+  SHA-256 multiset digest, and live ISO GQL query equivalence backed by Lean 4 and
+  TLA+ formal specifications and validated up to 560M records per route.
 keywords:
   - postgresql
   - pggql
@@ -30,5 +30,5 @@ keywords:
   - lean4
   - tla-plus
 license: MIT
-version: "1.0.0-rc3"
-date-released: "2026-04-16"
+version: "1.0.0"
+date-released: "2026-12-16"

@@ -5,7 +5,29 @@ All notable changes to **`pggql-tools`** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.0-rc3] - 2026-04-16
+## [1.0.0] - 2026-12-16
+
+### Added
+- **Parallel `PartitionedReader` Source Connectors (`internal/source/`)**:
+  - **PostgreSQL Relational (`postgres`)**: Primary-key range partitioning (`pk_range`) for parallel multi-worker extraction alongside catalog-backed (`pg_class.reltuples`) planning estimates.
+  - **Apache AGE (`age`)**: 64-bit `graphid` range-sliced parallel vertex and edge extraction, native `agtype` vertex/edge property decoding, and fast catalog cardinality estimation.
+  - **Neo4j 4.4+ & 5.x (`neo4j`)**: Added Bolt v4.4 (`Neo4j 4.4+`) compatibility alongside `Neo4j 5.x` via official `neo4j-go-driver/v6`, plus per-label indexed count discovery and keyset prefix/range parallel slicing (`id_prefix`).
+  - **Azure Cosmos DB NoSQL & Gremlin (`cosmos`)**: Multi-container configuration (`containers[]`, `vertexContainers[]`, `edgeContainers[]`), physical `PartitionKeyRanges` discovery with 96-unit round-robin scheduling (`rrUnits`), 32-shard HTTP/2 transport, and parallel page prefetching.
+- **Full-Matrix Production-Simulation Suite (`cmd/pggql-sim`, `internal/prodsim/`, `production-simulation/`)**:
+  - Completed `103 / 103 PASS` end-to-end qualification across Waves 0–4 (`tiny` = `560`, `P0` = `458,000`, `P1` = `5,600,000`, `P2` = `56,000,000`, and `P3` = `560,000,000` records / `5.92B` scalar properties per route) covering all 7 source variants × PostgreSQL 18 & 19 (`pggql 1.0.0`) plus fault-injection crash-resume scenarios (`F1`–`F4`), achieving `100%` canonical Merkle `RootSHA256` parity and zero duplicates.
+- **Multi-Architecture Debian Packages**:
+  - Extended `tools/build-deb-package.sh` and the release pipeline to publish both `amd64` and `arm64` `.deb` binary packages (`pggql-tools_1.0.0-1_amd64.deb`, `pggql-tools_1.0.0-1_arm64.deb`).
+
+### Changed
+- **General Availability (`1.0.0`) Release Paired with `pggql 1.0.0`**:
+  - Promoted `pggql-tools` CLI, multi-architecture (`linux/amd64`, `linux/arm64`) Docker Hub (`rioriost/pggql-tools:1.0.0`, `v1.0.0`, `latest`) and GHCR (`ghcr.io/rioriost/pggql-tools:1.0.0`, `v1.0.0`, `latest`) container images, GitHub Release archives, Debian `.deb` packages, and Homebrew formula (`packaging/homebrew/pggql-tools.rb`) to stable `1.0.0`.
+  - Upgraded the ingestion pipeline (`internal/pipeline/`), `pgt_meta` cursor ledger (`internal/ledger/`), bounded-memory 3-tier equivalence verifier (`internal/verify/`), and 5,600-leaf Merkle `rangedigest` engine to sustain constant-RAM verification and atomic per-unit crash recovery at `560M`-record scale.
+
+### Fixed
+- **Static & Security Hardening**:
+  - Enforced strict signed-integer bounds on slice capacity hints across parallel source readers, TLS 1.2+ certificate verification across simulation clients, and SemVer 2.0.0 pre-release tag precedence in `tools/resolve-pggql-release.py` (`0` open CodeQL alerts, `govulncheck` clean).
+
+## [1.0.0-rc3] - 2026-12-13
 
 ### Added
 - **5 Production Source Connectors (`internal/source/`)**:

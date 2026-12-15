@@ -262,7 +262,7 @@ mapping:
 
 ## 5. Connector 4: Neo4j 4.4 & 5.x (`kind: neo4j`)
 
-The Neo4j connector (`internal/source/neo4j/reader.go`) connects to **Neo4j 4.4+** and **Neo4j 5.x** (Community & Enterprise) over the official Neo4j Go Driver v5 (`github.com/neo4j/neo4j-go-driver/v5`) using Bolt v4.4 and v5 (`bolt://`, `bolt+s://`, `neo4j://`, `neo4j+s://`).
+The Neo4j connector (`internal/source/neo4j/reader.go`) connects to **Neo4j 4.4+** and **Neo4j 5.x** (Community & Enterprise) over the official Neo4j Go Driver (`github.com/neo4j/neo4j-go-driver/v6`) using Bolt v4.4 and v5 (`bolt://`, `bolt+s://`, `neo4j://`, `neo4j+s://`).
 
 ### Key Capabilities
 

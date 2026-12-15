@@ -2,7 +2,7 @@
 
 - **Contract ID**: `MIG-04`
 - **Architecture Version**: `0.3` (`2026-12-13`)
-- **Upstream Target**: `pggql` `1.0.0-rc3` (`025a04b4d65afc4b5f7c9fa56ee74f3f85651287`), storage format `native-typed-v3`
+- **Upstream Target**: `pggql` `1.0.0` (`af1bba74ba239138eb69697224039c1b6e193e79`), storage format `native-typed-v3`
 - **Normative References**:
   - `pggql` `src/record.c` (`property_scalar_send`, `unpack_numeric_scalar`, `unpack_property_scalar`)
   - `pggql` `sql/pg_gql--1.0.0.sql` (`gql.query`, `gql.get_property_scalar`, `gql.property_map_send`)
@@ -28,7 +28,7 @@ Migration is **isomorphic (`PASS`)** if and only if the persisted bijection $\ph
 
 ## 2. Tag-Dispatched Scalar Decoding (`get_byte(gql.property_scalar_send(val), 0)`)
 
-In `pggql` `1.0.0-rc3`, calling `gql.unpack_property_scalar(val)` on an exact numeric scalar (`0x15`, which includes `numeric` and 64-bit integers outside `[-2147483647, +2147483647]` such as `-2147483648`) raises a runtime error (`SQLSTATE 22023` / `42804`). Conversely, `gql.unpack_numeric_scalar(val)` only accepts numeric tags (`0x12`, `0x13`, `0x15`).
+In `pggql` `1.0.0`, calling `gql.unpack_property_scalar(val)` on an exact numeric scalar (`0x15`, which includes `numeric` and 64-bit integers outside `[-2147483647, +2147483647]` such as `-2147483648`) raises a runtime error (`SQLSTATE 22023` / `42804`). Conversely, `gql.unpack_numeric_scalar(val)` only accepts numeric tags (`0x12`, `0x13`, `0x15`).
 
 Therefore, every verification query that inspects individual scalars MUST dispatch on the leading tag byte `get_byte(gql.property_scalar_send(val), 0)`:
 

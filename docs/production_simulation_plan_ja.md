@@ -38,8 +38,8 @@ AGEFreighter の6ソースに加え、`pggql-tools` 固有の移行元である 
 
 | # | ターゲット識別子 | バージョン / イメージ | ストレージ形式 |
 | --- | --- | --- | --- |
-| 1 | **`pg18`** | PostgreSQL `18` + `pggql 1.0.0-rc3` (`docker.io/rioriost/pggql:1.0.0-rc3-pg18`) | `native-typed-v3` (`gql.property_map` Tag 17/18/19/20/21 + `_adj_delta` CSR 圧縮) |
-| 2 | **`pg19`** | PostgreSQL `19` + `pggql 1.0.0-rc3` (`docker.io/rioriost/pggql:1.0.0-rc3-pg19`) | `native-typed-v3` (`gql.property_map` Tag 17/18/19/20/21 + `_adj_delta` CSR 圧縮) |
+| 1 | **`pg18`** | PostgreSQL `18` + `pggql 1.0.0` (`docker.io/rioriost/pggql:1.0.0-pg18`) | `native-typed-v3` (`gql.property_map` Tag 17/18/19/20/21 + `_adj_delta` CSR 圧縮) |
+| 2 | **`pg19`** | PostgreSQL `19` + `pggql 1.0.0` (`docker.io/rioriost/pggql:1.0.0-pg19`) | `native-typed-v3` (`gql.property_map` Tag 17/18/19/20/21 + `_adj_delta` CSR 圧縮) |
 
 ### 1.4 全組み合わせ数（70ルート × クリーン／リカバリ ＝ 計126テストケース）
 

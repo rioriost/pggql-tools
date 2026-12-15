@@ -61,7 +61,7 @@ jobs:
             VERSION=$(awk -F'[][]' '/^## \[[0-9]/ {print $2; exit}' CHANGELOG.md)
           fi
           if [ -z "$VERSION" ]; then
-            VERSION="1.0.0-rc3"
+            VERSION="1.0.0"
           fi
           docker build \
             --build-arg PGGQL_TOOLS_VERSION="${VERSION}" \
@@ -107,7 +107,7 @@ jobs:
               ;;
           esac
           if [ -z "$VERSION" ]; then
-            VERSION="1.0.0-rc3"
+            VERSION="1.0.0"
           fi
           OWNER_LC=$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           DH_USER="${DOCKERHUB_USER}"

@@ -7,7 +7,7 @@
 
 **`rioriost/pggql-tools`** is the official containerized property-graph migration, high-throughput bulk-loading, and 3-tier cryptographic equivalence-verification toolkit for **[`pggql`](https://hub.docker.com/r/rioriost/pggql)** (`pg_gql`), the native **ISO/IEC 39075:2024 (GQL)** graph database engine for **PostgreSQL 18 and 19**.
 
-It migrates property graphs from **CSV files**, **PostgreSQL relational tables**, **Apache AGE**, **Neo4j 5**, and **Azure Cosmos DB (NoSQL JSON Pointer & Gremlin APIs)** into `pggql` (`native-typed-v3` storage) with bounded memory, crash-safe batch resumability, and zero application downtime.
+It migrates property graphs in parallel from **CSV files**, **PostgreSQL relational tables**, **Apache AGE**, **Neo4j 4.4+ & 5.x**, and **Azure Cosmos DB (NoSQL JSON Pointer & Gremlin APIs)** into `pggql` (`native-typed-v3` storage) with bounded memory, crash-safe batch resumability, and zero application downtime — qualified up to **`560,000,000` records (`5.92B` scalar properties) per route** (`103 / 103 PASS`).
 
 ---
 
@@ -27,8 +27,8 @@ All `rioriost/pggql-tools` images are multi-architecture manifests built for **`
 
 | Tag | Architectures | Description |
 | :--- | :--- | :--- |
-| **`latest`** | `linux/amd64`, `linux/arm64` | Latest stable / release-candidate build of `pggql-tools` (Recommended) |
-| **`1.0.0-rc3`**, **`v1.0.0-rc3`** | `linux/amd64`, `linux/arm64` | Pinned `pggql-tools 1.0.0-rc3` release paired with `rioriost/pggql:1.0.0-rc3` |
+| **`latest`** | `linux/amd64`, `linux/arm64` | Latest stable General Availability build of `pggql-tools` (Recommended) |
+| **`1.0.0`**, **`v1.0.0`** | `linux/amd64`, `linux/arm64` | Pinned `pggql-tools 1.0.0` GA release paired with `rioriost/pggql:1.0.0` |
 
 ---
 
@@ -138,10 +138,10 @@ docker run --rm --network pggql-net \
 | `source.kind` | Source System | Key Features |
 | :--- | :--- | :--- |
 | **`csv`** | Local / mounted CSV files | Custom delimiters, null handling, multi-label splitting, resumable byte/line cursors |
-| **`postgres`** | PostgreSQL 12–19 tables/queries | Keyset or `REPEATABLE READ` snapshot streaming, native `numeric`/`int8`/`text` mapping |
-| **`age`** | Apache AGE 1.5+ | Reads `ag_catalog` label tables and `agtype` properties (including `::numeric`) |
-| **`neo4j`** | Neo4j 5.x (Bolt v5) | Keyset pagination over `elementId` or business keys, Basic Auth & TLS |
-| **`cosmos`** | Azure Cosmos DB (NoSQL & Gremlin) | JSON Pointer (`mode: nosql`) & GraphSON (`mode: gremlin`), passwordless Entra ID RBAC (`DefaultAzureCredential`) or Shared Key |
+| **`postgres`** | PostgreSQL 12–19 tables/queries | Parallel PK-range slicing (`pk_range`) or `REPEATABLE READ` snapshot streaming, native `numeric`/`int8`/`text` mapping |
+| **`age`** | Apache AGE 1.5+ | Parallel 64-bit `graphid` range slicing over `ag_catalog` label tables and `agtype` properties (including `::numeric`) |
+| **`neo4j`** | Neo4j 4.4+ & 5.x (Bolt v4.4 / v5) | Parallel per-label indexed keyset slicing (`id_prefix`) over `elementId`, `id`, or business keys, Basic Auth & TLS |
+| **`cosmos`** | Azure Cosmos DB (NoSQL & Gremlin) | Multi-container `PartitionKeyRanges` parallel extraction for JSON Pointer (`mode: nosql`) & GraphSON (`mode: gremlin`), passwordless Entra ID RBAC (`DefaultAzureCredential`) or Shared Key |
 
 ---
 
@@ -150,7 +150,7 @@ docker run --rm --network pggql-net \
 ```yaml
 services:
   pggql:
-    image: rioriost/pggql:1.0.0-rc3-pg18
+    image: rioriost/pggql:1.0.0-pg18
     container_name: pggql
     environment:
       POSTGRES_USER: postgres
@@ -165,7 +165,7 @@ services:
       retries: 10
 
   pggql-tools:
-    image: rioriost/pggql-tools:1.0.0-rc3
+    image: rioriost/pggql-tools:1.0.0
     depends_on:
       pggql:
         condition: service_healthy

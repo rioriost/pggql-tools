@@ -9,7 +9,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: "Explicit pggql-tools version to release (e.g. 1.0.0-rc3)"
+        description: "Explicit pggql-tools version to release (e.g. 1.0.0)"
         required: false
         default: ""
         type: string
@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Optional explicit version override (e.g. 1.0.0-rc3)"
+        description: "Optional explicit version override (e.g. 1.0.0)"
         required: false
         default: ""
         type: string
@@ -92,7 +92,7 @@ jobs:
             *) VERSION=$(awk -F'[][]' '/^## \[[0-9]/ {print $2; exit}' CHANGELOG.md) ;;
           esac
           if [ -z "$VERSION" ]; then
-            VERSION="1.0.0-rc3"
+            VERSION="1.0.0"
           fi
           TAG_NAME="v${VERSION}"
           case "$VERSION" in
@@ -145,7 +145,7 @@ jobs:
             rm -rf "$STAGE"
           done
 
-          CONTAINER=docker sh tools/build-deb-package.sh "${VERSION}" dist
+          CONTAINER=docker sh tools/build-deb-package.sh "${VERSION}" dist "amd64 arm64"
 
           (
             cd dist

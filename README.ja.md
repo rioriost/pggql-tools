@@ -71,7 +71,7 @@
 | 要件項目 | 対応バージョン / 設定 | 備考 |
 | :--- | :--- | :--- |
 | **PostgreSQL サーバー** | **PostgreSQL 18**（`18.7+`）または **PostgreSQL 19**（`19.0+`） | `server_encoding = 'UTF8'` かつ `wal_level <> 'logical'` が必須 |
-| **ターゲット拡張** | **[`pggql`](https://github.com/rioriost/pggql)**（`pg_gql` `1.0.0-rc3+`） | ストレージ形式 `native-typed-v3`（`native_typed_v3`）。`plan` および `load` 実行時の Preflight で自動検証されます |
+| **ターゲット拡張** | **[`pggql`](https://github.com/rioriost/pggql)**（`pg_gql` `1.0.0+`） | ストレージ形式 `native-typed-v3`（`native_typed_v3`）。`plan` および `load` 実行時の Preflight で自動検証されます |
 
 ---
 
@@ -124,8 +124,8 @@ curl -fsSL https://raw.githubusercontent.com/rioriost/pggql-tools/main/tools/ins
 
 ```bash
 # GitHub Releases から .deb パッケージを取得してインストール（ARM 環境では amd64 を arm64 に変更）
-curl -LO https://github.com/rioriost/pggql-tools/releases/latest/download/pggql-tools_1.0.0-rc3_amd64.deb
-sudo apt-get install -y ./pggql-tools_1.0.0-rc3_amd64.deb
+curl -LO https://github.com/rioriost/pggql-tools/releases/latest/download/pggql-tools_1.0.0-1_amd64.deb
+sudo apt-get install -y ./pggql-tools_1.0.0-1_amd64.deb
 
 # またはソースツリーから .deb パッケージをローカルビルドしてインストール
 sh tools/build-deb-package.sh

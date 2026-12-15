@@ -2,7 +2,7 @@
 
 - **Contract ID**: `MIG-01`
 - **Architecture Version**: `0.3` (`2026-12-13`)
-- **Upstream Target**: `pggql` `1.0.0-rc3` (`025a04b4d65afc4b5f7c9fa56ee74f3f85651287`), storage format `native-typed-v3`
+- **Upstream Target**: `pggql` `1.0.0` (`af1bba74ba239138eb69697224039c1b6e193e79`), storage format `native-typed-v3`
 - **Normative References**:
   - `pggql` `src/record.c` (`gql_property_scalar` binary format, `GQL_PROPERTY_*` tags `0x11..0x15`, `INT32_MIN` promotion in `pack_property_scalar(bigint)`)
   - `pggql` `src/labels.h` (`gql._valid_node_labels`, identifier validation rules)
@@ -36,7 +36,7 @@
 
 ### 2.1 The `-2147483648` (`INT32_MIN`) Boundary Promotion Law
 
-In `pggql` `1.0.0-rc3` (`src/record.c`), the compact 32-bit integer tag `GQL_PROPERTY_INT` (`0x12`) covers the symmetric interval `[-2147483647, +2147483647]` because `-2147483648` (`INT32_MIN`) cannot be negated in signed 32-bit two's complement without overflow. Consequently:
+In `pggql` `1.0.0` (`src/record.c`), the compact 32-bit integer tag `GQL_PROPERTY_INT` (`0x12`) covers the symmetric interval `[-2147483647, +2147483647]` because `-2147483648` (`INT32_MIN`) cannot be negated in signed 32-bit two's complement without overflow. Consequently:
 
 - For `v ∈ [-2147483647, 2147483647]`, `gql.pack_property_scalar(v::bigint)` produces tag `0x12` (`GQL_PROPERTY_INT`).
 - For `v = -2147483648` (`INT32_MIN`) or `v < -2147483648` or `v > 2147483647` (up to `[-2^63, 2^63 - 1]`), `gql.pack_property_scalar(v::bigint)` promotes `v` to tag `0x15` (`GQL_PROPERTY_EXACT`) with `scale = 0`.

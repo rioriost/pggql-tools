@@ -56,7 +56,7 @@ func (p *PreflightInfo) ToMap() map[string]any {
 	}
 }
 
-// PreflightCheck validates target PostgreSQL and pg_gql 1.0.0-rc3 compatibility without mutating any graph.
+// PreflightCheck validates target PostgreSQL and pg_gql 1.0.0+ compatibility without mutating any graph.
 func PreflightCheck(ctx context.Context, pool *pgxpool.Pool, targetGraph string) (*PreflightInfo, error) {
 	info := &PreflightInfo{
 		TargetGraph: targetGraph,

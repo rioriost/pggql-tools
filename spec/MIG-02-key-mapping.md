@@ -2,7 +2,7 @@
 
 - **Contract ID**: `MIG-02`
 - **Architecture Version**: `0.3` (`2026-12-13`)
-- **Upstream Target**: `pggql` `1.0.0-rc3` (`025a04b4d65afc4b5f7c9fa56ee74f3f85651287`), storage format `native-typed-v3`
+- **Upstream Target**: `pggql` `1.0.0` (`af1bba74ba239138eb69697224039c1b6e193e79`), storage format `native-typed-v3`
 - **Normative References**:
   - `internal/model/model.go` (`Key`, `ElementKind`, `KeyType`, `CanonicalBytes`, `DecodeKey`)
   - `pggql` `sql/pg_gql--1.0.0.sql` (`<storage_schema>._ids`, `<storage_schema>.nodes`, `<storage_schema>.edges`, `gql._fresh_id`, `gql._visible_endpoints`, `OPERATOR(gql.=)`)

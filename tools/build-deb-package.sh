@@ -5,13 +5,14 @@
 # using the builder stage of Dockerfile.
 #
 # Usage:
-#   CONTAINER=docker sh tools/build-deb-package.sh [version] [output-dir]
+#   CONTAINER=docker sh tools/build-deb-package.sh [version] [output-dir] [arch-list]
 
 set -eu
 
 CONTAINER="${CONTAINER:-docker}"
-RAW_VERSION="${1:-1.0.0-rc3}"
+RAW_VERSION="${1:-1.0.0}"
 OUT_DIR="${2:-.}"
+ARCH_LIST="${3:-}"
 
 CLEAN_VERSION=$(printf '%s' "$RAW_VERSION" | sed 's/^pggql-tools-//; s/^v//')
 DEB_VERSION=$(printf '%s' "$CLEAN_VERSION" | sed 's/-rc/~rc/; s/-alpha/~alpha/; s/-beta/~beta/')
@@ -31,17 +32,36 @@ ABS_OUT_DIR=$(cd "$OUT_DIR" && pwd)
 
 "$CONTAINER" run --rm \
     -v "${ABS_OUT_DIR}:/out" \
+    -e "CLEAN_VERSION=${CLEAN_VERSION}" \
     -e "DEB_VERSION=${DEB_VERSION}" \
+    -e "VCS_REF=${VCS_REF}" \
+    -e "BUILD_DATE=${BUILD_DATE}" \
+    -e "ARCH_LIST=${ARCH_LIST}" \
     "pggql-tools-deb-builder:${CLEAN_VERSION}" \
     sh -ceu '
-        ARCH=$(dpkg --print-architecture)
+        HOST_ARCH=$(dpkg --print-architecture)
+        TARGETS="${ARCH_LIST:-$HOST_ARCH}"
         PKG_NAME="pggql-tools"
-        STAGE="/build/stage/${PKG_NAME}_${DEB_VERSION}-1_${ARCH}"
-        rm -rf "$STAGE"
-        mkdir -p "$STAGE/DEBIAN"
-        cp -a /install/usr "$STAGE/"
+        LDFLAGS="-s -w -X main.Version=${CLEAN_VERSION} -X main.Commit=${VCS_REF} -X main.BuildDate=${BUILD_DATE}"
 
-        cat > "$STAGE/DEBIAN/control" <<EOF
+        for ARCH in $TARGETS; do
+            STAGE="/build/stage/${PKG_NAME}_${DEB_VERSION}-1_${ARCH}"
+            rm -rf "$STAGE"
+            mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/local/bin" "$STAGE/usr/local/share/doc/pggql-tools"
+            cp -a /install/usr/local/share/doc/pggql-tools/* "$STAGE/usr/local/share/doc/pggql-tools/"
+
+            if [ "$ARCH" = "$HOST_ARCH" ]; then
+                cp -a /install/usr/local/bin/pggql-tools "$STAGE/usr/local/bin/pggql-tools"
+            else
+                CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build \
+                    -trimpath \
+                    -ldflags="$LDFLAGS" \
+                    -o "$STAGE/usr/local/bin/pggql-tools" \
+                    ./cmd/pggql-tools
+            fi
+            chmod 0755 "$STAGE/usr/local/bin/pggql-tools"
+
+            cat > "$STAGE/DEBIAN/control" <<EOF
 Package: ${PKG_NAME}
 Version: ${DEB_VERSION}-1
 Section: database
@@ -52,11 +72,12 @@ Maintainer: rioriost <https://github.com/rioriost/pggql-tools>
 Homepage: https://github.com/rioriost/pggql-tools
 Description: Offline, batch-first, resumable graph migration and verification CLI for PostgreSQL pggql
  pggql-tools migrates property graphs from CSV, PostgreSQL relational tables,
- Apache AGE, Neo4j 5, and Azure Cosmos DB (NoSQL JSON Pointer & Gremlin with
- Microsoft Entra ID RBAC) into PostgreSQL pggql (pg_gql) with 3-tier
+ Apache AGE, Neo4j 4.4+ & 5.x, and Azure Cosmos DB (NoSQL JSON Pointer & Gremlin
+ with Microsoft Entra ID RBAC) into PostgreSQL pggql (pg_gql) with 3-tier
  equivalence verification.
 EOF
 
-        dpkg-deb --build --root-owner-group "$STAGE" "/out/${PKG_NAME}_${DEB_VERSION}-1_${ARCH}.deb"
-        ls -lh "/out/${PKG_NAME}_${DEB_VERSION}-1_${ARCH}.deb"
+            dpkg-deb --build --root-owner-group "$STAGE" "/out/${PKG_NAME}_${DEB_VERSION}-1_${ARCH}.deb"
+            ls -lh "/out/${PKG_NAME}_${DEB_VERSION}-1_${ARCH}.deb"
+        done
     '
