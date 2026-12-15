@@ -23,11 +23,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rioriost/pggql-tools/internal/filelock"
 	"github.com/rioriost/pggql-tools/internal/ledger"
 	"github.com/rioriost/pggql-tools/internal/prodsim/fixture"
 	"golang.org/x/sync/errgroup"
@@ -166,8 +166,8 @@ func FixtureManifest(ctx context.Context, fixtureDir string, rangeRows int64) (M
 	lockPath := cachePath + ".lock"
 	if lockFile, lErr := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600); lErr == nil {
 		defer func() { _ = lockFile.Close() }()
-		if syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX) == nil {
-			defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
+		if filelock.LockExclusive(lockFile) == nil {
+			defer func() { _ = filelock.Unlock(lockFile) }()
 		}
 	}
 	if rawCache, readErr := os.ReadFile(cachePath); readErr == nil {

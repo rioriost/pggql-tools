@@ -16,12 +16,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rioriost/pggql-tools/internal/config"
+	"github.com/rioriost/pggql-tools/internal/filelock"
 	"github.com/rioriost/pggql-tools/internal/ledger"
 	"github.com/rioriost/pggql-tools/internal/model"
 	"github.com/rioriost/pggql-tools/internal/source"
@@ -959,10 +959,10 @@ func collectOrLoadSourceVerifySnapshot(ctx context.Context, reader source.Reader
 	}
 	defer func() { _ = lockFile.Close() }()
 
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+	if err := filelock.LockExclusive(lockFile); err != nil {
 		return computeSourceVerifySnapshot(ctx, reader, deduplicateLabels)
 	}
-	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
+	defer func() { _ = filelock.Unlock(lockFile) }()
 
 	if cachedBytes, rErr := os.ReadFile(jsonPath); rErr == nil {
 		var cached sourceVerifySnapshot

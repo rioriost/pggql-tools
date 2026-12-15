@@ -23,7 +23,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -33,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
+	"github.com/rioriost/pggql-tools/internal/filelock"
 	"github.com/rioriost/pggql-tools/internal/prodsim/fixture"
 	"golang.org/x/sync/errgroup"
 )
@@ -57,11 +57,11 @@ func loadOrVerifyManifest(fixtureDir string) (fixture.Manifest, error) {
 }
 
 func withSeedLock(lockPath string, fn func() error) error {
-	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err == nil {
-		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX)
+		_ = filelock.LockExclusive(lockFile)
 		defer func() {
-			_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+			_ = filelock.Unlock(lockFile)
 			_ = lockFile.Close()
 		}()
 	}
