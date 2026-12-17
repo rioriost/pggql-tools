@@ -1,0 +1,185 @@
+{
+  "waves": {
+    "wave1": {
+      "runId": "az20261217133717w1",
+      "routes": 42,
+      "revision": "8fe91e8605f6b9f1057639f8c844f8285d28583a",
+      "binaries": {
+        "cli": "1086df6f6b0e9ba6bc95d8b40cc78f6e077d3d6e29fd28e9b2f3b5bbd13cc236",
+        "sim": "b6601004b4937211346dd208051d576ba7bf3fb847b4484393c908d2cfcb0c6e"
+      },
+      "summarySHA256": "19f69b774d3963d311354a8907743d98f53c5e127ce4215fbabb69baabcc9e06",
+      "teardownSHA256": "f066abe63ea0fbec6c8471c4ee18f0284715128a3376f5e1de96eb5b1c86c85d",
+      "residualResources": 0,
+      "performanceChecked": false,
+      "machines": {
+        "pod-a": {
+          "region": "japaneast",
+          "maxRU": null,
+          "sourceVm": {
+            "size": "Standard_D8ds_v5",
+            "iops": 3000,
+            "sizeGiB": 256,
+            "mbps": 250
+          },
+          "targetPg18Vm": {
+            "size": "Standard_D8ds_v5",
+            "iops": 3000,
+            "sizeGiB": 256,
+            "mbps": 250
+          },
+          "targetPg19Vm": {
+            "size": "Standard_D8ds_v5",
+            "iops": 3000,
+            "sizeGiB": 256,
+            "mbps": 250
+          }
+        },
+        "pod-b": {
+          "region": "eastus2",
+          "maxRU": null,
+          "sourceVm": {
+            "size": "Standard_D8ds_v5",
+            "iops": 3000,
+            "sizeGiB": 256,
+            "mbps": 250
+          },
+          "targetPg18Vm": {
+            "size": "Standard_D8ds_v5",
+            "iops": 3000,
+            "sizeGiB": 256,
+            "mbps": 250
+          },
+          "targetPg19Vm": {
+            "size": "Standard_D8ds_v5",
+            "iops": 3000,
+            "sizeGiB": 256,
+            "mbps": 250
+          }
+        },
+        "pod-c": {
+          "region": "westus2",
+          "maxRU": 10000,
+          "sourceVm": {
+            "size": "Standard_D8ds_v5",
+            "iops": 3000,
+            "sizeGiB": 256,
+            "mbps": 250
+          },
+          "targetPg18Vm": {
+            "size": "Standard_D8ds_v5",
+            "iops": 3000,
+            "sizeGiB": 256,
+            "mbps": 250
+          },
+          "targetPg19Vm": {
+            "size": "Standard_D8ds_v5",
+            "iops": 3000,
+            "sizeGiB": 256,
+            "mbps": 250
+          }
+        }
+      }
+    },
+    "wave2": {
+      "runId": "az20261217133717w2",
+      "routes": 28,
+      "revision": "753213f55eb32e8392093c607a2896ffeb75d4d5",
+      "binaries": {
+        "cli": "c7666240f669c795d61140b2e61169b8126a957888e83651ddc4ddcf3d2f5ec3",
+        "sim": "1d74cb95f30da5cdbd9f9663fc0476e43fb6ffdb4e3522c770ea4c8d23c4b679"
+      },
+      "summarySHA256": "227df06858fa5a233c9d6fe6e0e14308c3d3758b45b7d2f39a9d69e7582275f3",
+      "teardownSHA256": "dc0e5c8f5f0693eb3ff536b5dfa1c4ca9ca1f363deda1ea73a1050d55139eb6d",
+      "residualResources": 0,
+      "performanceChecked": false,
+      "machines": {
+        "pod-a": {
+          "region": "japaneast",
+          "maxRU": null,
+          "sourceVm": {
+            "size": "Standard_E8ds_v5",
+            "iops": 10000,
+            "sizeGiB": 512,
+            "mbps": 500
+          },
+          "targetPg18Vm": {
+            "size": "Standard_E8ds_v5",
+            "iops": 10000,
+            "sizeGiB": 512,
+            "mbps": 500
+          },
+          "targetPg19Vm": {
+            "size": "Standard_E8ds_v5",
+            "iops": 10000,
+            "sizeGiB": 512,
+            "mbps": 500
+          }
+        },
+        "pod-b": {
+          "region": "eastus2",
+          "maxRU": null,
+          "sourceVm": {
+            "size": "Standard_E8ds_v5",
+            "iops": 10000,
+            "sizeGiB": 512,
+            "mbps": 500
+          },
+          "targetPg18Vm": {
+            "size": "Standard_E8ds_v5",
+            "iops": 10000,
+            "sizeGiB": 512,
+            "mbps": 500
+          },
+          "targetPg19Vm": {
+            "size": "Standard_E8ds_v5",
+            "iops": 10000,
+            "sizeGiB": 512,
+            "mbps": 500
+          }
+        },
+        "pod-c": {
+          "region": "westus2",
+          "maxRU": 60000,
+          "sourceVm": {
+            "size": "Standard_E8ds_v5",
+            "iops": 10000,
+            "sizeGiB": 512,
+            "mbps": 500
+          },
+          "targetPg18Vm": {
+            "size": "Standard_E8ds_v5",
+            "iops": 10000,
+            "sizeGiB": 512,
+            "mbps": 500
+          },
+          "targetPg19Vm": {
+            "size": "Standard_E8ds_v5",
+            "iops": 10000,
+            "sizeGiB": 512,
+            "mbps": 500
+          }
+        }
+      }
+    }
+  },
+  "planned": 126,
+  "validated": 70,
+  "deferred": [
+    "p2",
+    "p3"
+  ],
+  "csvSHA256": "58974747e2de905230024322fbf6a4b8afd2f4afa37882ae1e29cd75f99becad",
+  "memoryRecheck": {
+    "runId": "az20261217133717w2rss",
+    "deploymentRunId": "az20261217133717w2",
+    "revision": "026e72d0cfb941011c0c530c3a22fc501fb30149",
+    "binaries": {
+      "cli": "bff06e0cb82776ba61e767d8a5b208cc4c1147859c977109ed0a19d38de60a20",
+      "sim": "a36d9e8a0b8344c6e9f22b6492b2da73abbecb17b146cfc7a6f10ef18e24df0b"
+    },
+    "routes": 16,
+    "csvSHA256": "779c32ebebc48927df3e50c10c8eefa0fad818abd76f5c540c0188dda909f15d",
+    "under2GiB": 16
+  }
+}

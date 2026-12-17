@@ -692,6 +692,8 @@ Lean checks properties of the abstract model. Shared wire vectors, database regr
 
 ## Production simulation evidence
 
+The [December 2026 Azure revalidation](production-simulation/results/azure-20261217/README.ja.md) verified data and job state in all 70 tiny, P0 and P1 cases. All 16 cases that initially exceeded 2 GiB stayed below that threshold when rerun with bounded prefetch. The remaining 56 P2 and P3 cases and repeated performance trials are pending.
+
 The archived receipts report PASS for 9 local and 94 Azure cases. The Azure plan requires 70 clean and 56 recovery cases. Only 24 fault receipts exist, 14 P2 cases lack stage artifacts, and 10 of 14 P3 clean loads wrote zero rows. The records cannot establish full first-load timings, recovery coverage or a sub-2 GiB memory bound. See the [evidence protocol](production-simulation/README.md).
 
 ---
