@@ -22,6 +22,7 @@ SKIP_BOOTSTRAP="false"
 SKIP_FAULT="false"
 CONTINUE_REBOOT=false
 ALLOW_REBOOT=""
+BASTION_PORT=""
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -31,6 +32,7 @@ while [ "$#" -gt 0 ]; do
         --ssh-key) SSH_KEY_PATH="$2"; shift 2 ;;
         --skip-bootstrap) SKIP_BOOTSTRAP="true"; shift 1 ;;
         --continue-reboot) SKIP_BOOTSTRAP=true; CONTINUE_REBOOT=true; shift ;;
+        --bastion-port) BASTION_PORT="$2"; shift 2 ;;
         --allow-loader-reboot) ALLOW_REBOOT="${PRODSIM_RUN_ID:-}"; shift ;;
         --skip-fault) SKIP_FAULT="true"; shift 1 ;;
         *) die "Unknown argument: $1" ;;
@@ -115,20 +117,30 @@ require(owner["name"] == sys.argv[2] and existing(owner, os.environ["PRODSIM_RUN
         "group ownership mismatch")
 PY
 
+HOST_CHECK=accept-new
+if [ "$CONTINUE_REBOOT" = true ]; then HOST_CHECK=yes; fi
 SSH_OPTS=(
     -i "$SSH_KEY_PATH"
-    -o StrictHostKeyChecking=accept-new
+    -o "StrictHostKeyChecking=$HOST_CHECK"
     -o "UserKnownHostsFile=$WORK_ROOT/$PRODSIM_RUN_ID-known-hosts"
     -o ConnectTimeout=15
     -o ServerAliveInterval=30
     -o LogLevel=ERROR
 )
-if [ -n "${PGGQL_SSH_BIND_ADDRESS:-}" ]; then
+collect_args=()
+if [ -n "$BASTION_PORT" ]; then
+    [ "$CONTINUE_REBOOT" = true ] || die "--bastion-port requires --continue-reboot"
+    [[ "$BASTION_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$BASTION_PORT" -le 65535 ] || die "Invalid port"
+    SSH_OPTS+=(-o "HostKeyAlias=$SRC_PUB_IP" -o "Port=$BASTION_PORT")
+    SRC_PUB_IP=127.0.0.1
+    collect_args+=(--bastion-port "$BASTION_PORT")
+elif [ -n "${PGGQL_SSH_BIND_ADDRESS:-}" ]; then
     SSH_OPTS+=(-o "BindAddress=${PGGQL_SSH_BIND_ADDRESS}")
 elif ! ssh "${SSH_OPTS[@]}" -o ConnectTimeout=5 "${ADMIN_USER}@${SRC_PUB_IP}" "true" >/dev/null 2>&1; then
     if command -v ipconfig >/dev/null 2>&1; then
         EN0_IP="$(ipconfig getifaddr en0 2>/dev/null || true)"
         if [ -n "$EN0_IP" ] && ssh "${SSH_OPTS[@]}" -o ConnectTimeout=5 -o "BindAddress=${EN0_IP}" "${ADMIN_USER}@${SRC_PUB_IP}" "true" >/dev/null 2>&1; then
+            export PGGQL_SSH_BIND_ADDRESS="$EN0_IP"
             SSH_OPTS+=(-o "BindAddress=${EN0_IP}")
         fi
     fi
@@ -191,7 +203,7 @@ else
     ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "chmod +x ~/pggql-sim/bin/* ~/pggql-sim/production-simulation/scripts/*.sh ~/pggql-sim/production-simulation/scripts/azure_*.py && cp -f ~/pggql-sim/bin/pggql-tools ~/pggql-sim/bin/pggql-sim /data/bin/ && sudo install -m 0755 ~/pggql-sim/bin/pggql-tools /usr/local/bin/pggql-tools && sudo install -m 0755 ~/pggql-sim/bin/pggql-sim /usr/local/bin/pggql-sim"
 fi
 
-if [ "$SIM_TAGS" = simfault ]; then
+if [ "$SIM_TAGS" = simfault ] && [ "$CONTINUE_REBOOT" != true ]; then
     source "$SCRIPT_DIR/fault-setup.sh"
     setup_fault_driver
 fi
@@ -247,7 +259,7 @@ run_remote_resilient() {
 
         if [ -z "$status_out" ]; then
             missed=$((missed + 1))
-            [ "$missed" -lt 30 ] || die "Lost SSH for 15 minutes. Check the running job before retrying"
+            [ "$missed" -lt 30 ] || die "Lost SSH. Use collect-azure-pod.sh after the job finishes"
         else
             missed=0
             printf '%s\n' "$status_out" | grep -vE '^__ORCH_(META|RC|RUNNING|EXITED_NO_RC)__' >&2 || true
@@ -302,34 +314,6 @@ echo \"\$rc\" > /data/tmp/orch-${PRODSIM_RUN_ID}-${POD}-${WAVE}-clean-matrix.rc
 exit \"\$rc\"
 "
 
-ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "sudo chown -R ${ADMIN_USER}:${ADMIN_USER} '/home/${ADMIN_USER}/pggql-sim/production-simulation/results/runs/${PRODSIM_RUN_ID}/${WAVE}' && sudo chmod -R u+r '/home/${ADMIN_USER}/pggql-sim/production-simulation/results/runs/${PRODSIM_RUN_ID}/${WAVE}'"
-if compgen -G "$RUN_ROOT/$WAVE/$POD-*-receipt.json" >/dev/null; then die "Refusing to overwrite local receipts"; fi
-mkdir -p "$RUN_ROOT/$WAVE"
-# One stream avoids a network round-trip per report on distant regions.
-# Extract only this pod's directories and plain files into a fresh folder.
-archive_dir="$(mktemp -d "$WORK_ROOT/${POD}-sync.XXXXXXXX")"
-ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "cd ~/pggql-sim/production-simulation/results/runs/${PRODSIM_RUN_ID}/${WAVE} && tar -czf - ${POD}-*" > "$archive_dir/reports.tar.gz"
-python3 - "$archive_dir" "$RUN_ROOT/$WAVE" "$POD" <<'PY'
-from pathlib import Path
-import shutil, sys, tarfile
-stage, dest = map(Path, sys.argv[1:3])
-with tarfile.open(stage / 'reports.tar.gz', 'r:gz') as archive:
-    for entry in archive:
-        path = Path(entry.name)
-        if (not path.parts or not path.parts[0].startswith(sys.argv[3] + '-') or '..' in path.parts
-                or len(path.parts) > 2 or not (entry.isfile() or entry.isdir())):
-            raise SystemExit("Unexpected artifact name or type")
-        if entry.isdir():
-            (stage / path).mkdir()
-        else:
-            with archive.extractfile(entry) as src, (stage / path).open('xb') as out:
-                shutil.copyfileobj(src, out)
-files = list(stage.glob(sys.argv[3] + '-*'))
-if not files or any((dest / f.name).exists() for f in files):
-    raise SystemExit("Missing or conflicting artifacts")
-for f in files:
-    shutil.move(str(f), dest)
-PY
-rm "$archive_dir/reports.tar.gz"
-rmdir "$archive_dir"
+WORK_ROOT="$WORK_ROOT" "$SCRIPT_DIR/collect-azure-pod.sh" --pod "$POD" --wave "$WAVE" \
+    --ssh-key "$SSH_KEY_PATH" "${collect_args[@]+"${collect_args[@]}"}"
 log_info "[${POD}] Orchestration complete for wave=${WAVE}"
