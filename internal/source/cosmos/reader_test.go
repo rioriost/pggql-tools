@@ -784,3 +784,23 @@ func TestInjected429RetriesSameContinuation(t *testing.T) {
 		t.Fatal(string(b), err)
 	}
 }
+
+func TestRecordCharge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "charges.txt")
+	resp := &http.Response{StatusCode: 200, Header: http.Header{}}
+	for _, raw := range []string{"", "-1", "NaN", "Inf", "missing"} {
+		resp.Header.Set("x-ms-request-charge", raw)
+		if err := recordCharge(path, "/dbs/x/colls/y/docs", resp); err == nil {
+			t.Fatalf("accepted %q", raw)
+		}
+	}
+	for _, raw := range []string{"1.20", "0", "3.54"} {
+		resp.Header.Set("x-ms-request-charge", raw)
+		if err := recordCharge(path, "/docs", resp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "1.20\n0\n3.54\n" {
+		t.Fatalf("%q %v", data, err)
+	}
+}

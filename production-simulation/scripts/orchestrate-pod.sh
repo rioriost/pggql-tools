@@ -38,6 +38,8 @@ done
 [ -n "$POD" ] || die "--pod <pod-a|pod-b|pod-c> is required"
 
 start_run cloud
+mkdir -p "$WORK_ROOT"
+PRODSIM_METRICS_DRIVER="${PRODSIM_METRICS_DRIVER:-/home/$ADMIN_USER/pggql-sim/production-simulation/scripts/azure_metrics.py}"
 [[ "$WAVE" =~ ^wave[1-4]$ ]] || die "Invalid wave"
 pod_default_sources "$POD" >/dev/null
 DEPLOY_RECEIPT="${RUN_ROOT}/${WAVE}/${POD}-deployment.json"
@@ -120,8 +122,8 @@ ensure_pod_ssh_nsg
 
 SSH_OPTS=(
     -i "$SSH_KEY_PATH"
-    -o StrictHostKeyChecking=no
-    -o UserKnownHostsFile=/dev/null
+    -o StrictHostKeyChecking=accept-new
+    -o "UserKnownHostsFile=$WORK_ROOT/$PRODSIM_RUN_ID-known-hosts"
     -o ConnectTimeout=15
     -o ServerAliveInterval=30
     -o LogLevel=ERROR
@@ -159,8 +161,8 @@ upload_and_bootstrap_vm() {
     wait_for_ssh "$host" "$role"
     ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${host}" "mkdir -p ~/pggql-sim/bin ~/pggql-sim/production-simulation/scripts ~/pggql-sim/production-simulation/results/runs/${PRODSIM_RUN_ID}/${WAVE}"
     scp "${SSH_OPTS[@]}" "$LINUX_TOOLS_BIN" "$LINUX_SIM_BIN" "${ADMIN_USER}@${host}:~/pggql-sim/bin/" >/dev/null
-    scp "${SSH_OPTS[@]}" "${PRODSIM_DIR}/scripts/"*.sh "${PRODSIM_DIR}/scripts/"*.py "${PRODSIM_DIR}/scripts/roots.json" "${ADMIN_USER}@${host}:~/pggql-sim/production-simulation/scripts/" >/dev/null
-    ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${host}" "chmod +x ~/pggql-sim/bin/* ~/pggql-sim/production-simulation/scripts/*.sh && sudo ~/pggql-sim/production-simulation/scripts/bootstrap-vm.sh --role ${role} ${svc_args[*]}"
+    scp -q "${SSH_OPTS[@]}" "${PRODSIM_DIR}/scripts/"*.sh "${PRODSIM_DIR}/scripts/"*.py "${PRODSIM_DIR}/scripts/roots.json" "${ADMIN_USER}@${host}:~/pggql-sim/production-simulation/scripts/" >/dev/null
+    ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${host}" "chmod +x ~/pggql-sim/bin/* ~/pggql-sim/production-simulation/scripts/*.sh ~/pggql-sim/production-simulation/scripts/azure_*.py && sudo ~/pggql-sim/production-simulation/scripts/bootstrap-vm.sh --role ${role} ${svc_args[*]}"
 }
 
 if [ "$SKIP_BOOTSTRAP" != "true" ]; then
@@ -190,8 +192,8 @@ else
     log_step "[${POD}] Syncing latest binaries and scripts to source-vm (${SRC_PUB_IP})"
     ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "mkdir -p ~/pggql-sim/bin ~/pggql-sim/production-simulation/scripts ~/pggql-sim/production-simulation/results/runs/${PRODSIM_RUN_ID}/${WAVE}"
     scp "${SSH_OPTS[@]}" "$LINUX_TOOLS_BIN" "$LINUX_SIM_BIN" "${ADMIN_USER}@${SRC_PUB_IP}:~/pggql-sim/bin/" >/dev/null
-    scp "${SSH_OPTS[@]}" "${PRODSIM_DIR}/scripts/"*.sh "${PRODSIM_DIR}/scripts/"*.py "${PRODSIM_DIR}/scripts/roots.json" "${ADMIN_USER}@${SRC_PUB_IP}:~/pggql-sim/production-simulation/scripts/" >/dev/null
-    ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "chmod +x ~/pggql-sim/bin/* ~/pggql-sim/production-simulation/scripts/*.sh && cp -f ~/pggql-sim/bin/pggql-tools ~/pggql-sim/bin/pggql-sim /data/bin/ && sudo install -m 0755 ~/pggql-sim/bin/pggql-tools /usr/local/bin/pggql-tools && sudo install -m 0755 ~/pggql-sim/bin/pggql-sim /usr/local/bin/pggql-sim"
+    scp -q "${SSH_OPTS[@]}" "${PRODSIM_DIR}/scripts/"*.sh "${PRODSIM_DIR}/scripts/"*.py "${PRODSIM_DIR}/scripts/roots.json" "${ADMIN_USER}@${SRC_PUB_IP}:~/pggql-sim/production-simulation/scripts/" >/dev/null
+    ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "chmod +x ~/pggql-sim/bin/* ~/pggql-sim/production-simulation/scripts/*.sh ~/pggql-sim/production-simulation/scripts/azure_*.py && cp -f ~/pggql-sim/bin/pggql-tools ~/pggql-sim/bin/pggql-sim /data/bin/ && sudo install -m 0755 ~/pggql-sim/bin/pggql-tools /usr/local/bin/pggql-tools && sudo install -m 0755 ~/pggql-sim/bin/pggql-sim /usr/local/bin/pggql-sim"
 fi
 
 PG18_REMOTE_DSN="postgres://postgres:postgres@${PG18_PRIV_IP}:5432/postgres?sslmode=disable"
@@ -235,7 +237,6 @@ run_remote_resilient() {
 
     local printed_lines=0
     while true; do
-        ensure_pod_ssh_nsg
         local status_out=""
         status_out="$(ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "
             total=\$(sudo wc -l < '${remote_log}' 2>/dev/null || echo 0)
@@ -284,6 +285,7 @@ rc=0
     export PRODSIM_REVISION=$(git -C "$REPO_ROOT" rev-parse HEAD)
     export PRODSIM_FAULT_DRIVER=${PRODSIM_FAULT_DRIVER:-}
     export PRODSIM_METRICS_DRIVER=${PRODSIM_METRICS_DRIVER:-}
+    export PGGQL_WRITER_WORKERS=4
     export TMPDIR=/data/tmp
     export PGGQL_TEMP_DIR=/data/tmp
     ${COSMOS_ENV_BLOCK}

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from azure_metrics import summarize
 import re
 import statistics
 import sys
@@ -231,6 +232,8 @@ def validate(directory, run, wave, rec):
                 metric["startNs"] == rec["startNs"] and metric["endNs"] == rec["endNs"] and
                 metric["diskIOPS"] >= 0 and metric["loaderPeakBytes"] > 0 and metric["tempPeakBytes"] >= 0,
                 "missing resource telemetry")
+        if metric.get("driver") == "azure-linux-v1":
+            require(metric == summarize(rec, directory), "raw telemetry mismatch")
         if src in ("cosmos", "gremlin"):
             require(metric["requestUnits"] > 0, "missing Cosmos request units")
     written = report("resume" if events else "load")
@@ -265,6 +268,7 @@ def collect(folder, wave, run):
         require(rec.pop("receiptSHA256") == checksum(rec), "receipt checksum " + name)
         require(rec["routeId"] == name, "wrong filename")
         rows.append(validate(folder / name, run, wave, rec))
+        require(wave == "wave0" or rows[-1]["metrics"], "missing Azure telemetry")
         versions.add((rec["revision"], rec["binaries"]["cli"], rec["binaries"]["sim"]))
     require(len(versions) == 1, "mixed revisions or binaries")
     return rows

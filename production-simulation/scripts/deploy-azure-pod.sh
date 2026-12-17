@@ -181,8 +181,6 @@ BICEP_OVERRIDES=(
     "sshPublicKey=${SSH_PUB_KEY}"
     "allowedAdminCidr=${ALLOWED_ADMIN_CIDR}"
 )
-OPERATOR_PRINCIPAL_ID="$(az ad signed-in-user show --query id -o tsv 2>/dev/null || true)"
-[ -n "$OPERATOR_PRINCIPAL_ID" ] && BICEP_OVERRIDES+=("operatorPrincipalId=${OPERATOR_PRINCIPAL_ID}")
 [ -n "$SOURCE_VM_SKU" ] && BICEP_OVERRIDES+=("sourceVmSku=${SOURCE_VM_SKU}")
 [ -n "$TARGET_PG18_VM_SKU" ] && BICEP_OVERRIDES+=("targetPg18VmSku=${TARGET_PG18_VM_SKU}")
 [ -n "$TARGET_PG19_VM_SKU" ] && BICEP_OVERRIDES+=("targetPg19VmSku=${TARGET_PG19_VM_SKU}")
@@ -195,6 +193,9 @@ OPERATOR_PRINCIPAL_ID="$(az ad signed-in-user show --query id -o tsv 2>/dev/null
 
 DEPLOY_NAME="${POD}-${WAVE}-${PRODSIM_RUN_ID:0:30}-deploy"
 log_step "Deploying Bicep template production-simulation/infra/main.bicep to ${RG_NAME} (${DEPLOY_NAME})"
+az deployment group validate --subscription "$subscription" --resource-group "$RG_NAME" \
+    --name "$DEPLOY_NAME" --template-file "$TEMPLATE_FILE" \
+    --parameters "@${PARAM_FILE}" "${BICEP_OVERRIDES[@]}" --output none
 RAW_DEPLOY_JSON="$(
     az deployment group create --subscription "$subscription" \
         --resource-group "$RG_NAME" \
@@ -245,6 +246,7 @@ receipt = {
     "provisioningState": props["provisioningState"],
     "subscription": os.environ["PRODSIM_SUBSCRIPTION"],
     "vms": vms, "disks": disks,
+    "cosmosMaxAutoscaleThroughput": props["parameters"]["cosmosMaxAutoscaleThroughput"]["value"] if out_val("cosmosDeployed") else None,
     "startedAt": started,
     "completedAt": completed,
     "durationMs": int(dur),

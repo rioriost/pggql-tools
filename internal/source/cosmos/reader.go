@@ -75,7 +75,41 @@ func newShardedCosmosRoundTripper(n int) http.RoundTripper {
 
 func (s *shardedCosmosRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	idx := (s.seq.Add(1) - 1) % uint64(len(s.shards))
-	return s.shards[idx].RoundTrip(req)
+	resp, err := s.shards[idx].RoundTrip(req)
+	if err == nil {
+		if path := os.Getenv("PGGQL_COSMOS_RU_LOG"); path != "" {
+			if err := recordCharge(path, req.URL.Path, resp); err != nil {
+				resp.Body.Close()
+				return nil, fmt.Errorf("record Cosmos charge: %w", err)
+			}
+		}
+	}
+	return resp, err
+}
+
+// Keep the observed charge only. A route may use the SDK and the REST
+// transport concurrently, so each response gets one atomic append.
+func recordCharge(path, urlPath string, resp *http.Response) error {
+	raw := resp.Header.Get("x-ms-request-charge")
+	if raw == "" {
+		if resp.StatusCode/100 == 2 && strings.HasSuffix(urlPath, "/docs") {
+			return errors.New("missing request charge for successful document query")
+		}
+		return nil
+	}
+	ru, err := strconv.ParseFloat(raw, 64)
+	if err != nil || ru < 0 || math.IsNaN(ru) || math.IsInf(ru, 0) {
+		return errors.New("invalid request charge")
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(raw + "\n"); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func (s *shardedCosmosRoundTripper) CloseIdleConnections() {

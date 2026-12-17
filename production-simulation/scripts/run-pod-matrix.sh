@@ -79,6 +79,7 @@ done
 if [ -z "$BATCH_ROWS" ]; then
     case "$WAVE" in
         wave3|wave4) BATCH_ROWS=50000 ;;
+        wave1) BATCH_ROWS=5000 ;;
         *) BATCH_ROWS=10000 ;;
     esac
 fi
@@ -156,17 +157,24 @@ for scale in "${SCALES[@]}"; do
             *) die "Unsupported source $src" ;;
         esac
         export PRODSIM_SEED_MS=$(( $(epoch_ms) - started ))
-        execute_single_target_lane "$NORM_SCALE" "$src" pg18 "$PG18_DSN" &
-        pg18=$!
-        execute_single_target_lane "$NORM_SCALE" "$src" pg19 "$PG19_DSN" &
-        pg19=$!
-        failed=false
-        wait "$pg18" || failed=true
-        wait "$pg19" || failed=true
-        [ "$failed" = false ] || die "Clean matrix failed for $src, $scale"
+        run_pair() {
+            local pg18 pg19 failed=false
+            execute_single_target_lane "$NORM_SCALE" "$src" pg18 "$PG18_DSN" "$@" &
+            pg18=$!
+            execute_single_target_lane "$NORM_SCALE" "$src" pg19 "$PG19_DSN" "$@" &
+            pg19=$!
+            wait "$pg18" || failed=true
+            wait "$pg19" || failed=true
+            [ "$failed" = false ] || die "Matrix failed for $src, $scale $*"
+        }
+        run_pair
         if [ "$SKIP_FAULT" != true ] && [ "$NORM_SCALE" != tiny ]; then
-            execute_single_target_lane "$NORM_SCALE" "$src" pg18 "$PG18_DSN" --scenario auto
-            execute_single_target_lane "$NORM_SCALE" "$src" pg19 "$PG19_DSN" --scenario auto
+            if [ "$NORM_SCALE" = p0 ] || [ "$NORM_SCALE" = p1 ]; then
+                run_pair --scenario auto
+            else
+                execute_single_target_lane "$NORM_SCALE" "$src" pg18 "$PG18_DSN" --scenario auto
+                execute_single_target_lane "$NORM_SCALE" "$src" pg19 "$PG19_DSN" --scenario auto
+            fi
         fi
     done
 done

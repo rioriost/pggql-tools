@@ -15,6 +15,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit, unquote, parse_qsl
 
+from azure_metrics import disk_sample
 from evidence import (ROOTS, SCALES, SOURCES, checksum, identity, read, require, route,
                       save, scenarios, sha, threshold_rows, validate)
 
@@ -98,6 +99,7 @@ def measure(directory, stage, cmd, env, probe=None):
     tmp = Path(env["PGGQL_TEMP_DIR"])
     peak = 0
     deadline = time.monotonic() + int(os.getenv("PRODSIM_STAGE_TIMEOUT", "86400"))
+    disk = disk_sample() if env.get("PRODSIM_AZURE_METRICS") else None
     with (directory / (stage + ".json")).open("xb") as out:
         with subprocess.Popen(cmd, stdout=out, env=env) as proc:
             try:
@@ -117,6 +119,8 @@ def measure(directory, stage, cmd, env, probe=None):
     record = dict(stage=stage, startNs=start, endNs=time.time_ns(), durationNs=time.monotonic_ns()-tick,
                   peakRSSBytes=usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024),
                   peakTempBytes=peak, blockInputs=usage.ru_inblock, blockOutputs=usage.ru_oublock)
+    if disk:
+        record.update(diskStart=disk, diskEnd=disk_sample())
     return proc.returncode, record
 
 
@@ -198,6 +202,12 @@ def execute(a, tmp):
     cli, sim = os.environ["PGGQL_TOOLS_BIN"], os.environ["PGGQL_SIM_BIN"]
     plan, cfg = d / "plan.json", d / "config.yaml"
     env = dict(os.environ, TMPDIR=tmp, PGGQL_TEMP_DIR=tmp)
+    env["PRODSIM_ROUTE_DIR"] = str(d)
+    env.pop("PGGQL_COSMOS_RU_LOG", None)
+    if Path(env.get("PRODSIM_METRICS_DRIVER", "")).name == "azure_metrics.py":
+        env["PRODSIM_AZURE_METRICS"] = "1"
+        if a.source in ("cosmos", "gremlin"):
+            env["PGGQL_COSMOS_RU_LOG"] = str(d / "charges.txt")
     env.pop("PGGQL_COSMOS_INJECT_429_COUNT", None)
     env.pop("PGGQL_COSMOS_429_LOG", None)
     if fault and a.scale == "tiny":
@@ -266,7 +276,8 @@ def execute(a, tmp):
     rec.update(endNs=time.time_ns(), status="PASS")
     if env.get("PRODSIM_METRICS_DRIVER"):
         metrics = subprocess.check_output([env["PRODSIM_METRICS_DRIVER"], run, job, a.source, a.target,
-                                          str(rec["startNs"]), str(rec["endNs"])], timeout=600, text=True)
+                                          str(rec["startNs"]), str(rec["endNs"])], timeout=600, text=True,
+                                          env=env, input=json.dumps(rec))
         save(d / "metrics.json", json.loads(metrics))
     rec["files"] = {p.name: sha(p.read_bytes()) for p in d.iterdir()}
     validate(d, run, wave, rec)

@@ -60,6 +60,18 @@ else
     DEFAULT_NEO4J_HEAP="16G"
     DEFAULT_NEO4J_PC="32G"
 fi
+if [ "$TOTAL_MEM_GIB" -lt 48 ]; then
+    DEFAULT_TARGET_SB="8GB"
+    DEFAULT_SOURCE_SB="4GB"
+    DEFAULT_MAINT_MEM="1GB"
+    DEFAULT_WORK_MEM="64MB"
+    DEFAULT_NEO4J_HEAP="4G"
+    DEFAULT_NEO4J_PC="6G"
+elif [ "$TOTAL_MEM_GIB" -lt 128 ]; then
+    DEFAULT_NEO4J_HEAP="8G"
+    DEFAULT_NEO4J_PC="12G"
+    DEFAULT_SOURCE_SB="8GB"
+fi
 PG_SHARED_BUFFERS="${PG_SHARED_BUFFERS:-}"
 PG_MAX_WAL_SIZE="${PG_MAX_WAL_SIZE:-${DEFAULT_WAL}}"
 PG_SHM_SIZE="${PG_SHM_SIZE:-${DEFAULT_SHM}}"
@@ -137,14 +149,6 @@ discover_data_device() {
         readlink -f "/dev/disk/azure/scsi1/lun0"
         return 0
     fi
-    local root_disk
-    root_disk="$(lsblk -no PKNAME "$(findmnt -n -o SOURCE /)" 2>/dev/null | head -n 1 || true)"
-    local candidate
-    candidate="$(lsblk -dn -o NAME,TYPE | awk -v r="$root_disk" '$2=="disk" && $1!=r {print "/dev/"$1; exit}')"
-    if [ -n "$candidate" ] && [ -b "$candidate" ]; then
-        printf '%s\n' "$candidate"
-        return 0
-    fi
     return 1
 }
 
@@ -154,7 +158,7 @@ if [ "$SKIP_DISK" != "true" ]; then
         log_info "Detected Premium SSD v2 block device: ${DEV_PATH}"
         if ! $SUDO blkid "$DEV_PATH" | grep -q 'TYPE="xfs"'; then
             log_info "Creating XFS filesystem on ${DEV_PATH}"
-            $SUDO mkfs.xfs -f -L pggql_data "$DEV_PATH"
+            $SUDO mkfs.xfs -L pggql_data "$DEV_PATH"
         fi
         $SUDO mkdir -p "$MOUNT_POINT"
         if ! mountpoint -q "$MOUNT_POINT"; then
@@ -166,8 +170,7 @@ if [ "$SKIP_DISK" != "true" ]; then
             printf 'UUID=%s %s xfs noatime,nodiratime,nofail 0 2\n' "$DISK_UUID" "$MOUNT_POINT" | $SUDO tee -a /etc/fstab >/dev/null
         fi
     else
-        log_warn "No dedicated unmounted block device found; using directory ${MOUNT_POINT}"
-        $SUDO mkdir -p "$MOUNT_POINT"
+        die "Azure data disk LUN 0 not found"
     fi
 fi
 
