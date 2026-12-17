@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
@@ -20,9 +19,6 @@ import (
 const (
 	defaultFetchRows     = 10000
 	neo4jParallelMinSpan = 50000
-	neo4jParallelStep    = 50000
-	neo4jParallelWorkers = 8
-	neo4jParallelWindow  = 16
 )
 
 var _ source.Reader = (*Reader)(nil)
@@ -970,70 +966,14 @@ func (it *nodeIterator) tryStartLabelRangeStream(ctx context.Context, label stri
 		return false, false, nil
 	}
 
-	step := int64(neo4jParallelStep)
-	if int64(it.batchRows) > step {
-		step = int64(it.batchRows)
-	}
-	if span/step > 8192 {
-		step = span/8192 + 1
-	}
-
 	rangeCypher := "MATCH (n:" + lblIdent + ") WHERE " + keyExpr + " >= $lo AND " + keyExpr + " <= $hi RETURN id(n) AS _internal_id, labels(n) AS labels, properties(n) AS props, " + keyExpr + " AS _key ORDER BY _key ASC"
 	labelIdx := it.labelIndex
 	reader := it.reader
 
-	rangeCtx, rangeCancel := context.WithCancel(context.Background())
-	orderedCh := make(chan chan neo4jNodeChunkResult, neo4jParallelWindow)
-	doneCh := make(chan struct{})
-
-	go func() {
-		defer close(doneCh)
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, neo4jParallelWorkers)
-
-		for lo := minInt; lo <= maxInt; {
-			hi := lo + step - 1
-			if hi > maxInt || hi < lo {
-				hi = maxInt
-			}
-			select {
-			case <-rangeCtx.Done():
-				lo = maxInt + 1
-				continue
-			case sem <- struct{}{}:
-			}
-
-			resCh := make(chan neo4jNodeChunkResult, 1)
-			select {
-			case <-rangeCtx.Done():
-				<-sem
-				lo = maxInt + 1
-				continue
-			case orderedCh <- resCh:
-			}
-
-			chunkLo, chunkHi := lo, hi
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				defer func() { <-sem }()
-
-				resCh <- fetchNeo4jNodeRange(rangeCtx, reader, label, labelIdx, rangeCypher, chunkLo, chunkHi)
-			}()
-
-			if hi == maxInt {
-				break
-			}
-			lo = hi + 1
-		}
-
-		wg.Wait()
-		close(orderedCh)
-	}()
-
-	it.orderedCh = orderedCh
-	it.rangeCancel = rangeCancel
-	it.rangeDone = doneCh
+	it.orderedCh, it.rangeCancel, it.rangeDone = source.OrderedRanges(minInt, maxInt,
+		func(rangeCtx context.Context, chunkLo, chunkHi int64) neo4jNodeChunkResult {
+			return fetchNeo4jNodeRange(rangeCtx, reader, label, labelIdx, rangeCypher, chunkLo, chunkHi)
+		})
 	return true, false, nil
 }
 
@@ -1056,8 +996,8 @@ func fetchNeo4jNodeRange(
 		return neo4jNodeChunkResult{err: fmt.Errorf("neo4j node range query for label %q [%d..%d] failed: %w", label, lo, hi, err)}
 	}
 
-	capHint := neo4jParallelStep
-	if lo >= 0 && hi >= lo && hi-lo < int64(neo4jParallelStep) {
+	capHint := source.RangeKeys
+	if lo >= 0 && hi >= lo && hi-lo < int64(source.RangeKeys) {
 		capHint = int(hi-lo) + 1
 	}
 	var out neo4jNodeChunkResult
@@ -1577,70 +1517,14 @@ func (it *edgeIterator) tryStartTypeRangeStream(ctx context.Context, edgeType st
 		return false, false, nil
 	}
 
-	step := int64(neo4jParallelStep)
-	if int64(it.batchRows) > step {
-		step = int64(it.batchRows)
-	}
-	if span/step > 16384 {
-		step = span/16384 + 1
-	}
-
 	rangeCypher := "MATCH (a)-[r:" + etIdent + "]->(b) WHERE " + edgeKeyExpr + " >= $lo AND " + edgeKeyExpr + " <= $hi RETURN id(r) AS _internal_id, type(r) AS label, properties(r) AS props, " + edgeKeyExpr + " AS _key, " + fromKeyExpr + " AS _from_key, " + toKeyExpr + " AS _to_key ORDER BY _key ASC"
 	typeIdx := it.typeIndex
 	reader := it.reader
 
-	rangeCtx, rangeCancel := context.WithCancel(context.Background())
-	orderedCh := make(chan chan neo4jEdgeChunkResult, neo4jParallelWindow)
-	doneCh := make(chan struct{})
-
-	go func() {
-		defer close(doneCh)
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, neo4jParallelWorkers)
-
-		for lo := minInt; lo <= maxInt; {
-			hi := lo + step - 1
-			if hi > maxInt || hi < lo {
-				hi = maxInt
-			}
-			select {
-			case <-rangeCtx.Done():
-				lo = maxInt + 1
-				continue
-			case sem <- struct{}{}:
-			}
-
-			resCh := make(chan neo4jEdgeChunkResult, 1)
-			select {
-			case <-rangeCtx.Done():
-				<-sem
-				lo = maxInt + 1
-				continue
-			case orderedCh <- resCh:
-			}
-
-			chunkLo, chunkHi := lo, hi
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				defer func() { <-sem }()
-
-				resCh <- fetchNeo4jEdgeRange(rangeCtx, reader, edgeType, typeIdx, rangeCypher, chunkLo, chunkHi)
-			}()
-
-			if hi == maxInt {
-				break
-			}
-			lo = hi + 1
-		}
-
-		wg.Wait()
-		close(orderedCh)
-	}()
-
-	it.orderedCh = orderedCh
-	it.rangeCancel = rangeCancel
-	it.rangeDone = doneCh
+	it.orderedCh, it.rangeCancel, it.rangeDone = source.OrderedRanges(minInt, maxInt,
+		func(rangeCtx context.Context, chunkLo, chunkHi int64) neo4jEdgeChunkResult {
+			return fetchNeo4jEdgeRange(rangeCtx, reader, edgeType, typeIdx, rangeCypher, chunkLo, chunkHi)
+		})
 	return true, false, nil
 }
 
@@ -1663,8 +1547,8 @@ func fetchNeo4jEdgeRange(
 		return neo4jEdgeChunkResult{err: fmt.Errorf("neo4j edge range query for type %q [%d..%d] failed: %w", edgeType, lo, hi, err)}
 	}
 
-	capHint := neo4jParallelStep
-	if lo >= 0 && hi >= lo && hi-lo < int64(neo4jParallelStep) {
+	capHint := source.RangeKeys
+	if lo >= 0 && hi >= lo && hi-lo < int64(source.RangeKeys) {
 		capHint = int(hi-lo) + 1
 	}
 	var out neo4jEdgeChunkResult

@@ -13,7 +13,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
@@ -29,9 +28,6 @@ const (
 	internalEdgeLabel     = "_ag_label_edge"
 	agtypeNumericSentinel = "__pggql_agtype_numeric__"
 	ageParallelMinRows    = 50000
-	ageParallelStep       = 100000
-	ageParallelWorkers    = 8
-	ageParallelWindow     = 16
 )
 
 type Option func(*readerOptions)
@@ -651,13 +647,8 @@ func (it *ageNodeIterator) tryStartRangeStream(ctx context.Context) (started boo
 		}
 		return false, false, nil
 	}
-	if minGID < 0 || maxGID < minGID || maxGID-minGID < ageParallelMinRows {
+	if minGID < 0 || maxGID < minGID || maxGID-minGID < ageParallelMinRows || maxGID-minGID > 2_000_000_000 {
 		return false, false, nil
-	}
-
-	step := int64(ageParallelStep)
-	if (maxGID-minGID)/step > 4096 {
-		step = (maxGID-minGID)/4096 + 1
 	}
 
 	fileIdx := it.fileIndex
@@ -677,59 +668,11 @@ func (it *ageNodeIterator) tryStartRangeStream(ctx context.Context) (started boo
 	snapshotName := it.reader.snapshot
 	pool := it.reader.pool
 
-	rangeCtx, rangeCancel := context.WithCancel(context.Background())
-	orderedCh := make(chan chan ageNodeChunkResult, ageParallelWindow)
-	doneCh := make(chan struct{})
-
-	go func() {
-		defer close(doneCh)
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, ageParallelWorkers)
-
-		for lo := minGID; lo <= maxGID; {
-			hi := lo + step - 1
-			if hi > maxGID || hi < lo {
-				hi = maxGID
-			}
-			select {
-			case <-rangeCtx.Done():
-				lo = maxGID + 1
-				continue
-			case sem <- struct{}{}:
-			}
-
-			resCh := make(chan ageNodeChunkResult, 1)
-			select {
-			case <-rangeCtx.Done():
-				<-sem
-				lo = maxGID + 1
-				continue
-			case orderedCh <- resCh:
-			}
-
-			chunkLo, chunkHi := lo, hi
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				defer func() { <-sem }()
-
-				records, wErr := fetchAGENodeRange(rangeCtx, pool, snapSQL, rangeSQL, lt, fileIdx, labelsProp, dedup, graphName, snapshotName, chunkLo, chunkHi)
-				resCh <- ageNodeChunkResult{records: records, err: wErr}
-			}()
-
-			if hi == maxGID {
-				break
-			}
-			lo = hi + 1
-		}
-
-		wg.Wait()
-		close(orderedCh)
-	}()
-
-	it.orderedCh = orderedCh
-	it.rangeCancel = rangeCancel
-	it.rangeDone = doneCh
+	it.orderedCh, it.rangeCancel, it.rangeDone = source.OrderedRanges(minGID, maxGID,
+		func(rangeCtx context.Context, chunkLo, chunkHi int64) ageNodeChunkResult {
+			records, wErr := fetchAGENodeRange(rangeCtx, pool, snapSQL, rangeSQL, lt, fileIdx, labelsProp, dedup, graphName, snapshotName, chunkLo, chunkHi)
+			return ageNodeChunkResult{records: records, err: wErr}
+		})
 	return true, false, nil
 }
 
@@ -774,8 +717,8 @@ func fetchAGENodeRange(
 	}
 	defer rows.Close()
 
-	capHint := ageParallelStep
-	if lo >= 0 && hi >= lo && hi-lo < int64(ageParallelStep) {
+	capHint := source.RangeKeys
+	if lo >= 0 && hi >= lo && hi-lo < int64(source.RangeKeys) {
 		capHint = int(hi-lo) + 1
 	}
 	out := make([]model.NodeRecord, 0, capHint)
@@ -1077,13 +1020,8 @@ func (it *ageEdgeIterator) tryStartRangeStream(ctx context.Context) (started boo
 		}
 		return false, false, nil
 	}
-	if minGID < 0 || maxGID < minGID || maxGID-minGID < ageParallelMinRows {
+	if minGID < 0 || maxGID < minGID || maxGID-minGID < ageParallelMinRows || maxGID-minGID > 2_000_000_000 {
 		return false, false, nil
-	}
-
-	step := int64(ageParallelStep)
-	if (maxGID-minGID)/step > 4096 {
-		step = (maxGID-minGID)/4096 + 1
 	}
 
 	fileIdx := it.fileIndex
@@ -1103,59 +1041,11 @@ func (it *ageEdgeIterator) tryStartRangeStream(ctx context.Context) (started boo
 	snapshotName := it.reader.snapshot
 	pool := it.reader.pool
 
-	rangeCtx, rangeCancel := context.WithCancel(context.Background())
-	orderedCh := make(chan chan ageEdgeChunkResult, ageParallelWindow)
-	doneCh := make(chan struct{})
-
-	go func() {
-		defer close(doneCh)
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, ageParallelWorkers)
-
-		for lo := minGID; lo <= maxGID; {
-			hi := lo + step - 1
-			if hi > maxGID || hi < lo {
-				hi = maxGID
-			}
-			select {
-			case <-rangeCtx.Done():
-				lo = maxGID + 1
-				continue
-			case sem <- struct{}{}:
-			}
-
-			resCh := make(chan ageEdgeChunkResult, 1)
-			select {
-			case <-rangeCtx.Done():
-				<-sem
-				lo = maxGID + 1
-				continue
-			case orderedCh <- resCh:
-			}
-
-			chunkLo, chunkHi := lo, hi
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				defer func() { <-sem }()
-
-				records, wErr := fetchAGEEdgeRange(rangeCtx, pool, snapSQL, rangeSQL, lt, fileIdx, graphName, snapshotName, chunkLo, chunkHi)
-				resCh <- ageEdgeChunkResult{records: records, err: wErr}
-			}()
-
-			if hi == maxGID {
-				break
-			}
-			lo = hi + 1
-		}
-
-		wg.Wait()
-		close(orderedCh)
-	}()
-
-	it.orderedCh = orderedCh
-	it.rangeCancel = rangeCancel
-	it.rangeDone = doneCh
+	it.orderedCh, it.rangeCancel, it.rangeDone = source.OrderedRanges(minGID, maxGID,
+		func(rangeCtx context.Context, chunkLo, chunkHi int64) ageEdgeChunkResult {
+			records, wErr := fetchAGEEdgeRange(rangeCtx, pool, snapSQL, rangeSQL, lt, fileIdx, graphName, snapshotName, chunkLo, chunkHi)
+			return ageEdgeChunkResult{records: records, err: wErr}
+		})
 	return true, false, nil
 }
 
@@ -1198,8 +1088,8 @@ func fetchAGEEdgeRange(
 	}
 	defer rows.Close()
 
-	capHint := ageParallelStep
-	if lo >= 0 && hi >= lo && hi-lo < int64(ageParallelStep) {
+	capHint := source.RangeKeys
+	if lo >= 0 && hi >= lo && hi-lo < int64(source.RangeKeys) {
 		capHint = int(hi-lo) + 1
 	}
 	out := make([]model.EdgeRecord, 0, capHint)

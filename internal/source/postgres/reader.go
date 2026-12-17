@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,9 +29,6 @@ import (
 const (
 	defaultFetchRows  = 4096
 	pgParallelMinSpan = 50000
-	pgParallelStep    = 100000
-	pgParallelWorkers = 8
-	pgParallelWindow  = 16
 )
 
 var simpleTableRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$`)
@@ -989,11 +985,6 @@ func (it *pgNodeIterator) tryStartRangeStream(ctx context.Context) (started bool
 		it.rowNumber = 0
 	}
 
-	step := int64(pgParallelStep)
-	if span/step > 8192 {
-		step = span/8192 + 1
-	}
-
 	snapSQL := fmt.Sprintf("SET TRANSACTION SNAPSHOT '%s'", strings.ReplaceAll(it.snapshotID, "'", "''"))
 	rangeSQL := fmt.Sprintf(
 		"SELECT * FROM (%s) AS _pggql_src WHERE _pggql_src.%s >= $1 AND _pggql_src.%s <= $2 ORDER BY _pggql_src.%s ASC",
@@ -1003,59 +994,11 @@ func (it *pgNodeIterator) tryStartRangeStream(ctx context.Context) (started bool
 	fileIdx := it.fileIndex
 	pool := it.reader.pool
 
-	rangeCtx, rangeCancel := context.WithCancel(context.Background())
-	orderedCh := make(chan chan pgNodeChunkResult, pgParallelWindow)
-	doneCh := make(chan struct{})
-
-	go func() {
-		defer close(doneCh)
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, pgParallelWorkers)
-
-		for lo := minID; lo <= maxID; {
-			hi := lo + step - 1
-			if hi > maxID || hi < lo {
-				hi = maxID
-			}
-			select {
-			case <-rangeCtx.Done():
-				lo = maxID + 1
-				continue
-			case sem <- struct{}{}:
-			}
-
-			resCh := make(chan pgNodeChunkResult, 1)
-			select {
-			case <-rangeCtx.Done():
-				<-sem
-				lo = maxID + 1
-				continue
-			case orderedCh <- resCh:
-			}
-
-			chunkLo, chunkHi := lo, hi
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				defer func() { <-sem }()
-
-				entries, wErr := fetchPGNodeRange(rangeCtx, pool, snapSQL, rangeSQL, spec, dedup, fileIdx, chunkLo, chunkHi)
-				resCh <- pgNodeChunkResult{entries: entries, err: wErr}
-			}()
-
-			if hi == maxID {
-				break
-			}
-			lo = hi + 1
-		}
-
-		wg.Wait()
-		close(orderedCh)
-	}()
-
-	it.orderedCh = orderedCh
-	it.rangeCancel = rangeCancel
-	it.rangeDone = doneCh
+	it.orderedCh, it.rangeCancel, it.rangeDone = source.OrderedRanges(minID, maxID,
+		func(rangeCtx context.Context, chunkLo, chunkHi int64) pgNodeChunkResult {
+			entries, wErr := fetchPGNodeRange(rangeCtx, pool, snapSQL, rangeSQL, spec, dedup, fileIdx, chunkLo, chunkHi)
+			return pgNodeChunkResult{entries: entries, err: wErr}
+		})
 	return true, false, nil
 }
 
@@ -1099,8 +1042,8 @@ func fetchPGNodeRange(
 		return nil, fmt.Errorf("postgres node mapping[%d]: %w", fileIdx, err)
 	}
 
-	capHint := pgParallelStep
-	if lo >= 0 && hi >= lo && hi-lo < int64(pgParallelStep) {
+	capHint := source.RangeKeys
+	if lo >= 0 && hi >= lo && hi-lo < int64(source.RangeKeys) {
 		capHint = int(hi-lo) + 1
 	}
 	out := make([]pgNodeEntry, 0, capHint)
@@ -1397,11 +1340,6 @@ func (it *pgEdgeIterator) tryStartRangeStream(ctx context.Context) (started bool
 		it.rowNumber = 0
 	}
 
-	step := int64(pgParallelStep)
-	if span/step > 16384 {
-		step = span/16384 + 1
-	}
-
 	snapSQL := fmt.Sprintf("SET TRANSACTION SNAPSHOT '%s'", strings.ReplaceAll(it.snapshotID, "'", "''"))
 	rangeSQL := fmt.Sprintf(
 		"SELECT * FROM (%s) AS _pggql_src WHERE _pggql_src.%s >= $1 AND _pggql_src.%s <= $2 ORDER BY _pggql_src.%s ASC",
@@ -1410,59 +1348,11 @@ func (it *pgEdgeIterator) tryStartRangeStream(ctx context.Context) (started bool
 	fileIdx := it.fileIndex
 	pool := it.reader.pool
 
-	rangeCtx, rangeCancel := context.WithCancel(context.Background())
-	orderedCh := make(chan chan pgEdgeChunkResult, pgParallelWindow)
-	doneCh := make(chan struct{})
-
-	go func() {
-		defer close(doneCh)
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, pgParallelWorkers)
-
-		for lo := minID; lo <= maxID; {
-			hi := lo + step - 1
-			if hi > maxID || hi < lo {
-				hi = maxID
-			}
-			select {
-			case <-rangeCtx.Done():
-				lo = maxID + 1
-				continue
-			case sem <- struct{}{}:
-			}
-
-			resCh := make(chan pgEdgeChunkResult, 1)
-			select {
-			case <-rangeCtx.Done():
-				<-sem
-				lo = maxID + 1
-				continue
-			case orderedCh <- resCh:
-			}
-
-			chunkLo, chunkHi := lo, hi
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				defer func() { <-sem }()
-
-				entries, wErr := fetchPGEdgeRange(rangeCtx, pool, snapSQL, rangeSQL, spec, fileIdx, chunkLo, chunkHi)
-				resCh <- pgEdgeChunkResult{entries: entries, err: wErr}
-			}()
-
-			if hi == maxID {
-				break
-			}
-			lo = hi + 1
-		}
-
-		wg.Wait()
-		close(orderedCh)
-	}()
-
-	it.orderedCh = orderedCh
-	it.rangeCancel = rangeCancel
-	it.rangeDone = doneCh
+	it.orderedCh, it.rangeCancel, it.rangeDone = source.OrderedRanges(minID, maxID,
+		func(rangeCtx context.Context, chunkLo, chunkHi int64) pgEdgeChunkResult {
+			entries, wErr := fetchPGEdgeRange(rangeCtx, pool, snapSQL, rangeSQL, spec, fileIdx, chunkLo, chunkHi)
+			return pgEdgeChunkResult{entries: entries, err: wErr}
+		})
 	return true, false, nil
 }
 
@@ -1505,8 +1395,8 @@ func fetchPGEdgeRange(
 		return nil, fmt.Errorf("postgres edge mapping[%d]: %w", fileIdx, err)
 	}
 
-	capHint := pgParallelStep
-	if lo >= 0 && hi >= lo && hi-lo < int64(pgParallelStep) {
+	capHint := source.RangeKeys
+	if lo >= 0 && hi >= lo && hi-lo < int64(source.RangeKeys) {
 		capHint = int(hi-lo) + 1
 	}
 	out := make([]pgEdgeEntry, 0, capHint)
