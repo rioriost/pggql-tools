@@ -47,6 +47,8 @@ type LoadReport struct {
 	EdgeRows               int64  `json:"edgeRows"`
 	SkippedEdgeBatches     int64  `json:"skippedEdgeBatches"`
 	CompactedAdjacencyRows int    `json:"compactedAdjacencyRows"`
+	WriterWorkers          int    `json:"writerWorkers"`
+	FinalizeMs             int64  `json:"finalizeMs"`
 	DurationMs             int64  `json:"durationMs"`
 }
 
@@ -149,6 +151,8 @@ func NewLoadReport(command string, stats *pipeline.RunStats, planHash string) *L
 		EdgeRows:               stats.EdgeRows,
 		SkippedEdgeBatches:     stats.SkippedEdgeBatches,
 		CompactedAdjacencyRows: stats.CompactedAdjacencyRows,
+		WriterWorkers:          stats.WriterWorkers,
+		FinalizeMs:             stats.FinalizeDuration.Milliseconds(),
 		DurationMs:             stats.Duration.Milliseconds(),
 	}
 }

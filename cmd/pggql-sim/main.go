@@ -443,7 +443,7 @@ func runRangeDigestCompare(ctx context.Context, args []string, stdout, stderr io
 	graphName := fs.String("graph", "", "Target pggql graph name")
 	targetGraphAlias := fs.String("target-graph", "", "Alias for --graph")
 	jobID := fs.String("job-id", "", "Migration job ID")
-	sourceIgnore := fs.String("source", "", "Optional source kind annotation")
+	sourceKind := fs.String("source", "", "Use partition-aware identity for gremlin")
 	rangeRows := fs.Int64("range-rows", rangedigest.DefaultRangeRows, "Rows per range leaf")
 	outPath := fs.String("output", "", "Optional output comparison JSON file path")
 	outAlias := fs.String("out", "", "Alias for --output")
@@ -453,7 +453,10 @@ func runRangeDigestCompare(ctx context.Context, args []string, stdout, stderr io
 		return err
 	}
 	_ = modeIgnore
-	_ = sourceIgnore
+
+	if *dsn == "" && *targetDSNAlias == "" && *actualPath == "" {
+		*dsn = os.Getenv("PGGQL_TARGET_DSN")
+	}
 	if strings.TrimSpace(*dsn) == "" && strings.TrimSpace(*targetDSNAlias) != "" {
 		*dsn = strings.TrimSpace(*targetDSNAlias)
 	}
@@ -482,7 +485,7 @@ func runRangeDigestCompare(ctx context.Context, args []string, stdout, stderr io
 			return fmt.Errorf("read expected manifest: %w", err)
 		}
 	} else if strings.TrimSpace(*fixtureDir) != "" {
-		expected, err = rangedigest.FixtureManifest(ctx, *fixtureDir, *rangeRows)
+		expected, err = rangedigest.FixtureManifestForSource(ctx, *fixtureDir, *rangeRows, *sourceKind)
 		if err != nil {
 			return err
 		}
@@ -496,7 +499,7 @@ func runRangeDigestCompare(ctx context.Context, args []string, stdout, stderr io
 			return fmt.Errorf("read actual manifest: %w", err)
 		}
 	} else if strings.TrimSpace(*dsn) != "" && strings.TrimSpace(*fixtureDir) != "" {
-		actual, err = rangedigest.TargetManifest(ctx, *dsn, *fixtureDir, *graphName, *jobID, *rangeRows)
+		actual, err = rangedigest.TargetManifestForSource(ctx, *dsn, *fixtureDir, *graphName, *jobID, *rangeRows, *sourceKind)
 		if err != nil {
 			return err
 		}

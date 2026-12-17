@@ -246,7 +246,7 @@ start_service() {
                 -c maintenance_work_mem="$PG_MAINT_WORK_MEM" \
                 -c work_mem="$PG_WORK_MEM" \
                 -c wal_compression=on \
-                -c synchronous_commit=off
+                -c synchronous_commit=on
             wait_for_postgres_ready "$RUNTIME" "sim-postgres-src" "false" 90
             container_exec "$RUNTIME" "sim-postgres-src" psql -U postgres -d postgres -tc \
                 "SELECT 1 FROM pg_database WHERE datname = 'sim_src'" | grep -q 1 || \
@@ -276,7 +276,7 @@ start_service() {
                 -c checkpoint_timeout=30min \
                 -c maintenance_work_mem="$PG_MAINT_WORK_MEM" \
                 -c work_mem="$PG_WORK_MEM" \
-                -c synchronous_commit=off
+                -c synchronous_commit=on
             wait_for_postgres_ready "$RUNTIME" "sim-age-src" "false" 90
             container_exec "$RUNTIME" "sim-age-src" psql -U postgres -d postgres -tc \
                 "SELECT 1 FROM pg_database WHERE datname = 'sim_age'" | grep -q 1 || \
@@ -360,7 +360,7 @@ start_service() {
                 -c maintenance_work_mem="$PG_MAINT_WORK_MEM" \
                 -c work_mem="$PG_WORK_MEM" \
                 -c wal_compression=on \
-                -c synchronous_commit=off
+                -c synchronous_commit=on
             wait_for_postgres_ready "$RUNTIME" "sim-target-pg18" "true" 90
             ;;
         pg19|rioriost/pggql:1.0.0-pg19|rioriost/pggql:1.0.0-rc3-pg19)
@@ -388,7 +388,7 @@ start_service() {
                 -c maintenance_work_mem="$PG_MAINT_WORK_MEM" \
                 -c work_mem="$PG_WORK_MEM" \
                 -c wal_compression=on \
-                -c synchronous_commit=off
+                -c synchronous_commit=on
             wait_for_postgres_ready "$RUNTIME" "sim-target-pg19" "true" 90
             ;;
         none)

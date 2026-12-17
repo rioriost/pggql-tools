@@ -20,6 +20,7 @@ SSH_KEY_PATH="${REPO_ROOT}/production-simulation/results/.work/ssh/id_ed25519"
 ADMIN_USER="azureuser"
 SKIP_BOOTSTRAP="false"
 SKIP_FAULT="false"
+CONTINUE_REBOOT=false
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -28,6 +29,7 @@ while [ "$#" -gt 0 ]; do
         --scales|--scale) SCALES_OVERRIDE="$2"; shift 2 ;;
         --ssh-key) SSH_KEY_PATH="$2"; shift 2 ;;
         --skip-bootstrap) SKIP_BOOTSTRAP="true"; shift 1 ;;
+        --continue-reboot) SKIP_BOOTSTRAP=true; CONTINUE_REBOOT=true; shift ;;
         --skip-fault) SKIP_FAULT="true"; shift 1 ;;
         *) die "Unknown argument: $1" ;;
     esac
@@ -35,26 +37,34 @@ done
 
 [ -n "$POD" ] || die "--pod <pod-a|pod-b|pod-c> is required"
 
-DEPLOY_RECEIPT="${RESULTS_ROOT}/${WAVE}/${POD}-deployment.json"
+start_run cloud
+[[ "$WAVE" =~ ^wave[1-4]$ ]] || die "Invalid wave"
+pod_default_sources "$POD" >/dev/null
+DEPLOY_RECEIPT="${RUN_ROOT}/${WAVE}/${POD}-deployment.json"
 [ -f "$DEPLOY_RECEIPT" ] || die "Deployment receipt not found: ${DEPLOY_RECEIPT}"
 [ -f "$SSH_KEY_PATH" ] || die "SSH private key not found: ${SSH_KEY_PATH}"
 
 LINUX_TOOLS_BIN="${REPO_ROOT}/bin/linux-amd64/pggql-tools"
 LINUX_SIM_BIN="${REPO_ROOT}/bin/linux-amd64/pggql-sim"
-if [ ! -x "$LINUX_TOOLS_BIN" ] || [ ! -x "$LINUX_SIM_BIN" ]; then
+(
     log_step "Cross-compiling linux/amd64 binaries"
     mkdir -p "${REPO_ROOT}/bin/linux-amd64"
     (cd "$REPO_ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$LINUX_TOOLS_BIN" ./cmd/pggql-tools)
     (cd "$REPO_ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$LINUX_SIM_BIN" ./cmd/pggql-sim)
-fi
+)
 
 read -r POD_RG SRC_PUB_IP SRC_PRIV_IP PG18_PUB_IP PG18_PRIV_IP PG19_PUB_IP PG19_PRIV_IP COSMOS_ENDPOINT COSMOS_DB <<< "$(
-    python3 - "$DEPLOY_RECEIPT" <<'PY'
+    python3 - "$DEPLOY_RECEIPT" "$POD" "$WAVE" <<'PY'
 import json
 import sys
 
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
     doc = json.load(fh)
+import hashlib, os
+signature = doc.pop("receiptSHA256")
+if (hashlib.sha256(json.dumps(doc,sort_keys=True,separators=(",",":")).encode()).hexdigest() != signature
+    or doc["pod"] != sys.argv[2] or doc["wave"] != sys.argv[3] or doc["runId"] != os.environ["PRODSIM_RUN_ID"] or doc["provisioningState"] != "Succeeded"):
+    raise SystemExit("Deployment receipt mismatch")
 
 src = doc.get("sourceVm", {})
 pg18 = doc.get("targetPg18Vm", {})
@@ -147,9 +157,9 @@ upload_and_bootstrap_vm() {
     local svc_args=("$@")
 
     wait_for_ssh "$host" "$role"
-    ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${host}" "mkdir -p ~/pggql-sim/bin ~/pggql-sim/production-simulation/scripts ~/pggql-sim/production-simulation/results/${WAVE}"
+    ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${host}" "mkdir -p ~/pggql-sim/bin ~/pggql-sim/production-simulation/scripts ~/pggql-sim/production-simulation/results/runs/${PRODSIM_RUN_ID}/${WAVE}"
     scp "${SSH_OPTS[@]}" "$LINUX_TOOLS_BIN" "$LINUX_SIM_BIN" "${ADMIN_USER}@${host}:~/pggql-sim/bin/" >/dev/null
-    scp "${SSH_OPTS[@]}" "${PRODSIM_DIR}/scripts/"*.sh "${ADMIN_USER}@${host}:~/pggql-sim/production-simulation/scripts/" >/dev/null
+    scp "${SSH_OPTS[@]}" "${PRODSIM_DIR}/scripts/"*.sh "${PRODSIM_DIR}/scripts/"*.py "${PRODSIM_DIR}/scripts/roots.json" "${ADMIN_USER}@${host}:~/pggql-sim/production-simulation/scripts/" >/dev/null
     ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${host}" "chmod +x ~/pggql-sim/bin/* ~/pggql-sim/production-simulation/scripts/*.sh && sudo ~/pggql-sim/production-simulation/scripts/bootstrap-vm.sh --role ${role} ${svc_args[*]}"
 }
 
@@ -178,9 +188,9 @@ if [ "$SKIP_BOOTSTRAP" != "true" ]; then
     log_info "[${POD}] All 3 VMs bootstrapped successfully"
 else
     log_step "[${POD}] Syncing latest binaries and scripts to source-vm (${SRC_PUB_IP})"
-    ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "mkdir -p ~/pggql-sim/bin ~/pggql-sim/production-simulation/scripts ~/pggql-sim/production-simulation/results/${WAVE}"
+    ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "mkdir -p ~/pggql-sim/bin ~/pggql-sim/production-simulation/scripts ~/pggql-sim/production-simulation/results/runs/${PRODSIM_RUN_ID}/${WAVE}"
     scp "${SSH_OPTS[@]}" "$LINUX_TOOLS_BIN" "$LINUX_SIM_BIN" "${ADMIN_USER}@${SRC_PUB_IP}:~/pggql-sim/bin/" >/dev/null
-    scp "${SSH_OPTS[@]}" "${PRODSIM_DIR}/scripts/"*.sh "${ADMIN_USER}@${SRC_PUB_IP}:~/pggql-sim/production-simulation/scripts/" >/dev/null
+    scp "${SSH_OPTS[@]}" "${PRODSIM_DIR}/scripts/"*.sh "${PRODSIM_DIR}/scripts/"*.py "${PRODSIM_DIR}/scripts/roots.json" "${ADMIN_USER}@${SRC_PUB_IP}:~/pggql-sim/production-simulation/scripts/" >/dev/null
     ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "chmod +x ~/pggql-sim/bin/* ~/pggql-sim/production-simulation/scripts/*.sh && cp -f ~/pggql-sim/bin/pggql-tools ~/pggql-sim/bin/pggql-sim /data/bin/ && sudo install -m 0755 ~/pggql-sim/bin/pggql-tools /usr/local/bin/pggql-tools && sudo install -m 0755 ~/pggql-sim/bin/pggql-sim /usr/local/bin/pggql-sim"
 fi
 
@@ -190,6 +200,11 @@ SRC_PG_DSN="postgres://postgres:postgres@127.0.0.1:5432/sim_src?sslmode=disable"
 SRC_AGE_DSN="postgres://postgres:postgres@127.0.0.1:5433/sim_age?sslmode=disable"
 
 MATRIX_EXTRA_ARGS=()
+if [ "$CONTINUE_REBOOT" = true ]; then MATRIX_EXTRA_ARGS+=(--continue-reboot); fi
+[[ "$SCALES_OVERRIDE" =~ ^[A-Za-z0-9,]*$ ]] || die "Invalid scales"
+if [ "$SKIP_FAULT" = true ]; then MATRIX_EXTRA_ARGS+=(--skip-fault); fi
+[[ "${PRODSIM_METRICS_DRIVER:-}" =~ ^[a-zA-Z0-9_./-]*$ ]] || die "Invalid metrics driver"
+[[ "${PRODSIM_FAULT_DRIVER:-}" =~ ^[a-zA-Z0-9_./-]*$ ]] || die "Invalid remote fault driver"
 if [ -n "$SCALES_OVERRIDE" ]; then
     MATRIX_EXTRA_ARGS+=(--scales "$SCALES_OVERRIDE")
 fi
@@ -209,14 +224,14 @@ ensure_pod_ssh_nsg
 run_remote_resilient() {
     local step_tag="$1"
     local remote_body="$2"
-    local remote_prefix="/data/tmp/orch-${POD}-${WAVE}-${step_tag}"
+    local remote_prefix="/data/tmp/orch-${PRODSIM_RUN_ID}-${POD}-${WAVE}-${step_tag}"
     local remote_script="${remote_prefix}.sh"
     local remote_log="${remote_prefix}.log"
     local remote_rc="${remote_prefix}.rc"
     local remote_pid="${remote_prefix}.pid"
 
     ensure_pod_ssh_nsg
-    printf '%s\n' "$remote_body" | ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "sudo tee '${remote_script}' >/dev/null && sudo chmod 0755 '${remote_script}' && sudo rm -f '${remote_rc}' '${remote_pid}' && sudo bash -c 'nohup '${remote_script}' > '${remote_log}' 2>&1 </dev/null & echo \$! > '${remote_pid}''"
+    printf '%s\n' "$remote_body" | ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "sudo tee '${remote_script}' >/dev/null && sudo chmod 0700 '${remote_script}' && sudo rm -f '${remote_rc}' '${remote_pid}' && sudo bash -c 'nohup '${remote_script}' > '${remote_log}' 2>&1 </dev/null & echo \$! > '${remote_pid}''"
 
     local printed_lines=0
     while true; do
@@ -265,6 +280,10 @@ trap '' PIPE
 rc=0
 (
     export PATH=/usr/local/bin:\$PATH
+    export PRODSIM_RUN_ID=${PRODSIM_RUN_ID}
+    export PRODSIM_REVISION=$(git -C "$REPO_ROOT" rev-parse HEAD)
+    export PRODSIM_FAULT_DRIVER=${PRODSIM_FAULT_DRIVER:-}
+    export PRODSIM_METRICS_DRIVER=${PRODSIM_METRICS_DRIVER:-}
     export TMPDIR=/data/tmp
     export PGGQL_TEMP_DIR=/data/tmp
     ${COSMOS_ENV_BLOCK}
@@ -279,143 +298,12 @@ rc=0
         --age-dsn \"${SRC_AGE_DSN}\" \
         ${MATRIX_EXTRA_ARGS[*]:-}
 ) || rc=\$?
-echo \"\$rc\" > /data/tmp/orch-${POD}-${WAVE}-clean-matrix.rc
+echo \"\$rc\" > /data/tmp/orch-${PRODSIM_RUN_ID}-${POD}-${WAVE}-clean-matrix.rc
 exit \"\$rc\"
 "
 
-if [ "$SKIP_FAULT" != "true" ]; then
-    FAULT_SCALE="P0"
-    case "$WAVE" in
-        wave1) FAULT_SCALE="P0" ;;
-        wave2) FAULT_SCALE="P1" ;;
-        wave3) FAULT_SCALE="P2" ;;
-        wave4) FAULT_SCALE="P3" ;;
-    esac
-    NORM_FAULT_SCALE="$(printf '%s' "$FAULT_SCALE" | tr '[:upper:]' '[:lower:]')"
-
-    ensure_pod_ssh_nsg
-    log_step "[${POD}] Running fault-injection verification for wave=${WAVE} (scale=${FAULT_SCALE})"
-    case "$POD" in
-        pod-a)
-            run_remote_resilient "fault" "#!/usr/bin/env bash
-set -euo pipefail
-trap '' PIPE
-rc=0
-(
-    export PATH=/usr/local/bin:\$PATH
-    export TMPDIR=/data/tmp
-    export PGGQL_TEMP_DIR=/data/tmp
-    cd /home/${ADMIN_USER}/pggql-sim
-    ./production-simulation/scripts/inject-fault.sh \
-        --scenario F1 \
-        --wave ${WAVE} \
-        --pod pod-a \
-        --scale ${FAULT_SCALE} \
-        --source csv \
-        --target pg18 \
-        --fixture-dir /data/fixtures/${NORM_FAULT_SCALE} \
-        --target-dsn \"${PG18_REMOTE_DSN}\"
-    ./production-simulation/scripts/inject-fault.sh \
-        --scenario F3 \
-        --wave ${WAVE} \
-        --pod pod-a \
-        --scale ${FAULT_SCALE} \
-        --source neo4j526 \
-        --target pg18 \
-        --fixture-dir /data/fixtures/${NORM_FAULT_SCALE} \
-        --source-uri \"bolt://127.0.0.1:7688\" \
-        --source-container sim-neo4j526 \
-        --target-dsn \"${PG18_REMOTE_DSN}\"
-) || rc=\$?
-echo \"\$rc\" > /data/tmp/orch-${POD}-${WAVE}-fault.rc
-exit \"\$rc\"
-"
-            ;;
-        pod-b)
-            run_remote_resilient "fault" "#!/usr/bin/env bash
-set -euo pipefail
-trap '' PIPE
-rc=0
-(
-    export PATH=/usr/local/bin:\$PATH
-    export TMPDIR=/data/tmp
-    export PGGQL_TEMP_DIR=/data/tmp
-    cd /home/${ADMIN_USER}/pggql-sim
-    ./production-simulation/scripts/inject-fault.sh \
-        --scenario F1 \
-        --wave ${WAVE} \
-        --pod pod-b \
-        --scale ${FAULT_SCALE} \
-        --source postgres \
-        --target pg18 \
-        --fixture-dir /data/fixtures/${NORM_FAULT_SCALE} \
-        --source-dsn \"${SRC_PG_DSN}\" \
-        --target-dsn \"${PG18_REMOTE_DSN}\" &
-    PID_FLT_1=\$!
-    ./production-simulation/scripts/inject-fault.sh \
-        --scenario F2 \
-        --wave ${WAVE} \
-        --pod pod-b \
-        --scale ${FAULT_SCALE} \
-        --source age \
-        --target pg19 \
-        --fixture-dir /data/fixtures/${NORM_FAULT_SCALE} \
-        --source-dsn \"${SRC_AGE_DSN}\" \
-        --target-dsn \"${PG19_REMOTE_DSN}\" &
-    PID_FLT_2=\$!
-    wait \"\$PID_FLT_1\"
-    wait \"\$PID_FLT_2\"
-) || rc=\$?
-echo \"\$rc\" > /data/tmp/orch-${POD}-${WAVE}-fault.rc
-exit \"\$rc\"
-"
-            ;;
-        pod-c)
-            run_remote_resilient "fault" "#!/usr/bin/env bash
-set -euo pipefail
-trap '' PIPE
-rc=0
-(
-    export PATH=/usr/local/bin:\$PATH
-    export TMPDIR=/data/tmp
-    export PGGQL_TEMP_DIR=/data/tmp
-    ${COSMOS_ENV_BLOCK}
-    cd /home/${ADMIN_USER}/pggql-sim
-    ./production-simulation/scripts/inject-fault.sh \
-        --scenario F4 \
-        --wave ${WAVE} \
-        --pod pod-c \
-        --scale ${FAULT_SCALE} \
-        --source cosmos \
-        --target pg18 \
-        --fixture-dir /data/fixtures/${NORM_FAULT_SCALE} \
-        --source-uri \"${COSMOS_ENDPOINT}\" \
-        --target-dsn \"${PG18_REMOTE_DSN}\" &
-    PID_FLT_1=\$!
-    ./production-simulation/scripts/inject-fault.sh \
-        --scenario F1 \
-        --wave ${WAVE} \
-        --pod pod-c \
-        --scale ${FAULT_SCALE} \
-        --source gremlin \
-        --target pg19 \
-        --fixture-dir /data/fixtures/${NORM_FAULT_SCALE} \
-        --source-uri \"${COSMOS_ENDPOINT}\" \
-        --target-dsn \"${PG19_REMOTE_DSN}\" &
-    PID_FLT_2=\$!
-    wait \"\$PID_FLT_1\"
-    wait \"\$PID_FLT_2\"
-) || rc=\$?
-echo \"\$rc\" > /data/tmp/orch-${POD}-${WAVE}-fault.rc
-exit \"\$rc\"
-"
-            ;;
-    esac
-fi
-
-ensure_pod_ssh_nsg
-log_step "[${POD}] Downloading receipts, configs, and reports from source-vm (${SRC_PUB_IP})"
-ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "sudo chown -R ${ADMIN_USER}:${ADMIN_USER} '/home/${ADMIN_USER}/pggql-sim/production-simulation/results/${WAVE}' && sudo chmod -R a+r '/home/${ADMIN_USER}/pggql-sim/production-simulation/results/${WAVE}'"
-mkdir -p "${RESULTS_ROOT}/${WAVE}/configs" "${RESULTS_ROOT}/${WAVE}/reports"
-scp -r "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}:/home/${ADMIN_USER}/pggql-sim/production-simulation/results/${WAVE}/"* "${RESULTS_ROOT}/${WAVE}/" >/dev/null
+ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "sudo chown -R ${ADMIN_USER}:${ADMIN_USER} '/home/${ADMIN_USER}/pggql-sim/production-simulation/results/runs/${PRODSIM_RUN_ID}/${WAVE}' && sudo chmod -R u+r '/home/${ADMIN_USER}/pggql-sim/production-simulation/results/runs/${PRODSIM_RUN_ID}/${WAVE}'"
+if compgen -G "$RUN_ROOT/$WAVE/$POD-*-receipt.json" >/dev/null; then die "Refusing to overwrite local receipts"; fi
+mkdir -p "$RUN_ROOT/$WAVE"
+scp -r "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}:/home/${ADMIN_USER}/pggql-sim/production-simulation/results/runs/${PRODSIM_RUN_ID}/${WAVE}/"* "${RUN_ROOT}/${WAVE}/" >/dev/null
 log_info "[${POD}] Orchestration complete for wave=${WAVE}"

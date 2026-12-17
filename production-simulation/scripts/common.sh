@@ -158,7 +158,7 @@ start_postgres_container() {
             -e POSTGRES_USER=postgres \
             -e POSTGRES_PASSWORD=postgres \
             -e POSTGRES_DB=postgres \
-            -p "${host_port}:5432" \
+            -p "127.0.0.1:${host_port}:5432" \
             "$image" >/dev/null
     else
         local vol_args=()
@@ -171,20 +171,20 @@ start_postgres_container() {
             -e POSTGRES_USER=postgres \
             -e POSTGRES_PASSWORD=postgres \
             -e POSTGRES_DB=postgres \
-            -p "${host_port}:5432" \
+            -p "127.0.0.1:${host_port}:5432" \
             "${vol_args[@]+"${vol_args[@]}"}" \
             "$image" \
             postgres \
             -c shared_preload_libraries=pg_gql \
             -c max_wal_size=8GB \
             -c checkpoint_timeout=15min \
-            -c synchronous_commit=off >/dev/null 2>&1 || \
+            -c synchronous_commit=on >/dev/null 2>&1 || \
         "$runtime" run -d \
             --name "$name" \
             -e POSTGRES_USER=postgres \
             -e POSTGRES_PASSWORD=postgres \
             -e POSTGRES_DB=postgres \
-            -p "${host_port}:5432" \
+            -p "127.0.0.1:${host_port}:5432" \
             "$image" >/dev/null
     fi
 }
@@ -287,110 +287,13 @@ ensure_binaries_built() {
     fi
 }
 
-# Wrapper for pggql-tools migrate / load so scripts work seamlessly whether
-# the binary exposes `migrate`, `load`, or both, and supports `--Verify`.
-pggql_tools_migrate() {
-    local config_path="$1"
-    local plan_path="$2"
-    local job_id="$3"
-    local target_dsn="$4"
-    local report_out="$5"
-    local verify_after="${6:-false}"
-
-    local subcmd="load"
-    if "$PGGQL_TOOLS_BIN" migrate --help >/dev/null 2>&1; then
-        subcmd="migrate"
-    fi
-
-    local args=()
-    if [ -n "$plan_path" ] && [ -f "$plan_path" ]; then
-        args+=(--plan "$plan_path")
-    elif [ -n "$config_path" ]; then
-        args+=(--config "$config_path")
-    fi
-    if [ -n "$job_id" ]; then
-        args+=(--job "$job_id")
-    fi
-    if [ -n "$target_dsn" ]; then
-        args+=(--target-dsn "$target_dsn")
-    fi
-    if [ -n "$report_out" ]; then
-        args+=(--report "$report_out")
-    fi
-
-    if [ "$verify_after" = "true" ] && "$PGGQL_TOOLS_BIN" "$subcmd" --help 2>&1 | grep -q -- '--Verify'; then
-        "$PGGQL_TOOLS_BIN" "$subcmd" "${args[@]}" --Verify
-    else
-        "$PGGQL_TOOLS_BIN" "$subcmd" "${args[@]}"
-        if [ "$verify_after" = "true" ]; then
-            local verify_report="${report_out%.json}-verify.json"
-            pggql_tools_verify "$config_path" "$plan_path" "$job_id" "$target_dsn" "$verify_report" "full"
-        fi
-    fi
-}
-
-pggql_tools_verify() {
-    local config_path="$1"
-    local plan_path="$2"
-    local job_id="$3"
-    local target_dsn="$4"
-    local report_out="$5"
-    local level="${6:-full}"
-
-    local args=()
-    if [ -n "$plan_path" ] && [ -f "$plan_path" ]; then
-        args+=(--plan "$plan_path")
-    elif [ -n "$config_path" ]; then
-        args+=(--config "$config_path")
-    fi
-    if [ -n "$job_id" ]; then
-        args+=(--job "$job_id")
-    fi
-    if [ -n "$target_dsn" ]; then
-        args+=(--target-dsn "$target_dsn")
-    fi
-    if [ -n "$report_out" ]; then
-        args+=(--report "$report_out")
-    fi
-    if "$PGGQL_TOOLS_BIN" verify --help 2>&1 | grep -q -- '--level'; then
-        args+=(--level "$level")
-    fi
-
-    "$PGGQL_TOOLS_BIN" verify "${args[@]}"
-}
-
-pggql_tools_publish() {
-    local config_path="$1"
-    local plan_path="$2"
-    local job_id="$3"
-    local target_dsn="$4"
-    local report_out="$5"
-
-    local args=()
-    if [ -n "$plan_path" ] && [ -f "$plan_path" ]; then
-        args+=(--plan "$plan_path")
-    elif [ -n "$config_path" ]; then
-        args+=(--config "$config_path")
-    fi
-    if [ -n "$job_id" ]; then
-        args+=(--job "$job_id")
-    fi
-    if [ -n "$target_dsn" ]; then
-        args+=(--target-dsn "$target_dsn")
-    fi
-    if [ -n "$report_out" ]; then
-        args+=(--report "$report_out")
-    fi
-
-    "$PGGQL_TOOLS_BIN" publish "${args[@]}"
-}
-
 # Wrapper for `pggql-sim fixturegen`.
 pggql_sim_fixturegen() {
     local scale="$1"
     local seed="$2"
     local out_dir="$3"
-    local shards="${PRODSIM_FIXTURE_SHARDS:-8}"
+    local shards=4
+    if [ "$scale" = p3 ] || [ "$scale" = P3 ]; then shards=8; fi
 
     mkdir -p "$out_dir"
     "$PGGQL_SIM_BIN" fixturegen --scale "$scale" --seed "$seed" --shards "$shards" --out "$out_dir"
@@ -438,95 +341,25 @@ pggql_sim_seed() {
     "$PGGQL_SIM_BIN" "${args[@]}"
 }
 
-# Wrapper for `pggql-sim gen-config`.
-pggql_sim_jobconfig() {
-    local source_kind="$1"
-    local fixture_dir="$2"
-    local target_graph="$3"
-    local out_config="$4"
-    local batch_rows="${5:-5000}"
-
-    mkdir -p "$(dirname "$out_config")"
-    local extra_args=()
-    if [ "$source_kind" = "cosmos" ] && [ -n "${COSMOS_NOSQL_CONTAINERS:-}" ]; then
-        extra_args+=(--cosmos-container "$COSMOS_NOSQL_CONTAINERS")
-    elif [ "$source_kind" = "gremlin" ] && [ -n "${COSMOS_GREMLIN_CONTAINERS:-}" ]; then
-        extra_args+=(--cosmos-container "$COSMOS_GREMLIN_CONTAINERS")
+start_run() {
+    if [ -z "${PRODSIM_RUN_ID:-}" ]; then
+        [ "${1:-}" != cloud ] || die "Set PRODSIM_RUN_ID for all pods in the campaign"
+        PRODSIM_RUN_ID="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
     fi
-
-    "$PGGQL_SIM_BIN" gen-config \
-        --source "$source_kind" \
-        --fixture-dir "$fixture_dir" \
-        --graph "$target_graph" \
-        --batch-rows "$batch_rows" \
-        "${extra_args[@]+"${extra_args[@]}"}" \
-        --out "$out_config"
+    [[ "$PRODSIM_RUN_ID" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]] || die "Invalid run ID"
+    export PRODSIM_RUN_ID RESULTS_ROOT PGGQL_SIM_BIN PGGQL_TOOLS_BIN
+    RUN_ROOT="$RESULTS_ROOT/runs/$PRODSIM_RUN_ID"
+    log_info "Run $PRODSIM_RUN_ID"
 }
 
-# Drops a completed target graph and reclaims pgt_meta storage when no other job exists.
-cleanup_target_graph() {
-    local target_dsn="$1"
-    local graph_name="$2"
-    if ! command -v psql >/dev/null 2>&1; then
-        return 0
-    fi
-    psql "$target_dsn" -v ON_ERROR_STOP=0 <<SQL >/dev/null 2>&1 || true
-SELECT gql.request(pg_catalog.format('DROP GRAPH IF EXISTS %I', '${graph_name}'));
-DROP SCHEMA IF EXISTS "${graph_name}" CASCADE;
-DO \$\$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'pgt_meta') THEN
-        IF NOT EXISTS (SELECT 1 FROM pgt_meta.migration_job WHERE target_graph <> '${graph_name}') THEN
-            EXECUTE 'DROP SCHEMA pgt_meta CASCADE';
-        ELSE
-            DELETE FROM pgt_meta.migration_job WHERE target_graph = '${graph_name}';
-        END IF;
-    END IF;
-END \$\$;
-CHECKPOINT;
-SQL
-}
-
-# Wrapper for `pggql-sim rangedigest`.
-pggql_sim_rangedigest() {
-    local fixture_dir="$1"
-    local target_dsn="$2"
-    local target_graph="$3"
-    local out_json="$4"
-    local source_kind="${5:-csv}"
-
-    mkdir -p "$(dirname "$out_json")"
-    "$PGGQL_SIM_BIN" rangedigest \
-        --mode compare \
-        --fixture-dir "$fixture_dir" \
-        --target-dsn "$target_dsn" \
-        --graph "$target_graph" \
-        --source "$source_kind" \
-        --out "$out_json"
-}
-
-# Emit a structured JSON receipt and append a self-integrity sha256 field.
 write_json_receipt() {
-    local output_path="$1"
-    local payload_json="$2"
-
-    mkdir -p "$(dirname "$output_path")"
-    local digest
-    digest="$(sha256_string "$payload_json")"
-
-    if command -v python3 >/dev/null 2>&1; then
-        python3 - "$output_path" "$payload_json" "$digest" <<'PY'
-import json
-import sys
-
-out_path, raw_json, digest = sys.argv[1], sys.argv[2], sys.argv[3]
-data = json.loads(raw_json)
-data["receiptSHA256"] = digest
-with open(out_path, "w", encoding="utf-8") as fh:
-    json.dump(data, fh, indent=2, sort_keys=False)
-    fh.write("\n")
+    mkdir -p "$(dirname "$1")"
+    python3 - "$1" "$2" <<'PY'
+import json, sys, hashlib, os
+doc = json.loads(sys.argv[2])
+doc["runId"] = os.environ["PRODSIM_RUN_ID"]
+doc["receiptSHA256"] = hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",",":")).encode()).hexdigest()
+with open(sys.argv[1], "x") as f:
+    json.dump(doc, f, indent=2)
 PY
-    else
-        printf '%s\n' "$payload_json" > "$output_path"
-    fi
 }

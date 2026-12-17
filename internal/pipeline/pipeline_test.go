@@ -43,7 +43,7 @@ func TestSlidingWindowContiguousWatermarkAndResume(t *testing.T) {
 	err := runSlidingWindowBatches(
 		ctx,
 		0,
-		6,
+		6, 256<<20,
 		func(streamCtx context.Context, emit func(model.Batch) error) error {
 			for seq := int64(1); seq <= 8; seq++ {
 				if err := emit(makeBatch(seq)); err != nil {
@@ -104,7 +104,7 @@ func TestSlidingWindowContiguousWatermarkAndResume(t *testing.T) {
 	err = runSlidingWindowBatches(
 		ctx,
 		highWM,
-		8,
+		8, 256<<20,
 		func(streamCtx context.Context, emit func(model.Batch) error) error {
 			for seq := highWM + 1; seq <= 12; seq++ {
 				if err := emit(makeBatch(seq)); err != nil {
@@ -200,7 +200,7 @@ func TestSlidingWindowHighConcurrencyStress(t *testing.T) {
 	err := runSlidingWindowBatches(
 		ctx,
 		0,
-		12,
+		12, 256<<20,
 		func(streamCtx context.Context, emit func(model.Batch) error) error {
 			for seq := int64(1); seq <= total; seq++ {
 				k := model.NewInt64Key(model.KindNode, "Node", seq)
@@ -241,5 +241,33 @@ func TestSlidingWindowHighConcurrencyStress(t *testing.T) {
 	}
 	if finalSeq != total || rowsTotal != total || len(seen) != total {
 		t.Fatalf("unexpected totals: finalSeq=%d rows=%d seen=%d", finalSeq, rowsTotal, len(seen))
+	}
+}
+
+func TestWorkerPayloadBudget(t *testing.T) {
+	var mu sync.Mutex
+	var used int64
+	err := runSlidingWindowBatches(context.Background(), 0, 8, 10, func(ctx context.Context, emit func(model.Batch) error) error {
+		for seq := int64(1); seq <= 20; seq++ {
+			if err := emit(model.Batch{Seq: seq, ByteSize: 6}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, func(ctx context.Context, id int, b model.Batch) (bool, error) {
+		mu.Lock()
+		used += b.ByteSize
+		if used > 10 {
+			t.Error("worker payload budget exceeded")
+		}
+		mu.Unlock()
+		time.Sleep(time.Millisecond)
+		mu.Lock()
+		used -= b.ByteSize
+		mu.Unlock()
+		return true, nil
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
 }

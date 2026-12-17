@@ -172,4 +172,19 @@ if [ "$GQL_OUT" != "3" ]; then
     exit 1
 fi
 
+if [ "${PGGQL_CONTRACT_TESTS:-0}" = 1 ]; then
+    python3 tools/test-migration-contract.py "$BIN_PATH"
+    export PGGQL_TOOLS_BIN="$BIN_PATH" PGGQL_SIM_BIN="$WORK_DIR/pggql-sim"
+    export PRODSIM_RUN_ID=ci RESULTS_ROOT="$WORK_DIR/results"
+    export PRODSIM_TEST_WAVE="$RESULTS_ROOT/runs/ci/wave0"
+    go build -o "$PGGQL_SIM_BIN" ./cmd/pggql-sim
+    "$PGGQL_SIM_BIN" fixturegen --scale tiny --seed 20260829 --shards 4 --out "$WORK_DIR/tiny"
+    case "$PGGQL_IMAGE" in *pg19*) pg=pg19 ;; *) pg=pg18 ;; esac
+    python3 production-simulation/scripts/route.py --wave wave0 --pod local --source csv \
+        --target "$pg" --scale tiny --fixture "$WORK_DIR/tiny"
+    bash production-simulation/scripts/inject-fault.sh --scenario F1 --source csv \
+        --target "$pg" --fixture-dir "$WORK_DIR/tiny"
+    python3 -m unittest discover -s production-simulation/scripts
+fi
+
 echo "==> E2E compatibility check against ${PGGQL_IMAGE} succeeded!"

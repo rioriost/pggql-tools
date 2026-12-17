@@ -191,6 +191,10 @@ func TestCompareReportsFirstLeafMismatch(t *testing.T) {
 		RootSHA256:       strings.Repeat("c", 64),
 	}
 
+	if cmp := Compare(expected, expected); cmp.Status != "FAIL" {
+		t.Fatal("accepted forged root on both manifests")
+	}
+	expected.RootSHA256 = leavesRoot(expected.Leaves)
 	actual := expected
 	actual.Source = "pggql"
 	cmp := Compare(expected, actual)
@@ -203,5 +207,19 @@ func TestCompareReportsFirstLeafMismatch(t *testing.T) {
 	cmp = Compare(expected, actual)
 	if cmp.Status != "FAIL" || !strings.Contains(cmp.Mismatch, "leaf 0") {
 		t.Fatalf("expected leaf 0 mismatch, got %#v", cmp)
+	}
+}
+
+func TestGremlinPartitionIdentityRoot(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := fixture.Generate(context.Background(), fixture.GenerateConfig{Phase: fixture.PhaseTiny, Seed: fixture.DefaultSeed, Shards: 4, Workers: 2, Output: dir}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := FixtureManifestForSource(context.Background(), dir, DefaultRangeRows, "gremlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.RootSHA256 != "2c7a9abb9b8eb40fd05e9f635dfea406a537be3899879f1177efdfa6fef26cbc" {
+		t.Fatalf("Gremlin partition identity mismatch %s", m.RootSHA256)
 	}
 }

@@ -24,14 +24,14 @@ import (
 )
 
 const (
-	defaultFetchRows       = 4096
-	internalVertexLabel    = "_ag_label_vertex"
-	internalEdgeLabel      = "_ag_label_edge"
-	agtypeNumericSentinel  = "__pggql_agtype_numeric__"
-	ageParallelMinRows     = 50000
-	ageParallelStep        = 100000
-	ageParallelWorkers     = 8
-	ageParallelWindow      = 16
+	defaultFetchRows      = 4096
+	internalVertexLabel   = "_ag_label_vertex"
+	internalEdgeLabel     = "_ag_label_edge"
+	agtypeNumericSentinel = "__pggql_agtype_numeric__"
+	ageParallelMinRows    = 50000
+	ageParallelStep       = 100000
+	ageParallelWorkers    = 8
+	ageParallelWindow     = 16
 )
 
 type Option func(*readerOptions)
@@ -296,6 +296,7 @@ func (r *Reader) Inspect(ctx context.Context) (*source.Inspection, error) {
 		Kind:                "age",
 		Dataset:             r.dataset,
 		SnapshotFingerprint: hex.EncodeToString(hasher.Sum(nil)),
+		ExactCounts:         true,
 		EstimatedNodes:      totalNodes,
 		EstimatedEdges:      totalEdges,
 		SupportsResume:      true,

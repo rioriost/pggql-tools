@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"math"
 	"strings"
 	"testing"
@@ -105,5 +106,23 @@ func TestNegativeZeroAndEmbeddedNulStringDigest(t *testing.T) {
 	}
 	if nulStr.Str != "abc\x00def" {
 		t.Fatalf("embedded NUL lost")
+	}
+}
+
+func TestLeanKeyVectors(t *testing.T) {
+	for key, want := range map[Key][]byte{
+		NewInt64Key(KindNode, "a", -1): {1, 110, 0, 1, 97, 1, 255, 255, 255, 255, 255, 255, 255, 255},
+		NewUTF8Key(KindEdge, "", "猫"):  {1, 101, 0, 0, 2, 0, 0, 0, 3, 231, 140, 171},
+		NewGraphIDKey(KindNode, "", 7): {1, 110, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 7},
+	} {
+		if !bytes.Equal(key.CanonicalBytes(), want) {
+			t.Fatalf("unexpected encoding %x", key.CanonicalBytes())
+		}
+		if got, err := DecodeKey(want); err != nil || got != key {
+			t.Fatal(got, err)
+		}
+		if _, err := DecodeKey(want[:len(want)-1]); err == nil {
+			t.Fatal("accepted truncated payload")
+		}
 	}
 }

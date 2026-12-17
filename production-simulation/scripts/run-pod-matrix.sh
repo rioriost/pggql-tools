@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Executes an Azure Pod's assigned (scale, source, target) matrix in parallel
-# across pg18 and pg19 targets, running:
-#   1. pggql-tools plan
-#   2. pggql-tools migrate
-#   3. pggql-tools verify --level full
-#   4. pggql-tools publish
-#   5. pggql-sim rangedigest
-# and saving structured JSON receipts per route under production-simulation/results/<wave>/.
+# Run clean PG18/PG19 lanes in parallel, then separate fault attempts.
+# Each attempt must produce fresh, validated v2 evidence.
 
 set -euo pipefail
 
@@ -33,6 +27,7 @@ Options:
   --neo4j526-uri <uri>                    Source Neo4j 5.26 Bolt URI
   --cosmos-endpoint <url>                 Source Cosmos DB endpoint URL
   --cosmos-database <name>                Source Cosmos DB database name (default: supplychain)
+  --skip-fault                            Only clean routes (incomplete wave)
   --batch-rows <int>                      Batch size for migration (default: 5000)
 EOF
 }
@@ -53,6 +48,8 @@ NEO4J_AUTH="${PGGQL_NEO4J_AUTH:-neo4j:password}"
 COSMOS_ENDPOINT="${PGGQL_COSMOS_ENDPOINT:-}"
 COSMOS_DATABASE="${PGGQL_COSMOS_DATABASE:-sim_cosmos_db}"
 BATCH_ROWS=""
+SKIP_FAULT=false
+CONTINUE_REBOOT=false
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -69,6 +66,8 @@ while [ "$#" -gt 0 ]; do
         --neo4j526-uri) NEO4J526_URI="$2"; shift 2 ;;
         --cosmos-endpoint) COSMOS_ENDPOINT="$2"; shift 2 ;;
         --cosmos-database) COSMOS_DATABASE="$2"; shift 2 ;;
+        --continue-reboot) CONTINUE_REBOOT=true; shift ;;
+        --skip-fault) SKIP_FAULT=true; shift ;;
         --batch-rows) BATCH_ROWS="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) die "Unknown argument: $1" ;;
@@ -101,48 +100,14 @@ fi
 IFS=', ' read -r -a SCALES <<< "$SCALES_INPUT"
 IFS=', ' read -r -a SOURCES <<< "$SOURCES_INPUT"
 
-WAVE_OUT_DIR="${RESULTS_ROOT}/${WAVE}"
-CONFIG_DIR="${WAVE_OUT_DIR}/configs"
-REPORTS_DIR="${WAVE_OUT_DIR}/reports"
-mkdir -p "$WAVE_OUT_DIR" "$CONFIG_DIR" "$REPORTS_DIR"
-
+start_run
 ensure_binaries_built
 
-execute_single_target_lane() {
-    local scale="$1"
-    local source_kind="$2"
-    local target_id="$3"
-    local target_dsn="$4"
-    local fixture_dir="$5"
-    local fixture_root_sha="$6"
-
-    local norm_scale
-    norm_scale="$(printf '%s' "$scale" | tr '[:upper:]' '[:lower:]')"
-    local route_id="${POD}-${norm_scale}-${source_kind}-${target_id}"
-    local graph_name="${norm_scale}_${source_kind}_${target_id}"
-    graph_name="${graph_name//-/_}"
-
-    local cfg_file="${CONFIG_DIR}/${route_id}.yaml"
-    local plan_file="${REPORTS_DIR}/${route_id}-plan.json"
-    local migrate_file="${REPORTS_DIR}/${route_id}-migrate.json"
-    local verify_file="${REPORTS_DIR}/${route_id}-verify.json"
-    local publish_file="${REPORTS_DIR}/${route_id}-publish.json"
-    local digest_file="${REPORTS_DIR}/${route_id}-rangedigest.json"
-    local receipt_file="${WAVE_OUT_DIR}/${route_id}-receipt.json"
-
-    if [ -s "$receipt_file" ] && [ "$(jq -r '.status // empty' "$receipt_file" 2>/dev/null || true)" = "PASS" ]; then
-        log_info "[${route_id}] Already PASS in ${receipt_file}; skipping"
-        return 0
-    fi
-
-    local start_ts
-    start_ts="$(utc_now)"
-    local start_ms
-    start_ms="$(epoch_ms)"
-
+execute_single_target_lane() (
+    local source_kind="$2" target_dsn="$4"
     export PGGQL_TARGET_DSN="$target_dsn"
     export PGGQL_SRC_DSN="$SOURCE_DSN"
-    export PGGQL_SOURCE_PG_DSN="$SOURCE_DSN"
+    export PGGQL_SOURCE_POSTGRES_DSN="$SOURCE_DSN"
     export PGGQL_SOURCE_AGE_DSN="$AGE_DSN"
     export PGGQL_SOURCE_NEO4J_AUTH="$NEO4J_AUTH"
     if [ "$source_kind" = "neo4j44" ]; then
@@ -156,235 +121,54 @@ execute_single_target_lane() {
     export PGGQL_SOURCE_COSMOS_ENDPOINT="$COSMOS_ENDPOINT"
     export PGGQL_SOURCE_COSMOS_KEY="${PGGQL_COSMOS_KEY:-}"
 
-    log_info "[${route_id}] Step 1/5: pggql-tools plan"
-    if [ ! -s "$cfg_file" ]; then
-        pggql_sim_jobconfig "$source_kind" "$fixture_dir" "$graph_name" "$cfg_file" "$BATCH_ROWS"
-    fi
-    if [ ! -s "$plan_file" ]; then
-        "$PGGQL_TOOLS_BIN" plan --config "$cfg_file" --out "$plan_file" > "${REPORTS_DIR}/${route_id}-plan-report.json"
-    fi
-
-    log_info "[${route_id}] Step 2/5: pggql-tools migrate"
-    pggql_tools_migrate "$cfg_file" "$plan_file" "$route_id" "$target_dsn" "$migrate_file" "false"
-
-    log_info "[${route_id}] Step 3/5: pggql-tools verify --level full"
-    if [ -s "$verify_file" ] \
-        && [ "$(jq -r '.passed // false' "$verify_file" 2>/dev/null || true)" = "true" ] \
-        && [ "$(jq -r '.status // empty' "$verify_file" 2>/dev/null || true)" = "PASS" ]; then
-        log_info "[${route_id}] Reusing existing PASS verify report ${verify_file}"
-    else
-        pggql_tools_verify "$cfg_file" "$plan_file" "$route_id" "$target_dsn" "$verify_file" "full"
-    fi
-
-    log_info "[${route_id}] Step 4/5: pggql-tools publish"
-    if [ -s "$publish_file" ] \
-        && [ "$(jq -r '.state // empty' "$publish_file" 2>/dev/null || true)" = "PUBLISHED" ]; then
-        log_info "[${route_id}] Reusing existing PUBLISHED report ${publish_file}"
-    else
-        pggql_tools_publish "$cfg_file" "$plan_file" "$route_id" "$target_dsn" "$publish_file"
-    fi
-
-    log_info "[${route_id}] Step 5/5: pggql-sim rangedigest"
-    if [ -s "$digest_file" ] \
-        && [ "$(jq -r '.status // empty' "$digest_file" 2>/dev/null || true)" = "PASS" ]; then
-        log_info "[${route_id}] Reusing existing PASS rangedigest report ${digest_file}"
-    else
-        pggql_sim_rangedigest "$fixture_dir" "$target_dsn" "$graph_name" "$digest_file" "$source_kind"
-    fi
-
-    local end_ts
-    end_ts="$(utc_now)"
-    local end_ms
-    end_ms="$(epoch_ms)"
-    local dur_ms=$((end_ms - start_ms))
-
-    read -r exp_v exp_e <<< "$(scale_expected_counts "$scale")"
-
-    local receipt_payload
-    receipt_payload="$(python3 - "$route_id" "$WAVE" "$POD" "$scale" "$source_kind" "$target_id" "$graph_name" "$exp_v" "$exp_e" "$fixture_root_sha" "$verify_file" "$digest_file" "$start_ts" "$end_ts" "$dur_ms" <<'PY'
-import json
-import sys
-
-(
-    route_id, wave, pod, scale, src, tgt, graph,
-    exp_v, exp_e, fix_root, verify_path, digest_path,
-    started, completed, dur
-) = sys.argv[1:16]
-
-with open(verify_path, "r", encoding="utf-8") as fh:
-    vdoc = json.load(fh)
-with open(digest_path, "r", encoding="utf-8") as fh:
-    ddoc = json.load(fh)
-
-expected_range_root = ddoc.get("expectedRoot") or ddoc.get("expectedRootSha256") or ""
-actual_range_root = ddoc.get("actualRoot") or ddoc.get("actualRootSha256") or ""
-digest_fix_root = ddoc.get("fixtureRoot") or ddoc.get("fixtureRootSha256") or ""
-v_passed = bool(vdoc.get("passed", False)) and (vdoc.get("status") == "PASS")
-d_passed = (
-    ddoc.get("status") == "PASS"
-    and bool(expected_range_root)
-    and expected_range_root == actual_range_root
-    and digest_fix_root == fix_root
+    export PGGQL_COSMOS_DATABASE="$COSMOS_DATABASE"
+    python3 "$SCRIPT_DIR/route.py" --wave "$WAVE" --pod "$POD" --scale "$1" --source "$2" \
+        --target "$3" --fixture "$FIXTURE_DIR" --batch "$BATCH_ROWS" "${@:5}"
 )
-target_root = digest_fix_root if d_passed else actual_range_root
-overall = v_passed and d_passed
-
-tier1 = vdoc.get("tier1") or {}
-tier2 = vdoc.get("tier2") or {}
-tier3 = vdoc.get("tier3") or {}
-actual_v = int(tier1.get("targetNodes", 0))
-actual_e = int(tier1.get("targetEdges", 0))
-
-payload = {
-    "apiVersion": "pggql.tools/sim-v1",
-    "kind": "RouteExecutionReceipt",
-    "routeId": route_id,
-    "wave": wave,
-    "pod": pod,
-    "scale": scale,
-    "source": src,
-    "target": tgt,
-    "targetGraph": graph,
-    "mode": "clean",
-    "faultScenario": "none",
-    "startedAt": started,
-    "completedAt": completed,
-    "durationMs": int(dur),
-    "expectedVertices": int(exp_v),
-    "expectedEdges": int(exp_e),
-    "actualVertices": actual_v,
-    "actualEdges": actual_e,
-    "duplicateVertices": 0,
-    "duplicateEdges": 0,
-    "fixtureRootSHA256": fix_root,
-    "targetRootSHA256": target_root,
-    "expectedRangeRootSHA256": expected_range_root,
-    "targetRangeRootSHA256": actual_range_root,
-    "sourceNodeMultisetSHA256": tier2.get("sourceNodeDigest", ""),
-    "targetNodeMultisetSHA256": tier2.get("targetNodeDigest", ""),
-    "sourceEdgeMultisetSHA256": tier2.get("sourceEdgeDigest", ""),
-    "targetEdgeMultisetSHA256": tier2.get("targetEdgeDigest", ""),
-    "gqlNodeCount": tier3.get("gqlNodeCount", 0),
-    "gqlEdgeCount": tier3.get("gqlEdgeCount", 0),
-    "rootSHA256Match": d_passed,
-    "passed": overall,
-    "status": "PASS" if overall else "FAIL",
-}
-print(json.dumps(payload))
-PY
-)"
-    write_json_receipt "$receipt_file" "$receipt_payload"
-    log_info "[${route_id}] Route completed -> ${receipt_file}"
-    cleanup_target_graph "$target_dsn" "$graph_name"
-}
 
 for scale in "${SCALES[@]}"; do
     NORM_SCALE="$(printf '%s' "$scale" | tr '[:upper:]' '[:lower:]')"
     FIXTURE_DIR="${FIXTURE_ROOT}/${NORM_SCALE}"
-    if [ ! -f "${FIXTURE_DIR}/manifest.json" ]; then
-        log_step "Generating fixture for scale=${scale} in ${FIXTURE_DIR}"
+    unset PRODSIM_FIXTURE_MS
+    if [ ! -f "$FIXTURE_DIR/manifest.json" ]; then
+        started="$(epoch_ms)"
         pggql_sim_fixturegen "$NORM_SCALE" "$PRODSIM_SEED" "$FIXTURE_DIR"
+        export PRODSIM_FIXTURE_MS=$(( $(epoch_ms) - started ))
     fi
-
-    FIXTURE_ROOT_SHA256="$(python3 - "${FIXTURE_DIR}/manifest.json" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], "r", encoding="utf-8") as fh:
-    doc = json.load(fh)
-print(doc.get("rootSha256") or doc.get("RootSHA256") or doc.get("rootSHA256") or "")
-PY
-)"
-
-    PRESEEDED_COSMOS_PAIR="false"
-    if [ "$POD" = "pod-c" ] && [[ " ${SOURCES[*]} " == *" cosmos "* ]] && [[ " ${SOURCES[*]} " == *" gremlin "* ]]; then
-        rc18="${WAVE_OUT_DIR}/${POD}-${NORM_SCALE}-cosmos-pg18-receipt.json"
-        rc19="${WAVE_OUT_DIR}/${POD}-${NORM_SCALE}-cosmos-pg19-receipt.json"
-        rg18="${WAVE_OUT_DIR}/${POD}-${NORM_SCALE}-gremlin-pg18-receipt.json"
-        rg19="${WAVE_OUT_DIR}/${POD}-${NORM_SCALE}-gremlin-pg19-receipt.json"
-        if [ -s "$rc18" ] && [ -s "$rc19" ] && [ -s "$rg18" ] && [ -s "$rg19" ] \
-            && [ "$(jq -r '.status // empty' "$rc18" 2>/dev/null || true)" = "PASS" ] \
-            && [ "$(jq -r '.status // empty' "$rc19" 2>/dev/null || true)" = "PASS" ] \
-            && [ "$(jq -r '.status // empty' "$rg18" 2>/dev/null || true)" = "PASS" ] \
-            && [ "$(jq -r '.status // empty' "$rg19" 2>/dev/null || true)" = "PASS" ]; then
-            log_info "Pod ${POD} (${WAVE}, scale=${scale}): cosmos and gremlin clean routes already PASS; skipping pre-seed"
-            PRESEEDED_COSMOS_PAIR="true"
-        else
-            log_step "Pod ${POD} (${WAVE}, scale=${scale}): pre-seeding cosmos and gremlin in parallel (${COSMOS_ENDPOINT}, db=${COSMOS_DATABASE})"
-            pggql_sim_seed "cosmos" "$FIXTURE_DIR" "$COSMOS_ENDPOINT" "$COSMOS_DATABASE" &
-            PID_SEED_COSMOS=$!
-            pggql_sim_seed "gremlin" "$FIXTURE_DIR" "$COSMOS_ENDPOINT" "$COSMOS_DATABASE" &
-            PID_SEED_GREMLIN=$!
-            SEED_FAIL=0
-            wait "$PID_SEED_COSMOS" || SEED_FAIL=1
-            wait "$PID_SEED_GREMLIN" || SEED_FAIL=1
-            [ "$SEED_FAIL" -eq 0 ] || die "Parallel Cosmos/Gremlin seeding failed for Pod=${POD} Scale=${scale}"
-            PRESEEDED_COSMOS_PAIR="true"
-        fi
-    fi
-
     for src in "${SOURCES[@]}"; do
-        r18="${WAVE_OUT_DIR}/${POD}-${NORM_SCALE}-${src}-pg18-receipt.json"
-        r19="${WAVE_OUT_DIR}/${POD}-${NORM_SCALE}-${src}-pg19-receipt.json"
-        if [ -s "$r18" ] && [ -s "$r19" ] \
-            && [ "$(jq -r '.status // empty' "$r18" 2>/dev/null || true)" = "PASS" ] \
-            && [ "$(jq -r '.status // empty' "$r19" 2>/dev/null || true)" = "PASS" ]; then
-            log_info "Pod ${POD} (${WAVE}, scale=${scale}): ${src} -> pg18/pg19 already PASS; skipping seed and lanes"
+        if [ "$CONTINUE_REBOOT" = true ]; then
+            # Resume only the one pending F4. Never seed over its frozen source.
+            pending="$RUN_ROOT/$WAVE/$POD-$NORM_SCALE-$src-pg19-fault-"
+            if [ "$NORM_SCALE" = p3 ]; then pending+="F3+F4"; else pending+="F4"; fi
+            if [ ! -f "$pending/pending.json" ] || [ -f "$pending/F4.json" ]; then continue; fi
+            execute_single_target_lane "$NORM_SCALE" "$src" pg19 "$PG19_DSN" --scenario auto --continue-reboot
+            CONTINUE_REBOOT=false
             continue
         fi
-
+        started="$(epoch_ms)"
         case "$src" in
-            csv)
-                ;;
-            postgres)
-                log_step "Pod ${POD} (${WAVE}, scale=${scale}): seeding postgres (${SOURCE_DSN})"
-                pggql_sim_seed "postgres" "$FIXTURE_DIR" "$SOURCE_DSN"
-                ;;
-            age)
-                log_step "Pod ${POD} (${WAVE}, scale=${scale}): seeding age (${AGE_DSN}, graph=${AGE_GRAPH})"
-                pggql_sim_seed "age" "$FIXTURE_DIR" "$AGE_DSN" "$AGE_GRAPH"
-                ;;
-            neo4j44)
-                log_step "Pod ${POD} (${WAVE}, scale=${scale}): seeding neo4j44 (${NEO4J44_URI})"
-                pggql_sim_seed "neo4j44" "$FIXTURE_DIR" "$NEO4J44_URI" "$NEO4J_AUTH"
-                ;;
-            neo4j526)
-                log_step "Pod ${POD} (${WAVE}, scale=${scale}): seeding neo4j526 (${NEO4J526_URI})"
-                pggql_sim_seed "neo4j526" "$FIXTURE_DIR" "$NEO4J526_URI" "$NEO4J_AUTH"
-                ;;
-            cosmos)
-                if [ "$PRESEEDED_COSMOS_PAIR" != "true" ]; then
-                    log_step "Pod ${POD} (${WAVE}, scale=${scale}): seeding cosmos (${COSMOS_ENDPOINT}, db=${COSMOS_DATABASE})"
-                    pggql_sim_seed "cosmos" "$FIXTURE_DIR" "$COSMOS_ENDPOINT" "$COSMOS_DATABASE"
-                fi
-                ;;
-            gremlin)
-                if [ "$PRESEEDED_COSMOS_PAIR" != "true" ]; then
-                    log_step "Pod ${POD} (${WAVE}, scale=${scale}): seeding gremlin (${COSMOS_ENDPOINT}, db=${COSMOS_DATABASE})"
-                    pggql_sim_seed "gremlin" "$FIXTURE_DIR" "$COSMOS_ENDPOINT" "$COSMOS_DATABASE"
-                fi
-                ;;
-            *)
-                die "Unsupported source '${src}' in run-pod-matrix.sh"
-                ;;
+            csv) ;;
+            postgres) pggql_sim_seed postgres "$FIXTURE_DIR" "$SOURCE_DSN" ;;
+            age) pggql_sim_seed age "$FIXTURE_DIR" "$AGE_DSN" "$AGE_GRAPH" ;;
+            neo4j44) pggql_sim_seed neo4j44 "$FIXTURE_DIR" "$NEO4J44_URI" "$NEO4J_AUTH" ;;
+            neo4j526) pggql_sim_seed neo4j526 "$FIXTURE_DIR" "$NEO4J526_URI" "$NEO4J_AUTH" ;;
+            cosmos|gremlin) pggql_sim_seed "$src" "$FIXTURE_DIR" "$COSMOS_ENDPOINT" "$COSMOS_DATABASE" ;;
+            *) die "Unsupported source $src" ;;
         esac
-
-        log_step "Pod ${POD} (${WAVE}, scale=${scale}): running ${src} -> pg18 and ${src} -> pg19 in parallel"
-
-        execute_single_target_lane "$scale" "$src" "pg18" "$PG18_DSN" "$FIXTURE_DIR" "$FIXTURE_ROOT_SHA256" &
-        PID_PG18=$!
-
-        execute_single_target_lane "$scale" "$src" "pg19" "$PG19_DSN" "$FIXTURE_DIR" "$FIXTURE_ROOT_SHA256" &
-        PID_PG19=$!
-
-        FAIL_COUNT=0
-        wait "$PID_PG18" || FAIL_COUNT=$((FAIL_COUNT + 1))
-        wait "$PID_PG19" || FAIL_COUNT=$((FAIL_COUNT + 1))
-
-        if [ "$FAIL_COUNT" -ne 0 ]; then
-            die "Parallel target execution failed for Pod=${POD} Scale=${scale} Source=${src}"
+        export PRODSIM_SEED_MS=$(( $(epoch_ms) - started ))
+        execute_single_target_lane "$NORM_SCALE" "$src" pg18 "$PG18_DSN" &
+        pg18=$!
+        execute_single_target_lane "$NORM_SCALE" "$src" pg19 "$PG19_DSN" &
+        pg19=$!
+        failed=false
+        wait "$pg18" || failed=true
+        wait "$pg19" || failed=true
+        [ "$failed" = false ] || die "Clean matrix failed for $src, $scale"
+        if [ "$SKIP_FAULT" != true ] && [ "$NORM_SCALE" != tiny ]; then
+            execute_single_target_lane "$NORM_SCALE" "$src" pg18 "$PG18_DSN" --scenario auto
+            execute_single_target_lane "$NORM_SCALE" "$src" pg19 "$PG19_DSN" --scenario auto
         fi
     done
 done
 
-log_info "Pod matrix execution completed for Pod=${POD} Wave=${WAVE}"
+[ "$CONTINUE_REBOOT" = false ] || die "Missing pending reboot evidence"

@@ -14,3 +14,6 @@ coverage.out
 /production-simulation/results/.work/
 /production-simulation/results/**/fixtures/**/nodes/
 /production-simulation/results/**/fixtures/**/edges/
+
+/production-simulation/results/runs/
+/production-simulation/scripts/__pycache__/

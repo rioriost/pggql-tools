@@ -36,6 +36,8 @@ type Manifest struct {
 }
 
 type Comparison struct {
+	JobID        string `json:"jobId,omitempty"`
+	TargetGraph  string `json:"targetGraph,omitempty"`
 	Status       string `json:"status"`
 	FixtureRoot  string `json:"fixtureRoot"`
 	ExpectedRoot string `json:"expectedRoot"`

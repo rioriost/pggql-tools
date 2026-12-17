@@ -7,6 +7,7 @@ import (
 )
 
 type Inspection struct {
+	ExactCounts         bool             `json:"exactCounts,omitempty"`
 	Kind                string           `json:"kind"`
 	Dataset             string           `json:"dataset"`
 	SnapshotFingerprint string           `json:"snapshotFingerprint"`

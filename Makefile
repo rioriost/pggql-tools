@@ -14,7 +14,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || printf 'unknown')
 BUILD_DATE ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 LDFLAGS := -s -w -X main.Version=$(VERSION) -X main.Commit=$(COMMIT) -X main.BuildDate=$(BUILD_DATE)
 
-.PHONY: all build install test vet test-formal docker-build docker-test package-deb clean
+.PHONY: test-tla all build install test vet test-formal docker-build docker-test package-deb clean
 
 all: build
 
@@ -56,3 +56,6 @@ package-deb:
 clean:
 	rm -rf bin/ dist/ coverage.out
 
+
+test-tla:
+	sh tools/test-tla.sh

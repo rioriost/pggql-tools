@@ -45,6 +45,37 @@ jobs:
           make build
           ./bin/pggql-tools version
 
+  migration-contract:
+    name: PostgreSQL ${{ matrix.pg }} migration and evidence checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [18, 19]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Prepare missing and duplicate Neo4j seek keys
+        run: |
+          docker run -d --name test-keys -p 127.0.0.1:57687:7687 -e NEO4J_AUTH=neo4j/fixture-only neo4j:5.26.33-community
+          for attempt in $(seq 1 60); do
+            if docker exec test-keys cypher-shell -u neo4j -p fixture-only 'RETURN 1' >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          docker exec test-keys cypher-shell -u neo4j -p fixture-only \
+            'CREATE (:Person {k:1}),(:Person {k:2}),(:Person),(:User {k:1}),(:User {k:2}),(:User {k:2}),(:User {k:3});'
+      - name: Run crash recovery and publication tests
+        env:
+          CONTAINER: docker
+          PGGQL_CONTRACT_TESTS: "1"
+          PGGQL_TEST_NEO4J: "1"
+          PGGQL_NEO_URI: bolt://127.0.0.1:57687
+          PGGQL_NEO_AUTH: neo4j:fixture-only
+        run: sh tools/test-pggql-compat.sh rioriost/pggql:1.0.0-pg${{ matrix.pg }} 554${{ matrix.pg }}
+
   formal:
     name: Lean 4 Formal Verification (formal/Migration.lean)
     runs-on: ubuntu-latest
@@ -64,6 +95,9 @@ jobs:
             exit 1
           fi
           lean formal/Migration.lean
+
+      - name: Model check bounded recovery, CSR and publication
+        run: make test-tla
 
   docker-smoke:
     name: Docker Runtime Image Smoke Test

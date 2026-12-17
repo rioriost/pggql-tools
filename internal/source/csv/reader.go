@@ -143,7 +143,7 @@ func (r *Reader) Inspect(ctx context.Context) (*source.Inspection, error) {
 	}
 
 	return &source.Inspection{
-		Kind:                "csv",
+		Kind: "csv", ExactCounts: true,
 		Dataset:             r.dataset,
 		SnapshotFingerprint: hex.EncodeToString(hasher.Sum(nil)),
 		EstimatedNodes:      totalNodes,

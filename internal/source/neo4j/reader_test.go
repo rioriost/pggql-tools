@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -693,3 +694,34 @@ func TestParallelLabelAndTypeRangePrefetchPreservesStrictOrder(t *testing.T) {
 	}
 }
 
+func TestInspectRejectsMissingAndBoundaryKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		total, distinct int64
+		edge            bool
+	}{
+		{"missing", 3, 2, false}, {"duplicate across two-row pages", 4, 3, false}, {"duplicate relationship", 4, 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			driver := &fakeDriver{handler: func(query string, _ map[string]any) ([]*neo4j.Record, error) {
+				if strings.Contains(query, "count(DISTINCT k)") {
+					return []*neo4j.Record{makeRecord(map[string]any{"total": tc.total, "keys": tc.distinct, "strings": int64(0)})}, nil
+				}
+				return []*neo4j.Record{makeRecord(map[string]any{"cnt": tc.total})}, nil
+			}}
+			cfg := config.SourceConfig{NodeKey: "n.k"}
+			if tc.edge {
+				cfg.NodeKey = ""
+				cfg.EdgeKey = "r.k"
+			}
+			r, err := NewReader(context.Background(), config.Neo4jConfig{FetchRows: 2, NodeLabels: []string{"Person"}, EdgeTypes: []string{"R"}}, WithDriver(driver), WithSourceConfig(cfg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = r.Inspect(context.Background())
+			if err == nil || !strings.Contains(err.Error(), "non-null, unique") {
+				t.Fatalf("expected key failure, got %v", err)
+			}
+		})
+	}
+}

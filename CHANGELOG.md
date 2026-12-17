@@ -5,6 +5,12 @@ All notable changes to **`pggql-tools`** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- Reject incomplete and stale publication, isolate job schemas and atomically commit grants. Legacy jobs without ownership proof require migration to a fresh name.
+- Validate Neo4j seek keys, preserve decimal zero scale, persist external edge keys and check both CSR directions. Reserve pool capacity for progress updates.
+- Recheck input fingerprints and verification data, measure first writes and recovery separately, and require complete, run-scoped evidence.
+
 ## [1.0.0] - 2026-12-16
 
 ### Added
@@ -14,14 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Neo4j 4.4+ & 5.x (`neo4j`)**: Added Bolt v4.4 (`Neo4j 4.4+`) compatibility alongside `Neo4j 5.x` via official `neo4j-go-driver/v6`, plus per-label indexed count discovery and keyset prefix/range parallel slicing (`id_prefix`).
   - **Azure Cosmos DB NoSQL & Gremlin (`cosmos`)**: Multi-container configuration (`containers[]`, `vertexContainers[]`, `edgeContainers[]`), physical `PartitionKeyRanges` discovery with 96-unit round-robin scheduling (`rrUnits`), 32-shard HTTP/2 transport, and parallel page prefetching.
 - **Full-Matrix Production-Simulation Suite (`cmd/pggql-sim`, `internal/prodsim/`, `production-simulation/`)**:
-  - Completed `103 / 103 PASS` end-to-end qualification across Waves 0–4 (`tiny` = `560`, `P0` = `458,000`, `P1` = `5,600,000`, `P2` = `56,000,000`, and `P3` = `560,000,000` records / `5.92B` scalar properties per route) covering all 7 source variants × PostgreSQL 18 & 19 (`pggql 1.0.0`) plus fault-injection crash-resume scenarios (`F1`–`F4`), achieving `100%` canonical Merkle `RootSHA256` parity and zero duplicates.
+  - Archived 103 PASS receipts. The audit found missing stage reports, zero-write repeats and incomplete fault coverage. See [evidence limits](production-simulation/README.md).
 - **Multi-Architecture Debian Packages**:
   - Extended `tools/build-deb-package.sh` and the release pipeline to publish both `amd64` and `arm64` `.deb` binary packages (`pggql-tools_1.0.0-1_amd64.deb`, `pggql-tools_1.0.0-1_arm64.deb`).
 
 ### Changed
 - **General Availability (`1.0.0`) Release Paired with `pggql 1.0.0`**:
   - Promoted `pggql-tools` CLI, multi-architecture (`linux/amd64`, `linux/arm64`) Docker Hub (`rioriost/pggql-tools:1.0.0`, `v1.0.0`, `latest`) and GHCR (`ghcr.io/rioriost/pggql-tools:1.0.0`, `v1.0.0`, `latest`) container images, GitHub Release archives, Debian `.deb` packages, and Homebrew formula (`packaging/homebrew/pggql-tools.rb`) to stable `1.0.0`.
-  - Upgraded the ingestion pipeline (`internal/pipeline/`), `pgt_meta` cursor ledger (`internal/ledger/`), bounded-memory 3-tier equivalence verifier (`internal/verify/`), and 5,600-leaf Merkle `rangedigest` engine to sustain constant-RAM verification and atomic per-unit crash recovery at `560M`-record scale.
+  - Added parallel ingestion and disk-backed verification. Peak memory at full scale remains unverified.
 
 ### Fixed
 - **Static & Security Hardening**:
@@ -41,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Shadow graph isolation (`<graph>__mig_<job_id>`) ensuring live target graphs remain untouched until verification succeeds and `pggql-tools publish` is invoked.
 - **Resumable State Machine & Deterministic Key Ledger (`pgt_meta`)**:
   - Crash-safe state transitions (`PLANNED` -> `PRECHECKED` -> `LOADING_NODES` -> `LOADING_EDGES` -> `COMPACTING` -> `VERIFYING` -> `VERIFIED` -> `PUBLISHED`) persisted in `pgt_meta.migration_job` and `pgt_meta.migration_step`.
-  - Bijective external-to-`gql.graphid` key ledger (`pgt_meta.node_key_map` and `pgt_meta.edge_key_map`) supporting idempotent batch replay via `pggql-tools resume`.
+  - Added vertex key mapping. The unreleased revision adds the persistent edge key map.
 - **3-Tier Equivalence Verifier (`internal/verify/`)**:
   - **Tier 1 (Structural)**: Cardinality checks per node label, edge label, and degree distribution histogram between source and target shadow graph.
   - **Tier 2 (Canonical Digest)**: Order-independent SHA-256 multiset digest over canonicalized node keys, labels, endpoints, and `numeric_v1` property payloads.

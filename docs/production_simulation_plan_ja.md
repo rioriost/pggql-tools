@@ -12,11 +12,11 @@ AGEFreighter のサプライチェーンモデル（9頂点ラベル：`Supplier
 
 | フェーズ | スケール比 | ノード数 (Vertices) | エッジ数 (Edges) | 合計レコード数 | シャード数 | Range Digest リーフ数 (100k/leaf) | 目的・検証ゲート |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| **`tiny`** | `0.0001%` | `160` | `400` | `560` | `1` | `1` | 全14ルートの接続・型変換・GQL クエリ・検証ハーネスのスモーク検証 |
-| **`P0`** | `~0.08%` | `100,000` | `358,000` | `458,000` | `16` | `9` | Azure VNet/VM/Cosmos 基盤検証、チェックポイント記録と `SIGKILL` からの `resume` 検証 |
-| **`P1`** | `1%` | `1,600,000` | `4,000,000` | `5,600,000` | `32` | `59` | 1% スケール正確性、ストリーミング Range Digest 全件一致、スループット・RU/IOPS 係数算出 |
-| **`P2`** | `10%` | `16,000,000` | `40,000,000` | `56,000,000` | `64` | `561` | 10% スケール性能、4種障害注入（`process` / `source` / `target` / `loader-reboot`）からの完全復旧 |
-| **`P3`** | `100%` | `160,000,000` | `400,000,000` | `560,000,000` | `64` | `5,600` | 本番フルスケール（5.6億レコード）Clean 移行＋連続2障害注入（Chained Multi-Fault）復旧検証 |
+| **`tiny`** | `0.0001%` | `160` | `400` | `560` | `4` | `18` | 全14ルートの接続・型変換・GQL クエリ・検証ハーネスのスモーク検証 |
+| **`P0`** | `~0.08%` | `100,000` | `358,000` | `458,000` | `4` | `18` | Azure VNet/VM/Cosmos 基盤検証、チェックポイント記録と `SIGKILL` からの `resume` 検証 |
+| **`P1`** | `1%` | `1,600,000` | `4,000,000` | `5,600,000` | `4` | `64` | 1% スケール正確性、ストリーミング Range Digest 全件一致、スループット・RU/IOPS 係数算出 |
+| **`P2`** | `10%` | `16,000,000` | `40,000,000` | `56,000,000` | `4` | `561` | 10% スケール性能、4種障害注入（`process` / `source` / `target` / `loader-reboot`）からの完全復旧 |
+| **`P3`** | `100%` | `160,000,000` | `400,000,000` | `560,000,000` | `8` | `5,600` | 本番フルスケール（5.6億レコード）Clean 移行＋連続2障害注入（Chained Multi-Fault）復旧検証 |
 
 ### 1.2 ソース一覧（全7種）
 
@@ -193,54 +193,25 @@ Azure 上で P1〜P3（560万〜5億6,000万レコード）を実行する前に
 
 ---
 
-## 5. 障害注入（Fault Injection）とリカバリ検証仕様
+## 5. 障害試験
 
-`pggql-tools` のチェックポイント台帳（`pgt_meta.jobs`, `pgt_meta.batches`, `pgt_meta.id_map`）の耐障害性を証明するため、P0〜P3 で以下の実障害を注入し、**同一 `job_id`・同一シャドウグラフでの `pggql-tools resume`** が欠損・重複ゼロで完了することを検証する。
+本節と[実行手順](../production-simulation/README.md)をルート判定の基準とする。実行環境の構成案と実際の SKU・ディスクの記録は区別する。ローカル Wave 0 の9件は Azure 126件に含めない。
 
-| 障害コード | 注入タイミング | 障害内容 | 対象フェーズ・ルート割当 |
-| --- | --- | --- | --- |
-| **F1: `process`** | 全体の約 25% コミット時点（ノード後半またはエッジ前半） | 実行中の `pggql-tools load` プロセスに `SIGKILL` (`kill -9`) を送信し、即座に `pggql-tools resume` を実行 | P0 全14ルート、P1 全14ルート、P2 全7ソースの `pg18` レーン、P3 全7ソースの `pg18` レーン（1回目障害） |
-| **F2: `source`** | 全体の約 40% コミット時点 | ソース DB コンテナの一時停止／再起動、または NSG / `iptables` によるソースエンドポイント通信遮断（45秒間）→ 復旧後に `pggql-tools resume` | P2 `neo4j44-pg18`, `postgres-pg18`, `cosmos-pg18`、および P3 全7ソースの `pg18` レーン（2回目障害） |
-| **F3: `target`** | 全体の約 60% コミット時点 | Target PostgreSQL (`pggql`) への通信を `iptables` で45秒間遮断（または PostgreSQL コンテナ再起動）→ 復旧後に `pggql-tools resume` | P2 全7ソースの `pg19` レーン、および P3 全7ソースの `pg19` レーン（1回目障害） |
-| **F4: `loader-reboot`** | 全体の約 75% コミット時点 | Loader VM 自体を `az vm restart` / `sudo reboot` で OS 再起動し、`boot_id` 変化を確認した上で `pggql-tools resume` を実行 | P2 `neo4j526-pg19`, `age-pg19`, `gremlin-pg19`、および P3 全7ソースの `pg19` レーン（2回目障害） |
+| 試験 | 障害を起こす時点 | 対象 |
+|---|---|---|
+| F1 | 25% でプロセスに SIGKILL | P0・P1 の全ルート。P2 の PG18 で F2 対象外の4種類 |
+| F2 | 40% で移行元を45秒以上停止 | P2 の PG18 で postgres、neo4j44、cosmos |
+| F3 | 60% で移行先を45秒以上停止 | P2 の PG19 で F4 対象外の4種類 |
+| F4 | 75% でローダー VM を再起動 | P2 の PG19 で age、neo4j526、gremlin |
 
----
+P3 は全移行元で PG18 に F1 → F2、PG19 に F3 → F4 を同一ジョブで連続して適用する。F4 は再起動前後の boot ID を照合する。Cosmos の合成 HTTP 429 は独立の補助試験とする。
 
-## 6. 合格基準（Acceptance Criteria）と証跡（Evidence）
+## 6. 合格基準
 
-すべてのテストケース（126/126）において、以下の全条件を満たすことを合格基準とする：
+- 実行ごとに新しいグラフを作成する。初回は全件書き込み、冪等性試験は書き込みゼロ、障害後は確定分を除く残量の書き込みを必須とする。
+- 構造・全件多重集合・GQL 実行を確認し、公開後に別途レンジを照合する。各ラベル・辺種別で10万件ごとにリーフを区切る。Gremlin ではパーティションと ID を含める。
+- [検証スクリプト](../production-simulation/scripts/evidence.py)で予定ルートと工程原本の全件を再検査する。未測定値はゼロ扱いしない。所要時間の比較には同一条件での複数試行と実測の資源記録が必要。性能の判定は `--performance` で区別する。
 
-1. **パイプライン状態遷移**: `plan` → `load` / `resume` → `verify` → `publish` が終了コード `0` で完了し、`pgt_meta.jobs.state = 'PUBLISHED'` であること。
-2. **Tier 1（構造完全一致）**:
-   - `gql._check_graph(storage_schema, false) = true`
-   - `<storage_schema>._adj_delta` の未圧縮行数が `0`
-   - ノード総数・エッジ総数・9頂点ラベル別件数・9エッジタイプ別件数・各ノードの入出次数がソースと完全一致（`degreeMismatches = 0`）
-3. **Tier 2（Range Digest / Merkle Root 完全一致）**:
-   - 100,000 レコード単位の全リーフレンジ（`tiny`: 1、`P0`: 9、`P1`: 59、`P2`: 561、`P3`: 5,600 リーフ）において、ソース（`fixturegen` 期待値）とターゲット（`<schema>.nodes` / `<schema>.edges` のバイナリプロパティ展開値）の正規化 SHA-256 Merkle Root が完全一致すること。
-   - 通常6ソース（`csv`, `postgres`, `age`, `neo4j44`, `neo4j526`, `cosmos`）はすべて同一の Canonical Root ハッシュに一致し、`gremlin` は Partition-Aware Gremlin Canonical Root ハッシュに一致すること。
-4. **Tier 3（ISO GQL クエリ実行一致）**:
-   - `gql.query` による公開後グラフへの GQL パターンマッチ結果件数・プロパティ値が期待値と一致すること。
-5. **証跡保存**:
-   - 各実行の `plan.json`, `load.json`, `resume.json`, `verify.json`, `publish.json`, `rangedigest.json` およびサマリレポートを `production-simulation/results/<phase>.md` に保存する（認証情報・秘密情報は一切含めない）。
+## 7. Azure の後片付け
 
----
-
-## 7. セキュリティ・コスト安全策と Azure リソース自動削除（Teardown）手順
-
-1. **ネットワーク隔離**:
-   - 各ポッドの VNet 内通信（Source VM ↔ Loader VM ↔ Target VM、および Cosmos DB Service Endpoint / Private Endpoint）で構成し、Source VM / Target VM にはパブリック IP を付与しない（または管理用 SSH のみ一時許可・NSG 制限）。
-2. **リソースグループ単位のスコープ管理と確実な削除**:
-   - すべての Azure リソースは以下の3つの専用リソースグループのみに作成する（既存リソースグループには一切触れない）：
-     - `rg-pggql-sim-pod-a-jpe` (`japaneast`)
-     - `rg-pggql-sim-pod-b-eus2` (`eastus2`)
-     - `rg-pggql-sim-pod-c-wus2` (`westus2`)
-   - 各リソースグループには `application=pggql-tools`, `purpose=production-simulation` タグを付与する。
-3. **段階的縮小と最終完全削除（Zero Orphan Guarantee）**:
-   - 各ポッドで不要になった VM・ディスク・Cosmos DB コンテナはフェーズ完了ごとに即時削除する。
-   - 全検証（または各ウェーブ）完了後、証跡ファイルをローカルへ回収・SHA-256 検証した直後に：
-     ```bash
-     az group delete --name rg-pggql-sim-pod-a-jpe --yes --no-wait
-     az group delete --name rg-pggql-sim-pod-b-eus2 --yes --no-wait
-     az group delete --name rg-pggql-sim-pod-c-wus2 --yes --no-wait
-     ```
-     を実行し、3つのリソースグループすべてが `az group exists` で `false`（HTTP 404）になり、課金対象リソース（VM、Managed Disk、Public IP、NAT Gateway、Cosmos DB アカウント）が **0件** であることを確認して完了とする。
+実行 ID と所有権記録を維持し、サブスクリプション、リソース ID、タグを全件照合してから該当グループを削除する。一覧の取得失敗や残存リソースがあれば完了扱いにしない。

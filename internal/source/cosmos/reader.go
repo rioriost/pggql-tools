@@ -35,13 +35,13 @@ import (
 )
 
 const (
-	defaultPageSize            = 10000
-	cosmosMaxRESTPageItems     = 5000
-	cosmosPrefetchPages        = 6
-	cosmosSlidingWindowUnits   = 96
-	cosmosPagesPerUnitWindow   = 2
-	cosmosHTTPTransportShards  = 32
-	cosmosRESTAPIVersion       = "2018-12-31"
+	defaultPageSize           = 10000
+	cosmosMaxRESTPageItems    = 5000
+	cosmosPrefetchPages       = 6
+	cosmosSlidingWindowUnits  = 96
+	cosmosPagesPerUnitWindow  = 2
+	cosmosHTTPTransportShards = 32
+	cosmosRESTAPIVersion      = "2018-12-31"
 )
 
 type shardedCosmosRoundTripper struct {
@@ -371,6 +371,8 @@ func expandEdgeMappings(in []config.CosmosEdgeMapping) []config.CosmosEdgeMappin
 
 // Reader implements source.Reader for Azure Cosmos DB (NoSQL pointer mode and Gremlin mode).
 type Reader struct {
+	injectRemaining   atomic.Int64
+	injectLog         string
 	cfg               config.CosmosConfig
 	client            *azcosmos.Client
 	rawHTTPClient     *http.Client
@@ -894,7 +896,13 @@ func (r *Reader) Inspect(ctx context.Context) (*source.Inspection, error) {
 		fingerprint = "sha256:" + hex.EncodeToString(sum[:16])
 	}
 
+	// Arm only after the independent counts. Both settings are required so a
+	// synthetic throttle cannot be mistaken for a production response.
+	if err := r.armThrottleTest(); err != nil {
+		return nil, err
+	}
 	return &source.Inspection{
+		ExactCounts:         true,
 		Kind:                "cosmos",
 		Dataset:             r.dataset,
 		SnapshotFingerprint: fingerprint,
@@ -2060,6 +2068,21 @@ func cosmosRESTRetryDelay(statusCode int, hdr http.Header, reqErr error, attempt
 	return exp + jitter, true
 }
 
+func (r *Reader) armThrottleTest() error {
+	v := os.Getenv("PGGQL_COSMOS_INJECT_429_COUNT")
+	if v == "" {
+		return nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	path := os.Getenv("PGGQL_COSMOS_429_LOG")
+	if err != nil || n < 1 || n > 32 || path == "" {
+		return errors.New("429 simulation requires count 1..32 and PGGQL_COSMOS_429_LOG")
+	}
+	r.injectLog = path
+	r.injectRemaining.Store(n)
+	return nil
+}
+
 func (r *Reader) doCosmosREST(
 	ctx context.Context,
 	verb string,
@@ -2094,7 +2117,16 @@ func (r *Reader) doCosmosREST(
 			setHeaders(req.Header)
 		}
 
-		resp, reqErr := r.rawHTTPClient.Do(req)
+		var resp *http.Response
+		var reqErr error
+		synthetic := resourceType == "docs" && r.injectRemaining.Load() > 0 && r.injectRemaining.Add(-1) >= 0
+		if synthetic {
+			h := http.Header{}
+			h.Set("x-ms-retry-after-ms", "10")
+			resp = &http.Response{StatusCode: http.StatusTooManyRequests, Header: h, Body: http.NoBody}
+		} else {
+			resp, reqErr = r.rawHTTPClient.Do(req)
+		}
 		var respBody []byte
 		var respHdr http.Header
 		statusCode := 0
@@ -2124,8 +2156,22 @@ func (r *Reader) doCosmosREST(
 			}
 			return nil, nil, fmt.Errorf("cosmos REST %s %s failed (status=%d): %s", verb, resourceLink, statusCode, snippet)
 		}
+		waitStart := time.Now()
 		if sErr := sleepWithContext(ctx, delay); sErr != nil {
 			return nil, nil, sErr
+		}
+		if synthetic {
+			f, err := os.OpenFile(r.injectLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+			if err != nil {
+				return nil, nil, err
+			}
+			// Hash the continuation and partition instead of disclosing either.
+			request := sha256.Sum256([]byte(resourceLink + "\x00" + req.Header.Get("x-ms-continuation") + "\x00" + req.Header.Get("x-ms-documentdb-partitionkeyrangeid") + "\x00" + string(bodyBytes)))
+			err = json.NewEncoder(f).Encode(map[string]any{"synthetic": true, "status": statusCode, "request": hex.EncodeToString(request[:]), "attempt": attempt + 1, "retryAfterMs": 10, "waitMs": time.Since(waitStart).Milliseconds()})
+			closeErr := f.Close()
+			if err != nil || closeErr != nil {
+				return nil, nil, errors.Join(err, closeErr)
+			}
 		}
 	}
 }
@@ -2926,13 +2972,43 @@ func IsGremlinEdgeDocument(doc map[string]any) bool {
 	return false
 }
 
+// A document id is unique only within its logical partition. The configured
+// partition field binds both the edge id and the outgoing endpoint.
+func gremlinScope(doc map[string]any, spec *config.CosmosGremlinSpec, sink bool) (string, error) {
+	if spec == nil || spec.PartitionKeyProperty == "" {
+		return "", nil
+	}
+	prop := spec.PartitionKeyProperty
+	if sink {
+		prop = "_sinkPartition"
+	}
+	value, ok := doc[prop]
+	if !ok || value == nil {
+		return "", fmt.Errorf("gremlin document missing %s", prop)
+	}
+	switch value.(type) {
+	case string, json.Number, bool, float64, int64, int:
+	default:
+		return "", fmt.Errorf("invalid gremlin partition %s", prop)
+	}
+	raw, err := json.Marshal(value)
+	if err != nil || len(raw) > 65535 {
+		return "", fmt.Errorf("invalid gremlin partition %s", prop)
+	}
+	return string(raw), nil
+}
+
 // ParseGremlinVertexDocument parses a Cosmos DB Gremlin vertex document into a model.NodeRecord.
 func ParseGremlinVertexDocument(doc map[string]any, gremlinSpec *config.CosmosGremlinSpec, deduplicateLabels bool) (model.NodeRecord, error) {
 	rawID, exists := doc["id"]
 	if !exists || rawID == nil {
 		return model.NodeRecord{}, fmt.Errorf("gremlin vertex missing id")
 	}
-	key, _, err := encodeCosmosKey(model.KindNode, "", rawID, "")
+	scope, err := gremlinScope(doc, gremlinSpec, false)
+	if err != nil {
+		return model.NodeRecord{}, err
+	}
+	key, _, err := encodeCosmosKey(model.KindNode, scope, rawID, "")
 	if err != nil {
 		return model.NodeRecord{}, fmt.Errorf("encode gremlin vertex id: %w", err)
 	}
@@ -2969,8 +3045,7 @@ func ParseGremlinVertexDocument(doc map[string]any, gremlinSpec *config.CosmosGr
 			continue
 		}
 		if pkProp != "" && k == pkProp {
-			// Include partitionKeyProperty if it is a normal scalar or unwrap it below
-			_ = pkProp
+			continue
 		}
 		rawVal := doc[k]
 		if rawVal == nil {
@@ -3009,7 +3084,15 @@ func ParseGremlinEdgeDocument(doc map[string]any, gremlinSpec *config.CosmosGrem
 	if !exists || rawID == nil {
 		return model.EdgeRecord{}, fmt.Errorf("gremlin edge missing id")
 	}
-	key, _, err := encodeCosmosKey(model.KindEdge, "", rawID, "")
+	scope, err := gremlinScope(doc, gremlinSpec, false)
+	if err != nil {
+		return model.EdgeRecord{}, err
+	}
+	sink, err := gremlinScope(doc, gremlinSpec, true)
+	if err != nil {
+		return model.EdgeRecord{}, err
+	}
+	key, _, err := encodeCosmosKey(model.KindEdge, scope, rawID, "")
 	if err != nil {
 		return model.EdgeRecord{}, fmt.Errorf("encode gremlin edge id: %w", err)
 	}
@@ -3021,7 +3104,7 @@ func ParseGremlinEdgeDocument(doc map[string]any, gremlinSpec *config.CosmosGrem
 	if rawFrom == nil {
 		return model.EdgeRecord{}, fmt.Errorf("gremlin edge missing _vertexId/outV")
 	}
-	fromKey, _, err := encodeCosmosKey(model.KindNode, "", rawFrom, "")
+	fromKey, _, err := encodeCosmosKey(model.KindNode, scope, rawFrom, "")
 	if err != nil {
 		return model.EdgeRecord{}, fmt.Errorf("encode gremlin edge _vertexId: %w", err)
 	}
@@ -3033,7 +3116,7 @@ func ParseGremlinEdgeDocument(doc map[string]any, gremlinSpec *config.CosmosGrem
 	if rawTo == nil {
 		return model.EdgeRecord{}, fmt.Errorf("gremlin edge missing _sink/inV")
 	}
-	toKey, _, err := encodeCosmosKey(model.KindNode, "", rawTo, "")
+	toKey, _, err := encodeCosmosKey(model.KindNode, sink, rawTo, "")
 	if err != nil {
 		return model.EdgeRecord{}, fmt.Errorf("encode gremlin edge _sink: %w", err)
 	}

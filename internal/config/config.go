@@ -22,11 +22,11 @@ const (
 
 // Exit codes specified in architecture.html Section 10:
 const (
-	ExitOK                = 0
-	ExitInvalidInput      = 2
-	ExitResumableStop     = 3
-	ExitVerifyFailed      = 4
-	ExitVerifyIncomplete  = 5
+	ExitOK               = 0
+	ExitInvalidInput     = 2
+	ExitResumableStop    = 3
+	ExitVerifyFailed     = 4
+	ExitVerifyIncomplete = 5
 )
 
 var validGraphNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
@@ -141,10 +141,10 @@ type PostgresEdgeMapping struct {
 }
 
 type AGEConfig struct {
-	GraphName       string   `json:"graphName" yaml:"graphName"`
-	FetchRows       int      `json:"fetchRows,omitempty" yaml:"fetchRows,omitempty"`
-	LabelsProperty  string   `json:"labelsProperty,omitempty" yaml:"labelsProperty,omitempty"`
-	ExcludeLabels   []string `json:"excludeLabels,omitempty" yaml:"excludeLabels,omitempty"`
+	GraphName      string   `json:"graphName" yaml:"graphName"`
+	FetchRows      int      `json:"fetchRows,omitempty" yaml:"fetchRows,omitempty"`
+	LabelsProperty string   `json:"labelsProperty,omitempty" yaml:"labelsProperty,omitempty"`
+	ExcludeLabels  []string `json:"excludeLabels,omitempty" yaml:"excludeLabels,omitempty"`
 }
 
 type CosmosConfig struct {
@@ -177,17 +177,17 @@ type CosmosPropertySpec struct {
 }
 
 type CosmosNodeMapping struct {
-	Container      string                        `json:"container" yaml:"container"`
-	PartitionKey   string                        `json:"partitionKey,omitempty" yaml:"partitionKey,omitempty"`
-	PartitionKeys  []string                      `json:"partitionKeys,omitempty" yaml:"partitionKeys,omitempty"`
-	Scope          string                        `json:"scope,omitempty" yaml:"scope,omitempty"`
-	Query          string                        `json:"query" yaml:"query"`
-	Parameters     []CosmosQueryParam            `json:"parameters,omitempty" yaml:"parameters,omitempty"`
-	KeyPointer     string                        `json:"keyPointer" yaml:"keyPointer"`
-	KeyType        string                        `json:"keyType,omitempty" yaml:"keyType,omitempty"` // int64 | string
-	Labels         []string                      `json:"labels,omitempty" yaml:"labels,omitempty"`
-	LabelsPointer  string                        `json:"labelsPointer,omitempty" yaml:"labelsPointer,omitempty"`
-	Properties     map[string]CosmosPropertySpec `json:"properties,omitempty" yaml:"properties,omitempty"`
+	Container     string                        `json:"container" yaml:"container"`
+	PartitionKey  string                        `json:"partitionKey,omitempty" yaml:"partitionKey,omitempty"`
+	PartitionKeys []string                      `json:"partitionKeys,omitempty" yaml:"partitionKeys,omitempty"`
+	Scope         string                        `json:"scope,omitempty" yaml:"scope,omitempty"`
+	Query         string                        `json:"query" yaml:"query"`
+	Parameters    []CosmosQueryParam            `json:"parameters,omitempty" yaml:"parameters,omitempty"`
+	KeyPointer    string                        `json:"keyPointer" yaml:"keyPointer"`
+	KeyType       string                        `json:"keyType,omitempty" yaml:"keyType,omitempty"` // int64 | string
+	Labels        []string                      `json:"labels,omitempty" yaml:"labels,omitempty"`
+	LabelsPointer string                        `json:"labelsPointer,omitempty" yaml:"labelsPointer,omitempty"`
+	Properties    map[string]CosmosPropertySpec `json:"properties,omitempty" yaml:"properties,omitempty"`
 }
 
 type CosmosEdgeMapping struct {
@@ -213,11 +213,11 @@ type CosmosEdgeMapping struct {
 }
 
 type TargetConfig struct {
-	DSNEnv   string `json:"dsnEnv" yaml:"dsnEnv"`
-	Graph    string `json:"graph" yaml:"graph"`
-	Mode     string `json:"mode" yaml:"mode"`         // create
-	Storage  string `json:"storage" yaml:"storage"`   // native-typed-v3
-	AppRole  string `json:"appRole,omitempty" yaml:"appRole,omitempty"`
+	DSNEnv  string `json:"dsnEnv" yaml:"dsnEnv"`
+	Graph   string `json:"graph" yaml:"graph"`
+	Mode    string `json:"mode" yaml:"mode"`       // create
+	Storage string `json:"storage" yaml:"storage"` // native-typed-v3
+	AppRole string `json:"appRole,omitempty" yaml:"appRole,omitempty"`
 }
 
 type MappingConfig struct {
@@ -352,7 +352,7 @@ func ComputePlanHash(cfg JobConfig, sourceFingerprint string) (string, error) {
 	}{
 		Config:            cfg,
 		SourceFingerprint: sourceFingerprint,
-		NumericRuleVer:    "rc3-numeric-v1",
+		NumericRuleVer:    NumericRuleVersion,
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -370,8 +370,8 @@ func NewPlanDocument(cfg JobConfig, sourceFingerprint string, estNodes, estEdges
 	return &PlanDocument{
 		APIVersion:        CurrentAPIVersion,
 		PlanHash:          hash,
-		NumericRuleVer:    "rc3-numeric-v1",
-		CreatedAt:         time.Now().UTC().Format(time.RFC3339),
+		NumericRuleVer:    NumericRuleVersion,
+		CreatedAt:         time.Now().UTC().Format(time.RFC3339Nano),
 		Config:            cfg,
 		SourceFingerprint: sourceFingerprint,
 		EstimatedNodes:    estNodes,
@@ -399,6 +399,15 @@ func LoadPlanDocument(path string) (*PlanDocument, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("decode plan %q: %w", path, err)
+	}
+	if doc.NumericRuleVer != NumericRuleVersion || doc.APIVersion != CurrentAPIVersion {
+		return nil, fmt.Errorf("unsupported plan version or numeric rules")
+	}
+	if err := doc.Config.Validate(); err != nil {
+		return nil, err
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return nil, fmt.Errorf("trailing data in plan")
 	}
 	expectedHash, err := ComputePlanHash(doc.Config, doc.SourceFingerprint)
 	if err != nil {

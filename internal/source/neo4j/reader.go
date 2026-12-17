@@ -330,6 +330,19 @@ func (r *Reader) Inspect(ctx context.Context) (*source.Inspection, error) {
 		}
 	}
 
+	// A strict "key > cursor" seek is exhaustive only for a total, unique key.
+	// Validate the exact selection independently of the paginated reader.
+	if r.usePropertyNodeKey() && strings.TrimSpace(r.cfg.NodeQuery) == "" {
+		if err := r.checkKeys(ctx, session, "n", r.cfg.NodeLabels, r.nodeKeyProperty); err != nil {
+			return nil, err
+		}
+	}
+	if r.edgeKeyProperty != "" && strings.TrimSpace(r.cfg.EdgeQuery) == "" {
+		if err := r.checkKeys(ctx, session, "r", r.cfg.EdgeTypes, r.edgeKeyProperty); err != nil {
+			return nil, err
+		}
+	}
+
 	labels, err := r.queryStringColumn(
 		ctx,
 		session,
@@ -382,6 +395,7 @@ func (r *Reader) Inspect(ctx context.Context) (*source.Inspection, error) {
 
 	return &source.Inspection{
 		Kind:                "neo4j",
+		ExactCounts:         strings.TrimSpace(r.cfg.NodeQuery) == "" && strings.TrimSpace(r.cfg.EdgeQuery) == "",
 		Dataset:             r.dataset,
 		SnapshotFingerprint: fingerprint,
 		EstimatedNodes:      nodeCount,
@@ -393,6 +407,51 @@ func (r *Reader) Inspect(ctx context.Context) (*source.Inspection, error) {
 			"relationshipTypes": relTypes,
 		},
 	}, nil
+}
+
+func (r *Reader) checkKeys(ctx context.Context, session neo4j.Session, variable string, labels []string, property string) error {
+	if len(labels) == 0 {
+		labels = []string{""}
+	}
+	for _, label := range labels {
+		match := variable
+		if label != "" {
+			match += ":" + cypherBacktickIdent(label)
+		}
+		if variable == "n" {
+			match = "(" + match + ")"
+		} else {
+			match = "()-[" + match + "]->()"
+		}
+		// count(DISTINCT ...) excludes null. Reject heterogeneous keys too:
+		// numeric and string values do not share a cursor comparison domain.
+		query := "MATCH " + match + " WITH " + variable + "." + cypherBacktickIdent(property) + " AS k " +
+			"RETURN count(*) AS total, count(DISTINCT k) AS keys, count(CASE WHEN k = toString(k) THEN 1 END) AS strings"
+		result, err := session.Run(ctx, query, nil)
+		if err != nil {
+			return fmt.Errorf("inspect neo4j keys: %w", err)
+		}
+		if !result.Next(ctx) {
+			return fmt.Errorf("missing key validation result for %s: %v", match, result.Err())
+		}
+		record := result.Record()
+		count := func(name string) int64 {
+			v, _ := record.Get(name)
+			n, ok := v.(int64)
+			if !ok {
+				return -1
+			}
+			return n
+		}
+		total, keys, text := count("total"), count("keys"), count("strings")
+		if result.Next(ctx) || result.Err() != nil {
+			return fmt.Errorf("invalid key validation result: %v", result.Err())
+		}
+		if total < 0 || keys != total || (text != 0 && text != total) {
+			return fmt.Errorf("neo4j %s.%s requires a non-null, unique, consistently typed key (%d entities, %d distinct keys)", match, property, total, keys)
+		}
+	}
+	return nil
 }
 
 func (r *Reader) queryCount(ctx context.Context, session neo4j.Session, cypher string) (int64, error) {
@@ -557,11 +616,11 @@ func (r *Reader) OpenEdges(ctx context.Context, cursor *model.Cursor) (source.Ed
 }
 
 type neo4jNodeChunkResult struct {
-	records     []model.NodeRecord
-	lastCursor  any
-	lastInt     int64
-	hasLastInt  bool
-	err         error
+	records    []model.NodeRecord
+	lastCursor any
+	lastInt    int64
+	hasLastInt bool
+	err        error
 }
 
 type neo4jNodeIterator = nodeIterator
@@ -1152,11 +1211,11 @@ func (r *Reader) parseNodeRecordWithLabelIndex(rec *neo4j.Record, labelIndex int
 type neo4jEdgeIterator = edgeIterator
 
 type neo4jEdgeChunkResult struct {
-	records     []model.EdgeRecord
-	lastCursor  any
-	lastInt     int64
-	hasLastInt  bool
-	err         error
+	records    []model.EdgeRecord
+	lastCursor any
+	lastInt    int64
+	hasLastInt bool
+	err        error
 }
 
 type edgeIterator struct {

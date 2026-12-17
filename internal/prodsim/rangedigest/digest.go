@@ -27,8 +27,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/rioriost/pggql-tools/internal/filelock"
 	"github.com/rioriost/pggql-tools/internal/ledger"
+	"github.com/rioriost/pggql-tools/internal/model"
 	"github.com/rioriost/pggql-tools/internal/prodsim/fixture"
 	"golang.org/x/sync/errgroup"
 )
@@ -103,7 +103,7 @@ func decimalCanonicalValue(exactText string, scale int32) (CanonicalValue, error
 
 // Compare compares an expected and actual range-digest Manifest and returns PASS or FAIL with the first mismatch.
 func Compare(expected, actual Manifest) Comparison {
-	result := Comparison{
+	result := Comparison{JobID: actual.JobID, TargetGraph: actual.TargetGraph,
 		Status:       "FAIL",
 		FixtureRoot:  expected.FixtureRoot,
 		ExpectedRoot: expected.RootSHA256,
@@ -140,7 +140,7 @@ func Compare(expected, actual Manifest) Comparison {
 				return result
 			}
 		}
-		if expected.RootSHA256 == "" || expected.RootSHA256 != actual.RootSHA256 {
+		if len(expected.Leaves) == 0 || expected.RootSHA256 != leavesRoot(expected.Leaves) || expected.RootSHA256 != actual.RootSHA256 {
 			result.Mismatch = fmt.Sprintf("root sha256 expected=%s actual=%s", expected.RootSHA256, actual.RootSHA256)
 			return result
 		}
@@ -150,7 +150,10 @@ func Compare(expected, actual Manifest) Comparison {
 }
 
 // FixtureManifest reads manifest.json from fixtureDir and computes the canonical range-leaf Merkle digest.
-func FixtureManifest(ctx context.Context, fixtureDir string, rangeRows int64) (Manifest, error) {
+func FixtureManifest(ctx context.Context, path string, rangeRows int64) (Manifest, error) {
+	return FixtureManifestForSource(ctx, path, rangeRows, "")
+}
+func FixtureManifestForSource(ctx context.Context, fixtureDir string, rangeRows int64, source string) (Manifest, error) {
 	if ctx == nil {
 		return Manifest{}, errors.New("context is required")
 	}
@@ -162,32 +165,9 @@ func FixtureManifest(ctx context.Context, fixtureDir string, rangeRows int64) (M
 		return Manifest{}, err
 	}
 	root := filepath.Dir(manifestPath)
-	cachePath := filepath.Join(root, fmt.Sprintf(".rangedigest-cache-%d.json", rangeRows))
-	lockPath := cachePath + ".lock"
-	if lockFile, lErr := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600); lErr == nil {
-		defer func() { _ = lockFile.Close() }()
-		if filelock.LockExclusive(lockFile) == nil {
-			defer func() { _ = filelock.Unlock(lockFile) }()
-		}
-	}
-	if rawCache, readErr := os.ReadFile(cachePath); readErr == nil {
-		var cached Manifest
-		if json.Unmarshal(rawCache, &cached) == nil && cached.RangeRows == rangeRows && cached.RootSHA256 != "" && len(cached.Leaves) > 0 {
-			if fm, fmErr := fixture.ReadManifest(manifestPath); fmErr == nil && cached.FixtureRoot == fm.RootSHA256 {
-				return cached, nil
-			}
-		}
-	}
-
-	fixtureManifest, err := fixture.ReadManifest(manifestPath)
+	fixtureManifest, err := fixture.Verify(manifestPath)
 	if err != nil {
 		return Manifest{}, err
-	}
-	if fixtureManifest.Plan.VertexTotal < 1_000_000 {
-		fixtureManifest, err = fixture.Verify(manifestPath)
-		if err != nil {
-			return Manifest{}, err
-		}
 	}
 	builder, err := newRangeBuilder(rangeRows)
 	if err != nil {
@@ -237,6 +217,9 @@ func FixtureManifest(ctx context.Context, fixtureDir string, rangeRows int64) (M
 					if err != nil {
 						return err
 					}
+					if source == "gremlin" {
+						canonical = append(canonical, gremlinID(model.KindNode, spec.Label, key, key)...)
+					}
 					return localBuilder.add(key, canonical)
 				})
 				if err != nil {
@@ -272,6 +255,13 @@ func FixtureManifest(ctx context.Context, fixtureDir string, rangeRows int64) (M
 					if err != nil {
 						return err
 					}
+					if source == "gremlin" {
+						start, err := strconv.ParseInt(record[2], 10, 64)
+						if err != nil {
+							return err
+						}
+						canonical = append(canonical, gremlinID(model.KindEdge, spec.Start, start, key)...)
+					}
 					return localBuilder.add(key, canonical)
 				})
 				if err != nil {
@@ -304,13 +294,18 @@ func FixtureManifest(ctx context.Context, fixtureDir string, rangeRows int64) (M
 	}
 
 	res := builder.result("fixture", fixtureManifest.RootSHA256, "", "")
-	if encoded, mErr := json.Marshal(res); mErr == nil {
-		tmpPath := fmt.Sprintf("%s.tmp.%d", cachePath, os.Getpid())
-		if os.WriteFile(tmpPath, encoded, 0o644) == nil {
-			_ = os.Rename(tmpPath, cachePath)
-		}
-	}
 	return res, nil
+}
+
+// This is the independent expected identity of the simulator's backing
+// documents. The target digest reads actual identity bytes from the ledger.
+func gremlinID(kind model.ElementKind, label string, partitionKey, id int64) []byte {
+	scope := strconv.Quote(fmt.Sprintf("%s-%d", label, partitionKey%64))
+	name := fmt.Sprintf("v-%012d", id)
+	if kind == model.KindEdge {
+		name = fmt.Sprintf("e-%015d", id)
+	}
+	return model.NewUTF8Key(kind, scope, name).CanonicalBytes()
 }
 
 func digestFixtureFile(ctx context.Context, path string, expectedHeader []string, visit func([]string) error) (int64, error) {
@@ -891,7 +886,7 @@ func (b *diskLineBucket) digestInto(builder *rangeBuilder, kind, name string, ex
 		return builder.end()
 	}
 
-	const inMemSortMaxBytes = int64(256 * 1024 * 1024)
+	const inMemSortMaxBytes = int64(128 * 1024 * 1024)
 	if b.offset <= inMemSortMaxBytes {
 		if _, err := b.file.Seek(0, io.SeekStart); err != nil {
 			return err
@@ -1002,7 +997,7 @@ func (b *diskLineBucket) digestInto(builder *rangeBuilder, kind, name string, ex
 		items []memLineItem
 		err   error
 	}
-	const partSortWindow = 4
+	const partSortWindow = 1
 	for base := 0; base < numParts; base += partSortWindow {
 		limit := partSortWindow
 		if base+limit > numParts {
@@ -1110,6 +1105,9 @@ func splitTargetGraphIDRanges(minID, maxID int64, targetParts int) []targetGraph
 // TargetManifest connects to target PostgreSQL (pggql), verifies the load job state, resolves storage_schema from gql.graphs,
 // streams target nodes and edges across parallel ID ranges, unpacks native-typed-v3 properties in Go, and produces the target Manifest.
 func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID string, rangeRows int64) (Manifest, error) {
+	return TargetManifestForSource(ctx, dsn, fixtureDir, graphName, jobID, rangeRows, "")
+}
+func TargetManifestForSource(ctx context.Context, dsn, fixtureDir, graphName, jobID string, rangeRows int64, source string) (Manifest, error) {
 	if ctx == nil {
 		return Manifest{}, errors.New("context is required")
 	}
@@ -1132,7 +1130,7 @@ func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID strin
 	if err != nil {
 		return Manifest{}, fmt.Errorf("parse target postgres DSN: %w", err)
 	}
-	if poolCfg.MaxConns < 16 {
+	if poolCfg.MaxConns < 16 && !strings.Contains(dsn, "pool_max_conns") {
 		poolCfg.MaxConns = 16
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
@@ -1153,12 +1151,12 @@ func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID strin
 	}
 	verticesByLabel := make(map[string]fixture.VertexSpec, len(endpointPlan.VertexSpecs))
 	labelIndexByName := make(map[string]uint8, len(endpointPlan.VertexSpecs))
-	labelNames := make([]string, len(endpointPlan.VertexSpecs)+1)
+
 	for i, spec := range endpointPlan.VertexSpecs {
 		verticesByLabel[spec.Label] = spec
 		idx := uint8(i + 1)
 		labelIndexByName[spec.Label] = idx
-		labelNames[idx] = spec.Label
+
 	}
 	edgesByType := make(map[string]fixture.EdgeSpec, len(fixtureManifest.Plan.EdgeSpecs))
 	edgeIndexByType := make(map[string]int, len(fixtureManifest.Plan.EdgeSpecs))
@@ -1167,12 +1165,7 @@ func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID strin
 		edgeIndexByType[spec.Type] = i
 	}
 
-	tmpBase := ""
-	if st, statErr := os.Stat("/data"); statErr == nil && st.IsDir() {
-		if mkErr := os.MkdirAll("/data/tmp", 0o777); mkErr == nil {
-			tmpBase = "/data/tmp"
-		}
-	}
+	tmpBase := strings.TrimSpace(os.Getenv("PGGQL_TEMP_DIR"))
 	tmpDir, err := os.MkdirTemp(tmpBase, "pggql-rangedigest-*")
 	if err != nil {
 		return Manifest{}, fmt.Errorf("create rangedigest temp dir: %w", err)
@@ -1195,68 +1188,22 @@ func TargetManifest(ctx context.Context, dsn, fixtureDir, graphName, jobID strin
 		vertexBuckets[spec.Label] = b
 	}
 
-	type compactEndpoint struct {
-		sourceKey int64
-		labelIdx  uint8
-	}
-	denseEndpoints := make([]compactEndpoint, fixtureManifest.Plan.VertexTotal+1)
-	var sparseMu sync.RWMutex
-	var sparseEndpoints map[int64]compactEndpoint
-	setEndpoint := func(nodeID int64, ep compactEndpoint) {
-		if nodeID > 0 && nodeID < int64(len(denseEndpoints)) {
-			denseEndpoints[nodeID] = ep
-			return
-		}
-		sparseMu.Lock()
-		if sparseEndpoints == nil {
-			sparseEndpoints = make(map[int64]compactEndpoint)
-		}
-		sparseEndpoints[nodeID] = ep
-		sparseMu.Unlock()
-	}
-	getEndpoint := func(nodeID int64) (string, string, bool) {
-		var ep compactEndpoint
-		if nodeID > 0 && nodeID < int64(len(denseEndpoints)) {
-			ep = denseEndpoints[nodeID]
-		} else {
-			sparseMu.RLock()
-			if sparseEndpoints != nil {
-				ep = sparseEndpoints[nodeID]
-			}
-			sparseMu.RUnlock()
-		}
-		if ep.labelIdx == 0 {
-			return "", "", false
-		}
-		lbl := labelNames[ep.labelIdx]
-		extID, err := fixture.ExternalIDForKey(verticesByLabel[lbl], ep.sourceKey)
-		if err != nil {
-			return "", "", false
-		}
-		return lbl, extID, true
-	}
-
 	var totalTargetNodes int64
 	minNodeID, maxNodeID, hasNodes, err := queryTargetGraphIDBounds(ctx, pool, schemaIdent, "nodes")
 	if err != nil {
 		return Manifest{}, err
 	}
 	if hasNodes {
-		if maxNodeID >= int64(len(denseEndpoints)) && maxNodeID <= fixtureManifest.Plan.VertexTotal*2+1_000_000 {
-			denseEndpoints = make([]compactEndpoint, maxNodeID+1)
-		}
 		nodeRanges := splitTargetGraphIDRanges(minNodeID, maxNodeID, 256)
 		nodeWorkers := 8
 		if len(nodeRanges) < nodeWorkers {
 			nodeWorkers = len(nodeRanges)
 		}
 		nodesRangeSQL := fmt.Sprintf(`
-SELECT id::bigint, COALESCE(labels, ARRAY[]::text[]), gql.property_map_send(properties)
-FROM %s.nodes
-WHERE id OPERATOR(gql.>=) $1::bigint::gql.graphid
-  AND id OPERATOR(gql.<=) $2::bigint::gql.graphid
-`, schemaIdent)
-
+SELECT n.id::bigint,COALESCE(n.labels, ARRAY[]::text[]),gql.property_map_send(n.properties),
+ CASE WHEN $3::boolean THEN (SELECT src_key FROM pgt_meta.id_map WHERE job_id=$4::uuid AND dst_node_id=n.id::bigint) END
+FROM %s.nodes n
+WHERE n.id OPERATOR(gql.>=) $1::bigint::gql.graphid AND n.id OPERATOR(gql.<=) $2::bigint::gql.graphid`, schemaIdent)
 		nodeCounts := make([]int64, nodeWorkers)
 		rangeCh := make(chan targetGraphIDRange, len(nodeRanges))
 		for _, r := range nodeRanges {
@@ -1285,7 +1232,7 @@ WHERE id OPERATOR(gql.>=) $1::bigint::gql.graphid
 						_ = tx.Rollback(ngctx)
 						return fmt.Errorf("configure session for target nodes [%d..%d]: %w", r.lo, r.hi, err)
 					}
-					nodeRows, err := tx.Query(ngctx, nodesRangeSQL, r.lo, r.hi)
+					nodeRows, err := tx.Query(ngctx, nodesRangeSQL, r.lo, r.hi, source == "gremlin", resolvedJobID)
 					if err != nil {
 						_ = tx.Rollback(ngctx)
 						return fmt.Errorf("stream target nodes [%d..%d]: %w", r.lo, r.hi, err)
@@ -1293,8 +1240,8 @@ WHERE id OPERATOR(gql.>=) $1::bigint::gql.graphid
 					for nodeRows.Next() {
 						var nodeID int64
 						var labels []string
-						var rawProps []byte
-						if err := nodeRows.Scan(&nodeID, &labels, &rawProps); err != nil {
+						var rawProps, identity []byte
+						if err := nodeRows.Scan(&nodeID, &labels, &rawProps, &identity); err != nil {
 							nodeRows.Close()
 							_ = tx.Rollback(ngctx)
 							return fmt.Errorf("scan target node row: %w", err)
@@ -1333,7 +1280,9 @@ WHERE id OPERATOR(gql.>=) $1::bigint::gql.graphid
 							_ = tx.Rollback(ngctx)
 							return fmt.Errorf("target node id=%d (%s) key=%d external_id=%q want %q", nodeID, label, key, extID, expectedExtID)
 						}
-						setEndpoint(nodeID, compactEndpoint{sourceKey: key, labelIdx: lIdx})
+						if source == "gremlin" {
+							line = append(line, identity...)
+						}
 						if err := localBufs[lIdx].append(key, line, vertexBuckets[label]); err != nil {
 							nodeRows.Close()
 							_ = tx.Rollback(ngctx)
@@ -1375,7 +1324,7 @@ WHERE id OPERATOR(gql.>=) $1::bigint::gql.graphid
 
 	vBuilders := make([]*rangeBuilder, len(fixtureManifest.Plan.VertexSpecs))
 	vg, _ := errgroup.WithContext(ctx)
-	vg.SetLimit(4)
+	vg.SetLimit(1)
 	for idx, spec := range fixtureManifest.Plan.VertexSpecs {
 		idx, spec := idx, spec
 		b := vertexBuckets[spec.Label]
@@ -1428,13 +1377,16 @@ WHERE id OPERATOR(gql.>=) $1::bigint::gql.graphid
 		if len(edgeRanges) < edgeWorkers {
 			edgeWorkers = len(edgeRanges)
 		}
+		// Resolve endpoints in PostgreSQL. A graph-sized Go table alone exceeded
+		// the P3 memory budget, even before sorting the canonical lines.
 		edgesRangeSQL := fmt.Sprintf(`
-SELECT id::bigint, source::bigint, target::bigint, label, gql.property_map_send(properties)
-FROM %s.edges
-WHERE id OPERATOR(gql.>=) $1::bigint::gql.graphid
-  AND id OPERATOR(gql.<=) $2::bigint::gql.graphid
-`, schemaIdent)
-
+SELECT e.id::bigint,e.label,gql.property_map_send(e.properties),
+ f.labels[1],(gql.unpack_numeric_scalar(gql.get_property_scalar(f.properties,'source_key'))).exact::bigint,
+ t.labels[1],(gql.unpack_numeric_scalar(gql.get_property_scalar(t.properties,'source_key'))).exact::bigint,
+ CASE WHEN $3::boolean THEN (SELECT src_key FROM pgt_meta.edge_map WHERE job_id=$4::uuid AND dst_edge_id=e.id::bigint) END
+FROM %[1]s.edges e JOIN %[1]s.nodes f ON f.id OPERATOR(gql.=) e.source
+ JOIN %[1]s.nodes t ON t.id OPERATOR(gql.=) e.target
+WHERE e.id OPERATOR(gql.>=) $1::bigint::gql.graphid AND e.id OPERATOR(gql.<=) $2::bigint::gql.graphid`, schemaIdent)
 		edgeCounts := make([]int64, edgeWorkers)
 		rangeCh := make(chan targetGraphIDRange, len(edgeRanges))
 		for _, r := range edgeRanges {
@@ -1463,16 +1415,17 @@ WHERE id OPERATOR(gql.>=) $1::bigint::gql.graphid
 						_ = tx.Rollback(egctx)
 						return fmt.Errorf("configure session for target edges [%d..%d]: %w", r.lo, r.hi, err)
 					}
-					edgeRows, err := tx.Query(egctx, edgesRangeSQL, r.lo, r.hi)
+					edgeRows, err := tx.Query(egctx, edgesRangeSQL, r.lo, r.hi, source == "gremlin", resolvedJobID)
 					if err != nil {
 						_ = tx.Rollback(egctx)
 						return fmt.Errorf("stream target edges [%d..%d]: %w", r.lo, r.hi, err)
 					}
 					for edgeRows.Next() {
 						var edgeID, srcID, dstID int64
-						var edgeLabel string
+						var edgeLabel, startLabel, endLabel string
+						var identity []byte
 						var rawProps []byte
-						if err := edgeRows.Scan(&edgeID, &srcID, &dstID, &edgeLabel, &rawProps); err != nil {
+						if err := edgeRows.Scan(&edgeID, &edgeLabel, &rawProps, &startLabel, &srcID, &endLabel, &dstID, &identity); err != nil {
 							edgeRows.Close()
 							_ = tx.Rollback(egctx)
 							return fmt.Errorf("scan target edge row: %w", err)
@@ -1485,14 +1438,14 @@ WHERE id OPERATOR(gql.>=) $1::bigint::gql.graphid
 							return fmt.Errorf("target edge id=%d has unexpected type %q", edgeID, edgeLabel)
 						}
 						eIdx := edgeIndexByType[edgeLabel]
-						startLabel, startExtID, ok1 := getEndpoint(srcID)
-						if !ok1 || startLabel != spec.Start {
+						startExtID, startErr := fixture.ExternalIDForKey(verticesByLabel[startLabel], srcID)
+						if startErr != nil || startLabel != spec.Start {
 							edgeRows.Close()
 							_ = tx.Rollback(egctx)
 							return fmt.Errorf("target edge id=%d (%s) invalid start endpoint id=%d (got label %q, want %q)", edgeID, edgeLabel, srcID, startLabel, spec.Start)
 						}
-						endLabel, endExtID, ok2 := getEndpoint(dstID)
-						if !ok2 || endLabel != spec.End {
+						endExtID, endErr := fixture.ExternalIDForKey(verticesByLabel[endLabel], dstID)
+						if endErr != nil || endLabel != spec.End {
 							edgeRows.Close()
 							_ = tx.Rollback(egctx)
 							return fmt.Errorf("target edge id=%d (%s) invalid end endpoint id=%d (got label %q, want %q)", edgeID, edgeLabel, dstID, endLabel, spec.End)
@@ -1508,6 +1461,9 @@ WHERE id OPERATOR(gql.>=) $1::bigint::gql.graphid
 							edgeRows.Close()
 							_ = tx.Rollback(egctx)
 							return fmt.Errorf("target edge id=%d (%s): %w", edgeID, edgeLabel, err)
+						}
+						if source == "gremlin" {
+							line = append(line, identity...)
 						}
 						if err := localBufs[eIdx].append(key, line, edgeBuckets[spec.Type]); err != nil {
 							edgeRows.Close()
@@ -1545,7 +1501,7 @@ WHERE id OPERATOR(gql.>=) $1::bigint::gql.graphid
 
 	eBuilders := make([]*rangeBuilder, len(fixtureManifest.Plan.EdgeSpecs))
 	edg, _ := errgroup.WithContext(ctx)
-	edg.SetLimit(2)
+	edg.SetLimit(1)
 	for idx, spec := range fixtureManifest.Plan.EdgeSpecs {
 		idx, spec := idx, spec
 		b := edgeBuckets[spec.Type]
@@ -1652,77 +1608,29 @@ func verifyTargetJobAndResolveSchema(ctx context.Context, pool *pgxpool.Pool, gr
 	resolvedJobID := strings.TrimSpace(jobID)
 	graphName = strings.TrimSpace(graphName)
 
-	// Check pgt_meta.load_jobs first if it exists, then pgt_meta.migration_job.
-	var hasLoadJobs, hasMigrationJob bool
-	_ = pool.QueryRow(ctx, `
-SELECT to_regclass('pgt_meta.load_jobs') IS NOT NULL,
-       to_regclass('pgt_meta.migration_job') IS NOT NULL
-`).Scan(&hasLoadJobs, &hasMigrationJob)
-
-	jobVerified := false
-	var jobStorageSchema string
-
-	if hasLoadJobs && resolvedJobID != "" {
-		normUUID := ledger.NormalizeJobUUID(resolvedJobID)
-		var state string
-		err := pool.QueryRow(ctx, `
-SELECT state FROM pgt_meta.load_jobs
-WHERE job_id::text = $1 OR job_id::text = $2
-LIMIT 1`, resolvedJobID, normUUID).Scan(&state)
-		if err == nil {
-			if !strings.EqualFold(state, "COMMITTED") {
-				return "", "", fmt.Errorf("pgt_meta.load_jobs state for %q is %q, expected COMMITTED", resolvedJobID, state)
-			}
-			jobVerified = true
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return "", "", fmt.Errorf("query pgt_meta.load_jobs: %w", err)
-		}
+	var rec *ledger.JobRecord
+	var err error
+	switch {
+	case resolvedJobID != "":
+		rec, err = ledger.GetJob(ctx, pool, resolvedJobID)
+	case graphName != "":
+		rec, err = ledger.GetJobByTargetGraph(ctx, pool, graphName)
+	default:
+		return "", "", errors.New("graph or job required")
 	}
-
-	if !jobVerified && hasMigrationJob {
-		var rec *ledger.JobRecord
-		var err error
-		if resolvedJobID != "" {
-			rec, err = ledger.GetJob(ctx, pool, resolvedJobID)
-		} else if graphName != "" {
-			rec, err = ledger.GetJobByTargetGraph(ctx, pool, graphName)
-		}
-		if err != nil {
-			return "", "", fmt.Errorf("verify job in pgt_meta.migration_job: %w", err)
-		}
-		if rec != nil {
-			switch strings.ToUpper(rec.State) {
-			case "COMMITTED", ledger.StateFinalizeGraph, ledger.StateVerified, ledger.StatePublished:
-				jobVerified = true
-				resolvedJobID = rec.JobID
-				jobStorageSchema = rec.StorageSchema
-			default:
-				return "", "", fmt.Errorf("pgt_meta.migration_job state for %q is %q, expected COMMITTED/VERIFIED/PUBLISHED", rec.JobID, rec.State)
-			}
-		}
+	if err != nil {
+		return "", "", fmt.Errorf("resolve migration job: %w", err)
 	}
-
-	if !jobVerified && resolvedJobID != "" {
-		return "", "", fmt.Errorf("job %q not found in pgt_meta.load_jobs or pgt_meta.migration_job", resolvedJobID)
+	if graphName != "" && rec.TargetGraph != graphName {
+		return "", "", fmt.Errorf("job graph mismatch")
 	}
-
-	var storageSchema string
-	if graphName != "" {
-		err := pool.QueryRow(ctx, `SELECT storage_schema::text FROM gql.graphs WHERE graph_name = $1`, graphName).Scan(&storageSchema)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) && jobStorageSchema != "" {
-				storageSchema = jobStorageSchema
-			} else {
-				return "", "", fmt.Errorf("resolve storage_schema from gql.graphs for %q: %w", graphName, err)
-			}
-		}
-	} else if jobStorageSchema != "" {
-		storageSchema = jobStorageSchema
-	} else {
-		return "", "", errors.New("graphName or jobID with storage_schema is required")
+	if rec.State != ledger.StatePublished && rec.State != ledger.StateVerified {
+		return "", "", fmt.Errorf("range comparison requires VERIFIED or PUBLISHED job, got %s", rec.State)
 	}
-
-	return storageSchema, resolvedJobID, nil
+	if _, err := ledger.CheckOwner(ctx, pool, rec); err != nil {
+		return "", "", err
+	}
+	return rec.StorageSchema, rec.JobID, nil
 }
 
 func queryTargetEntityCanonicalProperties(ctx context.Context, pool *pgxpool.Pool, schemaIdent, tableName string, ids []int64) (map[int64]map[string]CanonicalValue, error) {
@@ -1989,4 +1897,3 @@ func isExactScale4Decimal(s string) bool {
 	}
 	return true
 }
-

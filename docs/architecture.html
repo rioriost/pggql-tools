@@ -592,7 +592,7 @@ pggql-tools publish plan.json --job crm-01    <i># 合格時のみ権限付与</
 <p class="note"><code>plan</code> は移行先を変更しない。設定は版付き JSON Schema で未知のキーを拒否する。計画には秘密を除く設定、移行元・移行先の識別情報、予定件数、変換規則、検査結果を含める。終了コード案は正常 0、入力不適合 2、再開可能な中断 3、検証不合格 4、検証未完了 5。</p>
 <table>
 <thead><tr><th>段階</th><th>次に進む条件</th></tr></thead><tbody>
-<tr><th scope="row">M0　接続契約</th><td>rc3 を Apple Container 上の PostgreSQL 18 / 19 で検査。<code>wal_level &lt;&gt; 'logical'</code>、<code>UTF8</code>、数値の往復（<code>-2147483648</code> と <code>0.0000</code> 含む）、COPY、実テーブルへの保存、<code>gql.compact</code>、型付き GQL、DDL、ID 予約、権限、ロールバックを確認。</td></tr>
+<tr><th scope="row">M0　接続契約</th><td>pg_gql 1.0.0 を Apple Container 上の PostgreSQL 18 / 19 で検査。<code>wal_level &lt;&gt; 'logical'</code>、<code>UTF8</code>、数値の往復（<code>-2147483648</code> と <code>0.0000</code> 含む）、COPY、実テーブルへの保存、<code>gql.compact</code>、型付き GQL、DDL、ID 予約、権限、ロールバックを確認。</td></tr>
 <tr><th scope="row">M1　全件移行<br>（ローカルコンテナ）</th><td>Apple Container（<code>container</code> CLI）上で Neo4j 5.26.33、CSV、PostgreSQL、Apache AGE（<code>pggql-age:pg18-age1.8.0</code>）から pggql への移行を実行し、64 ビットのキーと属性、十進数、複数ラベル、平行辺、自己ループ、孤立点、空グラフの全件照合に合格。キー欠損・重複、未対応型、端点欠落を拒否できる。</td></tr>
 <tr><th scope="row">M2　クラウド実機移行<br>（Azure Cosmos DB）</th><td>Azure Bicep により Cosmos DB for NoSQL（Serverless、<code>disableLocalAuth: true</code>、Entra ID Data Contributor RBAC、Network Security Perimeter <code>SecuredByPerimeter</code>）をデプロイし、NoSQL JSON Pointer モードおよび Gremlin バッキング文書モードの両方で pggql への移行と双方向全件検証に合格する。</td></tr>
 <tr><th scope="row">M3　障害復旧と公開</th><td>バッチ境界で中断と再開を試し、連続実行との論理差分がゼロ。二重起動、旧世代、指紋不一致、未検証公開を拒否。Lean 4（<code>formal/Migration.lean</code>）と TLA+（<code>formal/tla/Recovery.tla</code>）の形式検証および Go テストスイートが全件通過する。</td></tr>

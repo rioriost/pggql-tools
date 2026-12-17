@@ -1,0 +1,47 @@
+{
+  "tiny": {
+    "shards": 4,
+    "rows": 560,
+    "leaves": 18,
+    "fixture": "9fcd8c84336c3cfd045af5face3d5b979d0467d2cead9228735fcd446ff1250e",
+    "range": "c92843d7a764aeeb913fea13c5417195e3d6a22fc534463d25e3756f43dc0161",
+    "nodes": 160,
+    "gremlin": "2c7a9abb9b8eb40fd05e9f635dfea406a537be3899879f1177efdfa6fef26cbc"
+  },
+  "p0": {
+    "shards": 4,
+    "rows": 458000,
+    "leaves": 18,
+    "fixture": "e59de44d59507b671d9609a3a4c3dd13acaef170fd2296fdb7aaa01f9e9d6e72",
+    "range": "3a31d020a4ec2d94e6c92a0a27683eb09f6295403c1f41361e9b37c7c70f8bc1",
+    "nodes": 100000,
+    "gremlin": "c045e54b04c6b0287e68675c5b362b8db4a97b1dee316301b5537d865e98b748"
+  },
+  "p1": {
+    "shards": 4,
+    "rows": 5600000,
+    "leaves": 64,
+    "fixture": "99389811242ec3492e82beafe6a2314476d9956093ef337c74a05465fc3b39c6",
+    "range": "04f9889aa4d902fa9dbd3c8050ebde3a6d8306ad184539daf716099de1fe3c52",
+    "nodes": 1600000,
+    "gremlin": "0c20e3cd8aeb064d98f89987d2878d3c4a106b3df62a2af7520873d516668a69"
+  },
+  "p2": {
+    "shards": 4,
+    "rows": 56000000,
+    "leaves": 561,
+    "fixture": "2a5e9177650de02267619057091f5ff9a97265e96a5128a07b16d53b2c33fa27",
+    "range": "e4e3b00b99028ebc3e7543d3ae950ac589ce0d7b95422156d8d040903272e433",
+    "nodes": 16000000,
+    "gremlin": "9a968bfbda6bbc937315921fd204f84797834d19fed57ed478e3f069fd9841f2"
+  },
+  "p3": {
+    "shards": 8,
+    "rows": 560000000,
+    "leaves": 5600,
+    "fixture": "06284d15ab2b07fca3b7ecb61c79444572881f60a76b34d262a58375a36de53b",
+    "range": "3126f35c646a8e38a30504c742ce90c917495b9736ba3f3eae9e3671caa3856b",
+    "nodes": 160000000,
+    "gremlin": "ad8a3473f83246ab380cdf9b61be704b6e739bde29bbeecf3ee7efe2b36c164f"
+  }
+}

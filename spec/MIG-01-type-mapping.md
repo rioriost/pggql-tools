@@ -44,6 +44,8 @@ In `pggql` `1.0.0` (`src/record.c`), the compact 32-bit integer tag `GQL_PROPERT
 
 ### 2.2 Exact Decimal (`dec_val::pg_catalog.numeric`) Scale Preservation
 
+For PostgreSQL binary NUMERIC zero, retain the original wire dscale before converting the value. Verify the resulting scale independently in SQL, including zero, negative values and significant trailing zeroes.
+
 - Exact decimal values are represented in the intermediate model as `DecimalValue{Coefficient: *big.Int, Scale: int32, Text: string}`.
 - Maximum integer digits: `131,072` (`MaxExactIntDigits`). Maximum fractional scale: `16,383` (`MaxExactScale`).
 - Non-finite values (`NaN`, `Inf`, `-Inf`, `sNaN`) MUST be rejected prior to staging.

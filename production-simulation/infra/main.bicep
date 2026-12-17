@@ -74,7 +74,10 @@ param dataDiskMbps int = 250
 @description('Availability Zone for VMs and Premium SSD v2 data disks.')
 param availabilityZone string = '1'
 
+param runId string
+
 var resourceTags = {
+  runId: runId
   project: 'pggql-tools'
   purpose: 'production-simulation'
   pod: podName

@@ -4,13 +4,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rioriost/pggql-tools/internal/config"
 	"github.com/rioriost/pggql-tools/internal/job"
+	"github.com/rioriost/pggql-tools/internal/ledger"
 	"github.com/rioriost/pggql-tools/internal/plan"
 	"github.com/rioriost/pggql-tools/internal/report"
 	"github.com/spf13/cobra"
@@ -43,8 +46,31 @@ func main() {
 
 	if err := rootCmd.Execute(); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
+		os.Exit(exitCode(err))
 	}
+}
+
+type commandError struct {
+	code int
+	err  error
+}
+
+func (e commandError) Error() string { return e.err.Error() }
+func (e commandError) Unwrap() error { return e.err }
+func exitCode(err error) int {
+	if err == nil {
+		return config.ExitOK
+	}
+	var e commandError
+	if errors.As(err, &e) {
+		return e.code
+	}
+	var pgErr *pgconn.PgError
+	if errors.Is(err, ledger.ErrBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || pgconn.SafeToRetry(err) ||
+		(errors.As(err, &pgErr) && (strings.HasPrefix(pgErr.Code, "08") || strings.HasPrefix(pgErr.Code, "40") || pgErr.Code == "57P01")) {
+		return config.ExitResumableStop
+	}
+	return config.ExitInvalidInput
 }
 
 func newVersionCmd() *cobra.Command {
@@ -86,14 +112,20 @@ func loadConfigOrPlan(configPath, planPath string) (*config.JobConfig, *config.P
 	return nil, nil, fmt.Errorf("either --config or --plan must be provided")
 }
 
+func writeReportFile(path string, v any) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if err := report.WriteJSON(f, v); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
 func writeOutputReport(outPath string, v any) error {
-	if strings.TrimSpace(outPath) != "" {
-		f, err := os.Create(outPath)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = f.Close() }()
-		if err := report.WriteJSON(f, v); err != nil {
+	if outPath != "" {
+		if err := writeReportFile(outPath, v); err != nil {
 			return err
 		}
 	}
@@ -246,20 +278,37 @@ func newVerifyCmd() *cobra.Command {
 		Use:   "verify",
 		Short: "Run Tier 1, Tier 2, and Tier 3 equivalence verification between source and target pggql graph",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Invalidate an old report before any fallible input or DB operation.
+			if outPath != "" {
+				if old, statErr := os.Stat(outPath); statErr == nil {
+					for _, path := range []string{configPath, planPath} {
+						if input, e := os.Stat(path); e == nil && os.SameFile(old, input) {
+							return fmt.Errorf("report would overwrite input")
+						}
+					}
+				}
+				if err := writeReportFile(outPath, report.NewVerifyReport(nil)); err != nil {
+					return err
+				}
+			}
 			cfg, doc, err := loadConfigOrPlan(configPath, planPath)
 			if err != nil {
 				return err
 			}
-			res, err := job.ExecuteVerify(cmd.Context(), cfg, doc, jobID, targetDSN)
-			if err != nil {
-				return err
-			}
+			res, verifyErr := job.ExecuteVerify(cmd.Context(), cfg, doc, jobID, targetDSN)
 			rep := report.NewVerifyReport(res)
-			if err := writeOutputReport(outPath, rep); err != nil {
-				return err
+			if verifyErr != nil {
+				rep.Status = "INCOMPLETE"
+				rep.Passed = false
 			}
-			if !res.Passed {
-				return fmt.Errorf("verification failed with status %s (%d mismatches)", res.Status, len(res.Mismatches))
+			if err := writeOutputReport(outPath, rep); err != nil {
+				return commandError{config.ExitVerifyIncomplete, err}
+			}
+			if verifyErr != nil {
+				return commandError{config.ExitVerifyIncomplete, verifyErr}
+			}
+			if !rep.Passed {
+				return commandError{config.ExitVerifyFailed, fmt.Errorf("verification failed with status %s (%d mismatches)", rep.Status, len(rep.Mismatches))}
 			}
 			return nil
 		},
@@ -296,7 +345,11 @@ func newPublishCmd() *cobra.Command {
 					jobID = doc.PlanHash
 				}
 			}
-			rec, err := job.ExecutePublish(cmd.Context(), cfg, jobID, appRole, targetDSN)
+			planHash := ""
+			if doc != nil {
+				planHash = doc.PlanHash
+			}
+			rec, err := job.ExecutePublish(cmd.Context(), cfg, jobID, appRole, targetDSN, planHash)
 			if err != nil {
 				return err
 			}

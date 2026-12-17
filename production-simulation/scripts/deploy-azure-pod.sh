@@ -88,6 +88,8 @@ done
 
 [ -n "$POD" ] || die "--pod <pod-a|pod-b|pod-c> is required"
 
+start_run cloud
+[[ "$WAVE" =~ ^wave[1-4]$ ]] || die "Invalid wave"
 if [ -z "$RG_NAME" ]; then
     RG_NAME="$(pod_resource_group "$POD")"
 fi
@@ -98,7 +100,7 @@ PARAM_FILE="$(pod_param_file "$POD")"
 TEMPLATE_FILE="${PRODSIM_DIR}/infra/main.bicep"
 
 if [ -z "$OUTPUT_PATH" ]; then
-    OUTPUT_PATH="${RESULTS_ROOT}/${WAVE}/${POD}-deployment.json"
+    OUTPUT_PATH="${RUN_ROOT}/${WAVE}/${POD}-deployment.json"
 fi
 
 # Resolve SSH public key from input, file, or ~/.ssh/*.pub
@@ -167,21 +169,15 @@ PY
 fi
 
 log_step "Creating Azure Resource Group ${RG_NAME} in ${LOCATION}"
-az group create \
-    --name "$RG_NAME" \
-    --location "$LOCATION" \
-    --tags \
-        project=pggql-tools \
-        purpose=production-simulation \
-        pod="$POD" \
-        wave="$WAVE" \
-        autoDelete=true \
-    --output none
+[ ! -e "$OUTPUT_PATH" ] || die "Deployment receipt already exists"
+python3 "$SCRIPT_DIR/ownership.py" --reserve "$RG_NAME" "$POD" "$LOCATION"
+subscription="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["subscription"])' "$RUN_ROOT/owners/$POD.json")"
 
 BICEP_OVERRIDES=(
     "podName=${POD}"
     "location=${LOCATION}"
     "wave=${WAVE}"
+    "runId=${PRODSIM_RUN_ID}"
     "sshPublicKey=${SSH_PUB_KEY}"
     "allowedAdminCidr=${ALLOWED_ADMIN_CIDR}"
 )
@@ -197,10 +193,10 @@ OPERATOR_PRINCIPAL_ID="$(az ad signed-in-user show --query id -o tsv 2>/dev/null
 [ -n "$COSMOS_CAPACITY_MODE" ] && BICEP_OVERRIDES+=("cosmosCapacityMode=${COSMOS_CAPACITY_MODE}")
 [ -n "$COSMOS_MAX_THROUGHPUT" ] && BICEP_OVERRIDES+=("cosmosMaxAutoscaleThroughput=${COSMOS_MAX_THROUGHPUT}")
 
-DEPLOY_NAME="${POD}-${WAVE}-deploy"
+DEPLOY_NAME="${POD}-${WAVE}-${PRODSIM_RUN_ID:0:30}-deploy"
 log_step "Deploying Bicep template production-simulation/infra/main.bicep to ${RG_NAME} (${DEPLOY_NAME})"
 RAW_DEPLOY_JSON="$(
-    az deployment group create \
+    az deployment group create --subscription "$subscription" \
         --resource-group "$RG_NAME" \
         --name "$DEPLOY_NAME" \
         --template-file "${PRODSIM_DIR}/infra/main.bicep" \
@@ -212,13 +208,22 @@ COMPLETED_AT="$(utc_now)"
 END_MS="$(epoch_ms)"
 DURATION_MS=$((END_MS - START_MS))
 
+export PRODSIM_SUBSCRIPTION="$subscription"
+PRODSIM_ENVIRONMENT="$(az vm list --subscription "$subscription" -g "$RG_NAME" --query '[].{id:id,size:hardwareProfile.vmSize}' -o json)"
+PRODSIM_DISKS="$(az disk list --subscription "$subscription" -g "$RG_NAME" --query '[].{id:id,sizeGiB:diskSizeGb,iops:diskIopsReadWrite,mbps:diskMbpsReadWrite}' -o json)"
+export PRODSIM_ENVIRONMENT PRODSIM_DISKS
 RECEIPT_JSON="$(python3 - "$RAW_DEPLOY_JSON" "$POD" "$WAVE" "$RG_NAME" "$LOCATION" "$STARTED_AT" "$COMPLETED_AT" "$DURATION_MS" <<'PY'
 import json
 import sys
 
 raw_str, pod, wave, rg, loc, started, completed, dur = sys.argv[1:9]
 deploy_doc = json.loads(raw_str)
-props = deploy_doc.get("properties", {})
+import os
+props = deploy_doc["properties"]
+vms = json.loads(os.environ["PRODSIM_ENVIRONMENT"])
+disks = json.loads(os.environ["PRODSIM_DISKS"])
+if props["provisioningState"] != "Succeeded" or len(vms) != 3 or not disks:
+    raise SystemExit("Incomplete deployment inventory")
 outputs = props.get("outputs", {})
 
 def out_val(key, default=None):
@@ -237,7 +242,9 @@ receipt = {
     "location": loc,
     "deploymentId": deploy_doc.get("id", ""),
     "deploymentName": deploy_doc.get("name", ""),
-    "provisioningState": props.get("provisioningState", "Succeeded"),
+    "provisioningState": props["provisioningState"],
+    "subscription": os.environ["PRODSIM_SUBSCRIPTION"],
+    "vms": vms, "disks": disks,
     "startedAt": started,
     "completedAt": completed,
     "durationMs": int(dur),

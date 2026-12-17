@@ -17,6 +17,7 @@ import (
 	"github.com/rioriost/pggql-tools/internal/model"
 	"github.com/rioriost/pggql-tools/internal/source"
 	"github.com/rioriost/pggql-tools/internal/target/pggql"
+	"golang.org/x/sync/semaphore"
 )
 
 const (
@@ -38,6 +39,8 @@ type RunStats struct {
 	EdgeRows               int64         `json:"edgeRows"`
 	SkippedEdgeBatches     int64         `json:"skippedEdgeBatches"`
 	CompactedAdjacencyRows int           `json:"compactedAdjacencyRows"`
+	WriterWorkers          int           `json:"writerWorkers"`
+	FinalizeDuration       time.Duration `json:"finalizeDuration"`
 	Duration               time.Duration `json:"duration"`
 }
 
@@ -59,7 +62,10 @@ func RunLoadWithJobID(ctx context.Context, pool *pgxpool.Pool, reader source.Rea
 	}
 	cfg.ApplyDefaults()
 
-	if planDoc == nil || cfg.Source.Consistency != "frozen" || cfg.Source.Snapshot == "" || planDoc.EstimatedNodes < 10000 {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	{
 		insp, err := reader.Inspect(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("inspect source: %w", err)
@@ -74,7 +80,7 @@ func RunLoadWithJobID(ctx context.Context, pool *pgxpool.Pool, reader source.Rea
 				return nil, fmt.Errorf("build plan document: %w", err)
 			}
 			planDoc = doc
-		} else if planDoc.SourceFingerprint != "" && insp.SnapshotFingerprint != "" && planDoc.SourceFingerprint != insp.SnapshotFingerprint {
+		} else if planDoc.SourceFingerprint != insp.SnapshotFingerprint {
 			return nil, fmt.Errorf(
 				"%s: plan fingerprint %q != current source fingerprint %q",
 				ErrSourceFingerprintMismatch,
@@ -89,38 +95,36 @@ func RunLoadWithJobID(ctx context.Context, pool *pgxpool.Pool, reader source.Rea
 		return nil, fmt.Errorf("decode planHash %q: %w", planDoc.PlanHash, err)
 	}
 
-	if err := ledger.EnsureSchema(ctx, pool); err != nil {
+	if hash, err := config.ComputePlanHash(*cfg, planDoc.SourceFingerprint); err != nil || hash != planDoc.PlanHash {
+		return nil, fmt.Errorf("%s: inconsistent configuration", ledger.ErrResumePlanMismatch)
+	}
+	if _, err := pggql.PreflightCheck(ctx, pool, cfg.Target.Graph); err != nil {
 		return nil, err
 	}
-
-	preflight, err := pggql.PreflightAndEnsureShadowGraph(ctx, pool, cfg.Target.Graph, cfg.Target.Graph)
+	if err := ledger.EnsureMetadata(ctx, pool); err != nil {
+		return nil, err
+	}
+	conn, release, err := ledger.LockGraph(ctx, pool, cfg.Target.Graph)
 	if err != nil {
 		return nil, err
 	}
-
+	defer release()
 	if strings.TrimSpace(jobID) == "" {
 		jobID = planDoc.PlanHash
 	}
-	sourceURI := fmt.Sprintf("%s:%s@%s", cfg.Source.Kind, cfg.Source.Dataset, cfg.Source.Snapshot)
-
-	job, err := ledger.GetOrCreateJob(ctx, pool, ledger.JobRecord{
-		JobID:         jobID,
-		PlanSHA256:    planSHA,
-		SourceURI:     sourceURI,
-		TargetGraph:   cfg.Target.Graph,
-		ShadowGraph:   preflight.ShadowGraph,
-		StorageSchema: preflight.StorageSchema,
-		State:         ledger.StatePreflighted,
+	job, epoch, err := pggql.PrepareJob(ctx, conn, ledger.JobRecord{
+		JobID: jobID, PlanSHA256: planSHA, TargetGraph: cfg.Target.Graph,
+		SourceURI: fmt.Sprintf("%s:%s@%s", cfg.Source.Kind, cfg.Source.Dataset, cfg.Source.Snapshot),
 	})
 	if err != nil {
 		return nil, err
 	}
-
+	ctx = ledger.WithEpoch(ctx, epoch)
 	stats := &RunStats{
 		JobID:         job.JobID,
 		TargetGraph:   job.TargetGraph,
 		ShadowGraph:   job.ShadowGraph,
-		StorageSchema: preflight.StorageSchema,
+		StorageSchema: job.StorageSchema,
 		State:         job.State,
 	}
 
@@ -128,15 +132,20 @@ func RunLoadWithJobID(ctx context.Context, pool *pgxpool.Pool, reader source.Rea
 	batchRows := cfg.Limits.BatchRows
 	batchBytes := cfg.Limits.BatchBytes
 	memoryBytes := cfg.Limits.MemoryBytes
-	workers := resolveWriterWorkers(cfg)
+	// Keep capacity for both the session lock and progress updates.
+	workers := min(resolveWriterWorkers(cfg), int(pool.Config().MaxConns)-2)
+	stats.WriterWorkers = workers
+	if workers < 1 {
+		return nil, fmt.Errorf("load needs at least three target connections")
+	}
 
 	// Phase 1: Stream & commit node batches if prior to FINALIZE_NODES.
 	if shouldRunNodes(job.State) {
-		if err := streamNodes(ctx, pool, reader, job, preflight.StorageSchema, deduplicateLabels, batchRows, batchBytes, memoryBytes, workers, stats); err != nil {
+		if err := streamNodes(ctx, pool, reader, job, job.StorageSchema, deduplicateLabels, batchRows, batchBytes, memoryBytes, workers, stats); err != nil {
 			stats.Duration = time.Since(start)
 			return stats, err
 		}
-		if err := pggql.FinalizeNodes(ctx, pool, job.JobID, preflight.StorageSchema); err != nil {
+		if err := pggql.FinalizeNodes(ctx, pool, job.JobID, job.StorageSchema); err != nil {
 			stats.Duration = time.Since(start)
 			return stats, err
 		}
@@ -146,15 +155,17 @@ func RunLoadWithJobID(ctx context.Context, pool *pgxpool.Pool, reader source.Rea
 
 	// Phase 2: Stream & commit edge batches if prior to FINALIZE_GRAPH.
 	if shouldRunEdges(job.State) {
-		if err := streamEdges(ctx, pool, reader, job, preflight.StorageSchema, batchRows, batchBytes, memoryBytes, workers, stats); err != nil {
+		if err := streamEdges(ctx, pool, reader, job, job.StorageSchema, batchRows, batchBytes, memoryBytes, workers, stats); err != nil {
 			stats.Duration = time.Since(start)
 			return stats, err
 		}
-		compacted, err := pggql.FinalizeGraph(ctx, pool, job.JobID, preflight.StorageSchema, batchRows)
+		finalStart := time.Now()
+		compacted, err := pggql.FinalizeGraph(ctx, pool, job.JobID, job.StorageSchema, batchRows)
 		if err != nil {
 			stats.Duration = time.Since(start)
 			return stats, err
 		}
+		stats.FinalizeDuration = time.Since(finalStart)
 		stats.CompactedAdjacencyRows = compacted
 		job.State = ledger.StateFinalizeGraph
 		stats.State = job.State
@@ -186,8 +197,9 @@ func resolveWriterWorkers(cfg *config.JobConfig) int {
 	if procs < 1 {
 		procs = 1
 	}
-	if procs > 12 {
-		procs = 12
+	// Automatic concurrency must also accommodate small target servers.
+	if procs > 4 {
+		procs = 4
 	}
 	return procs
 }
@@ -224,6 +236,7 @@ func runSlidingWindowBatches(
 	ctx context.Context,
 	initialSeq int64,
 	workers int,
+	memoryBytes int64,
 	produce func(streamCtx context.Context, emit func(model.Batch) error) error,
 	commitBatch func(workerCtx context.Context, workerID int, batch model.Batch) (bool, error),
 	onBatchCommitted func(committed bool, rows int64),
@@ -240,6 +253,7 @@ func runSlidingWindowBatches(
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	budget := semaphore.NewWeighted(memoryBytes)
 	windowSem := make(chan struct{}, maxWindow)
 	batchCh := make(chan model.Batch, workers)
 	doneCh := make(chan batchCommitResult, maxWindow)
@@ -248,6 +262,12 @@ func runSlidingWindowBatches(
 	go func() {
 		defer close(batchCh)
 		err := produce(streamCtx, func(b model.Batch) error {
+			if b.ByteSize > memoryBytes {
+				return fmt.Errorf("%s: batch exceeds memory budget", ErrSingleRecordExceedsMemLimit)
+			}
+			if err := budget.Acquire(streamCtx, b.ByteSize); err != nil {
+				return err
+			}
 			select {
 			case windowSem <- struct{}{}:
 			case <-streamCtx.Done():
@@ -276,6 +296,7 @@ func runSlidingWindowBatches(
 					return
 				}
 				committed, err := commitBatch(streamCtx, workerID, batch)
+				budget.Release(batch.ByteSize)
 				cursorHi := batch.Cursor
 				if batch.Phase == model.PhaseNodes && len(batch.Nodes) > 0 && cursorHi.Snapshot == "" && !cursorHi.HasLastKey && len(cursorHi.Token) == 0 {
 					cursorHi = batch.Nodes[len(batch.Nodes)-1].Cursor
@@ -388,7 +409,7 @@ func streamNodes(
 	return runSlidingWindowBatches(
 		ctx,
 		job.LastNodeBatch,
-		workers,
+		workers, memoryBytes,
 		func(streamCtx context.Context, emit func(model.Batch) error) error {
 			seq := job.LastNodeBatch + 1
 			cur := model.Batch{
@@ -507,7 +528,7 @@ func streamEdges(
 	return runSlidingWindowBatches(
 		ctx,
 		job.LastEdgeBatch,
-		workers,
+		workers, memoryBytes,
 		func(streamCtx context.Context, emit func(model.Batch) error) error {
 			seq := job.LastEdgeBatch + 1
 			cur := model.Batch{

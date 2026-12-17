@@ -12,11 +12,11 @@ Using the deterministic Supply-Chain Property Graph model (9 vertex labels: `Sup
 
 | Phase | Scale Ratio | Vertices | Edges | Total Records | Shards | Range Digest Leaves (100k/leaf) | Objective & Gate |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| **`tiny`** | `0.0001%` | `160` | `400` | `560` | `1` | `1` | End-to-end harness, schema/type mapping, and GQL query smoke check across all 14 routes |
-| **`P0`** | `~0.08%` | `100,000` | `358,000` | `458,000` | `16` | `9` | Azure VNet/VM/Cosmos harness baseline, checkpointing, and `SIGKILL` `resume` validation |
-| **`P1`** | `1%` | `1,600,000` | `4,000,000` | `5,600,000` | `32` | `59` | 1% scale correctness, streaming Range Digest verification, throughput & RU/IOPS calibration |
-| **`P2`** | `10%` | `16,000,000` | `40,000,000` | `56,000,000` | `64` | `561` | 10% scale tuning and 4-fault injection recovery (`process`, `source`, `target`, `loader-reboot`) |
-| **`P3`** | `100%` | `160,000,000` | `400,000,000` | `560,000,000` | `64` | `5,600` | Full production-scale (560M records) clean migration + chained 2-fault recovery qualification |
+| **`tiny`** | `0.0001%` | `160` | `400` | `560` | `4` | `18` | End-to-end harness, schema/type mapping, and GQL query smoke check across all 14 routes |
+| **`P0`** | `~0.08%` | `100,000` | `358,000` | `458,000` | `4` | `18` | Azure VNet/VM/Cosmos harness baseline, checkpointing, and `SIGKILL` `resume` validation |
+| **`P1`** | `1%` | `1,600,000` | `4,000,000` | `5,600,000` | `4` | `64` | 1% scale correctness, streaming Range Digest verification, throughput & RU/IOPS calibration |
+| **`P2`** | `10%` | `16,000,000` | `40,000,000` | `56,000,000` | `4` | `561` | 10% scale tuning and 4-fault injection recovery (`process`, `source`, `target`, `loader-reboot`) |
+| **`P3`** | `100%` | `160,000,000` | `400,000,000` | `560,000,000` | `8` | `5,600` | Full production-scale (560M records) clean migration + chained 2-fault recovery qualification |
 
 ### 1.2 Sources (All 7 Connectors / Variants)
 
@@ -66,7 +66,7 @@ Before provisioning large Azure waves, three components are implemented and unit
 2. **Streaming / Bounded-Memory Verification (`internal/verify` + `production-simulation/cmd/rangedigest`)**
    - Upgrades `internal/verify/verifier.go` so P1–P3 (`5.6M` to `560M` records) verify with bounded memory (`< 2 GiB` RSS) instead of loading all records into Go `map`s:
      - **Tier 1**: SQL-side aggregate counts, label histograms, degree-mismatch joins, and `gql._check_graph(schema, false)` in $O(1)$ Go memory.
-     - **Tier 2**: Streaming 100,000-record leaf range digests (`rangedigest` Merkle tree over `src_key` ranges) comparing source canonical records against unpacked target `gql.property_map` rows.
+     - **Tier 2**: Streaming 100,000-record leaf range digests (`rangedigest` ordered hash over `src_key` ranges) comparing source canonical records against unpacked target `gql.property_map` rows.
      - **Tier 3**: Dynamic row limits / per-label GQL `MATCH` count verification so graphs exceeding `1,000,000` entities do not hit the default 1M row cap in `gql.query`.
 3. **Indexed Keyset / Range Seek Optimization for Neo4j 4.4 & 5.26 (`internal/source/neo4j`)**
    - Ensures $O(1)$ per-page seek cost across 160M vertices and 400M edges on both Neo4j `4.4.48` (B-tree indexes) and Neo4j `5.26.30` (Range indexes).
@@ -95,4 +95,10 @@ Live quota inspection on subscription `MCAPS-Hybrid-REQ-51508-2023-rifujita` con
 2. **Wave 2 (`P1` — 5.6M records, 28 cases)**: Execute all 14 `P1` Clean + 14 `P1` `SIGKILL` Resume cases across Pods A, B, C in parallel; verify 59-leaf Range Digest parity.
 3. **Wave 3 (`P2` — 56M records, 28 cases)**: Scale Pods A, B, C to 16-vCPU / 128 GiB RAM + 2 TiB Premium SSD v2 tier → execute all 14 `P2` Clean + 14 `P2` 4-fault recovery cases (`process`, `source`, `target`, `loader-reboot`); verify 561-leaf Range Digest parity.
 4. **Wave 4 (`P3` — 560M records, 28 cases)**: Attach 4 TiB Premium SSD v2 (`40,000` IOPS / `1,000` MB/s) → execute `P3` Clean + Chained 2-Fault Recovery across Pods A, B, C; verify 5,600-leaf Range Digest parity.
-5. **Teardown & Verification**: Collect all sanitized JSON reports and SHA-256 digests to `production-simulation/results/`, delete `rg-pggql-sim-pod-a-jpe`, `rg-pggql-sim-pod-b-eus2`, and `rg-pggql-sim-pod-c-wus2`, and verify HTTP 404 (zero remaining billable Azure resources).
+5. **Teardown and verification**. Match the saved subscription, resource IDs and run-specific ownership tags before removing any groups. Query errors leave the result incomplete.
+
+## 5. Binding recovery assignments
+
+Follow the [execution protocol](../production-simulation/README.md) and [matrix](../production-simulation/scripts/evidence.py). P0 and P1 use F1 on all routes. In P2, PG18 uses F2 for postgres, neo4j44 and cosmos, and F1 for the remaining sources. PG19 uses F4 for age, neo4j526 and gremlin, and F3 for the remaining sources. P3 chains F1 then F2 for PG18 and F3 then F4 for PG19. Synthetic HTTP 429 is a separate diagnostic.
+
+Record observed resource configuration for every wave. Timing comparisons require repeated trials and complete resource measurements. The archived results do not qualify this matrix.

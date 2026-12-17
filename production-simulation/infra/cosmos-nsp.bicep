@@ -24,13 +24,11 @@ resource nsp 'Microsoft.Network/networkSecurityPerimeters@2025-07-01' = {
 resource profile 'Microsoft.Network/networkSecurityPerimeters/profiles@2025-07-01' = {
   parent: nsp
   name: 'defaultProfile'
-  location: location
 }
 
 resource inboundRule 'Microsoft.Network/networkSecurityPerimeters/profiles/accessRules@2025-07-01' = if (!empty(allowedIps)) {
   parent: profile
   name: 'Allow-Pod-And-Operator-IPs'
-  location: location
   properties: {
     direction: 'Inbound'
     addressPrefixes: normalizedPrefixes
@@ -40,7 +38,6 @@ resource inboundRule 'Microsoft.Network/networkSecurityPerimeters/profiles/acces
 resource cosmosAssoc 'Microsoft.Network/networkSecurityPerimeters/resourceAssociations@2025-07-01' = {
   parent: nsp
   name: 'cosmos-assoc'
-  location: location
   properties: {
     privateLinkResource: {
       id: cosmosAccountId

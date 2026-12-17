@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -733,4 +735,52 @@ func TestReaderGremlinRoundRobinMidPageAndUnevenPKRangesResume(t *testing.T) {
 	}
 }
 
+func TestGremlinDuplicateIDsAcrossPartitions(t *testing.T) {
+	spec := &config.CosmosGremlinSpec{PartitionKeyProperty: "partitionKey"}
+	vertex := func(pk string) model.Key {
+		n, err := ParseGremlinVertexDocument(map[string]any{"id": "same", "label": "Node", "partitionKey": pk}, spec, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n.Key
+	}
+	doc := map[string]any{"id": "link", "label": "R", "partitionKey": "one", "_vertexId": "same", "_sink": "same", "_sinkPartition": "two"}
+	e, err := ParseGremlinEdgeDocument(doc, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.FromKey == e.ToKey || e.FromKey != vertex("one") || e.ToKey != vertex("two") {
+		t.Fatal("incorrect partition binding")
+	}
+	delete(doc, "_sinkPartition")
+	if _, err = ParseGremlinEdgeDocument(doc, spec); err == nil {
+		t.Fatal("missing sink partition")
+	}
+}
 
+func TestInjected429RetriesSameContinuation(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "events")
+	t.Setenv("PGGQL_COSMOS_INJECT_429_COUNT", "2")
+	t.Setenv("PGGQL_COSMOS_429_LOG", log)
+	var received atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("x-ms-continuation") != "private-page" {
+			t.Error("lost cursor")
+		}
+		received.Add(1)
+		w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	r := &Reader{rawHTTPClient: srv.Client(), key: "dGVzdA=="}
+	if err := r.armThrottleTest(); err != nil {
+		t.Fatal(err)
+	}
+	body, _, err := r.doCosmosREST(context.Background(), "POST", "docs", "test", srv.URL, nil, func(h http.Header) { h.Set("x-ms-continuation", "private-page") })
+	if err != nil || string(body) != "ok" || received.Load() != 1 {
+		t.Fatal(err, string(body))
+	}
+	b, err := os.ReadFile(log)
+	if err != nil || strings.Contains(string(b), "private-page") || strings.Count(string(b), `"status":429`) != 2 {
+		t.Fatal(string(b), err)
+	}
+}

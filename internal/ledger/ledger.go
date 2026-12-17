@@ -151,7 +151,40 @@ CREATE TABLE IF NOT EXISTS pgt_meta.id_map (
     UNIQUE (job_id, dst_node_id)
 );
 
-DROP INDEX IF EXISTS pgt_meta.id_map_cov_idx;
+
+CREATE TABLE IF NOT EXISTS pgt_meta.edge_map (
+    job_id uuid NOT NULL REFERENCES pgt_meta.migration_job(job_id) ON DELETE CASCADE,
+    src_key bytea NOT NULL,
+    dst_edge_id bigint NOT NULL,
+    PRIMARY KEY (job_id, src_key),
+    UNIQUE (job_id, dst_edge_id)
+);
+CREATE TABLE IF NOT EXISTS pgt_meta.graph_owner (
+    target_graph text PRIMARY KEY,
+    job_id uuid NOT NULL UNIQUE REFERENCES pgt_meta.migration_job(job_id) ON DELETE CASCADE,
+    schema_oid oid NOT NULL,
+    epoch bigint NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS pgt_meta.checks (
+    check_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    job_id uuid NOT NULL REFERENCES pgt_meta.migration_job(job_id) ON DELETE CASCADE,
+    epoch bigint NOT NULL,
+    plan_sha256 bytea NOT NULL,
+    generation bigint,
+    status text NOT NULL CHECK(status IN ('INCOMPLETE','FAIL','PASS')),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS pgt_checks_by_job ON pgt_meta.checks(job_id,check_id DESC);
+
+CREATE OR REPLACE FUNCTION pgt_meta.invalidate_check() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    UPDATE pgt_meta.graph_owner SET epoch=epoch+1 WHERE job_id=TG_ARGV[0]::uuid;
+    UPDATE pgt_meta.migration_job SET state='FINALIZE_GRAPH', updated_at=clock_timestamp()
+    WHERE job_id=TG_ARGV[0]::uuid AND state='VERIFIED';
+    RETURN NULL;
+END $$;
+
 
 CREATE TABLE IF NOT EXISTS pgt_meta.batch_log (
     job_id uuid NOT NULL REFERENCES pgt_meta.migration_job(job_id) ON DELETE CASCADE,
@@ -164,6 +197,47 @@ CREATE TABLE IF NOT EXISTS pgt_meta.batch_log (
     committed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (job_id, phase, batch_seq)
 );
+-- Ledger edits outside the fenced bulk writer invalidate the corresponding
+-- graph check too. Normal COPY transactions suppress these triggers.
+CREATE OR REPLACE FUNCTION pgt_meta.mapping_changed() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    UPDATE pgt_meta.graph_owner SET epoch=epoch+1
+      WHERE job_id IN (OLD.job_id, NEW.job_id);
+    UPDATE pgt_meta.migration_job SET state='FINALIZE_GRAPH',updated_at=clock_timestamp()
+      WHERE job_id IN (OLD.job_id, NEW.job_id) AND state='VERIFIED';
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER pgt_mapping_changed AFTER UPDATE OR DELETE ON pgt_meta.id_map
+ FOR EACH ROW EXECUTE FUNCTION pgt_meta.mapping_changed();
+CREATE OR REPLACE TRIGGER pgt_mapping_changed AFTER UPDATE OR DELETE ON pgt_meta.edge_map
+ FOR EACH ROW EXECUTE FUNCTION pgt_meta.mapping_changed();
+CREATE OR REPLACE TRIGGER pgt_mapping_changed AFTER UPDATE OR DELETE ON pgt_meta.batch_log
+ FOR EACH ROW EXECUTE FUNCTION pgt_meta.mapping_changed();
+-- The database also rejects accidental direct state promotions. A superuser
+-- who disables triggers or rewrites the ledger is outside the trust boundary.
+CREATE OR REPLACE FUNCTION pgt_meta.check_promotion() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE
+    valid boolean;
+    gen bigint;
+BEGIN
+    IF NEW.state = OLD.state THEN RETURN NEW; END IF;
+    IF OLD.state='PUBLISHED' THEN RAISE EXCEPTION 'published job is terminal'; END IF;
+    IF NEW.state NOT IN ('VERIFIED','PUBLISHED') THEN RETURN NEW; END IF;
+    IF (NEW.state='VERIFIED' AND OLD.state<>'FINALIZE_GRAPH') OR
+       (NEW.state='PUBLISHED' AND (OLD.state<>'VERIFIED' OR NEW.storage_schema::text<>NEW.target_graph))
+    THEN RAISE EXCEPTION 'invalid graph promotion'; END IF;
+    EXECUTE format('SELECT generation FROM %I._graph', NEW.storage_schema) INTO STRICT gen;
+    SELECT v.status='PASS' AND v.generation=gen AND v.epoch=o.epoch AND v.plan_sha256=NEW.plan_sha256
+      AND o.schema_oid=to_regnamespace(quote_ident(NEW.storage_schema))::oid AND o.target_graph=NEW.target_graph
+      INTO valid FROM pgt_meta.graph_owner o JOIN pgt_meta.checks v USING(job_id)
+      WHERE o.job_id=NEW.job_id ORDER BY v.check_id DESC LIMIT 1;
+    IF valid IS DISTINCT FROM true THEN RAISE EXCEPTION 'missing current verification'; END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER pgt_check_promotion BEFORE UPDATE OF state ON pgt_meta.migration_job
+ FOR EACH ROW EXECUTE FUNCTION pgt_meta.check_promotion();
 `
 	if _, err := conn.Exec(ctx, ddl); err != nil {
 		return fmt.Errorf("ensure pgt_meta schema: %w", err)
@@ -172,7 +246,7 @@ CREATE TABLE IF NOT EXISTS pgt_meta.batch_log (
 }
 
 // GetOrCreateJob inserts a new migration job or loads the existing one, verifying plan_sha256 equality.
-func GetOrCreateJob(ctx context.Context, pool *pgxpool.Pool, job JobRecord) (*JobRecord, error) {
+func GetOrCreateJob(ctx context.Context, pool pgx.Tx, job JobRecord) (*JobRecord, error) {
 	jobUUID := NormalizeJobUUID(job.JobID)
 	state := job.State
 	if state == "" {
@@ -246,7 +320,7 @@ ON CONFLICT (job_id) DO NOTHING
 }
 
 // GetJob loads a JobRecord by jobID from pgt_meta.migration_job.
-func GetJob(ctx context.Context, pool *pgxpool.Pool, jobID string) (*JobRecord, error) {
+func GetJob(ctx context.Context, pool Queryer, jobID string) (*JobRecord, error) {
 	jobUUID := NormalizeJobUUID(jobID)
 	const query = `
 SELECT job_id::text, plan_sha256, source_uri, target_graph, shadow_graph, storage_schema::text,
@@ -257,15 +331,14 @@ WHERE job_id = $1::uuid
 	return scanJobRow(pool.QueryRow(ctx, query, jobUUID))
 }
 
-// GetJobByTargetGraph loads the most recently updated JobRecord for targetGraph.
+// GetJobByTargetGraph loads the unique JobRecord for targetGraph.
 func GetJobByTargetGraph(ctx context.Context, pool *pgxpool.Pool, targetGraph string) (*JobRecord, error) {
 	const query = `
 SELECT job_id::text, plan_sha256, source_uri, target_graph, shadow_graph, storage_schema::text,
        state, last_node_batch, last_node_cursor, last_edge_batch, last_edge_cursor, updated_at
 FROM pgt_meta.migration_job
 WHERE target_graph = $1
-ORDER BY updated_at DESC
-LIMIT 1
+AND (SELECT count(*) FROM pgt_meta.migration_job WHERE target_graph=$1)=1
 `
 	return scanJobRow(pool.QueryRow(ctx, query, targetGraph))
 }
@@ -316,13 +389,16 @@ func UpdateJobState(ctx context.Context, tx DBExec, jobID string, state string) 
 UPDATE pgt_meta.migration_job
 SET state = $2, updated_at = clock_timestamp()
 WHERE job_id = $1::uuid
+  AND (state,$2::text) IN (('PREFLIGHTED','STAGE_NODES'),('STAGE_NODES','FINALIZE_NODES'),
+      ('FINALIZE_NODES','STAGE_EDGES'),('STAGE_EDGES','FINALIZE_GRAPH'))
+  AND EXISTS(SELECT 1 FROM pgt_meta.graph_owner WHERE job_id=$1 AND epoch=$3)
 `
-	tag, err := tx.Exec(ctx, sql, jobUUID, state)
+	tag, err := tx.Exec(ctx, sql, jobUUID, state, Epoch(ctx))
 	if err != nil {
 		return fmt.Errorf("update job %s state to %s: %w", jobUUID, state, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("update job %s state to %s: job not found", jobUUID, state)
+		return fmt.Errorf("update job %s state to %s: invalid transition or stale epoch", jobUUID, state)
 	}
 	return nil
 }
@@ -447,9 +523,9 @@ SET last_node_batch = $2,
     state = $4,
     updated_at = clock_timestamp()
 WHERE job_id = $1::uuid
-  AND last_node_batch < $2
+  AND state=$4 AND last_node_batch < $2 AND EXISTS(SELECT 1 FROM pgt_meta.graph_owner WHERE job_id=$1 AND epoch=$5)
 `
-		if _, err := pool.Exec(ctx, updateNodeJobSQL, jobUUID, contiguousSeq, string(hiJSON), nextState); err != nil {
+		if _, err := pool.Exec(ctx, updateNodeJobSQL, jobUUID, contiguousSeq, string(hiJSON), nextState, Epoch(ctx)); err != nil {
 			return fmt.Errorf("advance migration_job node watermark to %d: %w", contiguousSeq, err)
 		}
 		return nil
@@ -461,9 +537,9 @@ SET last_edge_batch = $2,
     state = $4,
     updated_at = clock_timestamp()
 WHERE job_id = $1::uuid
-  AND last_edge_batch < $2
+  AND state=$4 AND last_edge_batch < $2 AND EXISTS(SELECT 1 FROM pgt_meta.graph_owner WHERE job_id=$1 AND epoch=$5)
 `
-	if _, err := pool.Exec(ctx, updateEdgeJobSQL, jobUUID, contiguousSeq, string(hiJSON), nextState); err != nil {
+	if _, err := pool.Exec(ctx, updateEdgeJobSQL, jobUUID, contiguousSeq, string(hiJSON), nextState, Epoch(ctx)); err != nil {
 		return fmt.Errorf("advance migration_job edge watermark to %d: %w", contiguousSeq, err)
 	}
 	return nil

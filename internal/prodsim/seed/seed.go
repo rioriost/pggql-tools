@@ -152,7 +152,7 @@ func SeedPostgresSchema(ctx context.Context, dsn, schemaName, fixtureDir string)
 			}
 			defer conn.Release()
 
-			_, _ = conn.Exec(gctx, `SET maintenance_work_mem = '4GB'; SET work_mem = '512MB'; SET synchronous_commit = off; SET jit = off;`)
+			_, _ = conn.Exec(gctx, `SET synchronous_commit = off; SET jit = off;`)
 
 			tblIdent := pgx.Identifier{schemaName, spec.Label}.Sanitize()
 			ddl := fmt.Sprintf(`
@@ -210,7 +210,7 @@ CREATE UNLOGGED TABLE %s (
 			}
 			defer conn.Release()
 
-			_, _ = conn.Exec(gctx, `SET maintenance_work_mem = '4GB'; SET work_mem = '512MB'; SET synchronous_commit = off; SET jit = off;`)
+			_, _ = conn.Exec(gctx, `SET synchronous_commit = off; SET jit = off;`)
 
 			tblIdent := pgx.Identifier{schemaName, spec.Type}.Sanitize()
 			ddl := fmt.Sprintf(`
@@ -520,7 +520,7 @@ func SeedAGE(ctx context.Context, dsn, graphName, fixtureDir string) error {
 			}
 			defer wConn.Release()
 
-			if _, err := wConn.Exec(gctx, `LOAD 'age'; SET search_path = ag_catalog, "$user", public; SET maintenance_work_mem = '4GB'; SET work_mem = '512MB'; SET synchronous_commit = off; SET jit = off;`); err != nil {
+			if _, err := wConn.Exec(gctx, `LOAD 'age'; SET search_path = ag_catalog, "$user", public; SET synchronous_commit = off; SET jit = off;`); err != nil {
 				return fmt.Errorf("init age worker session (%s): %w", spec.Label, err)
 			}
 			if _, err := wConn.Exec(gctx, `DROP TABLE IF EXISTS pg_temp._age_vertex_stage; CREATE TEMP TABLE _age_vertex_stage (source_key bigint NOT NULL, props_text text NOT NULL);`); err != nil {
@@ -578,7 +578,7 @@ FROM _age_vertex_stage`, tblIdent)
 			}
 			defer wConn.Release()
 
-			if _, err := wConn.Exec(gctx, `LOAD 'age'; SET search_path = ag_catalog, "$user", public; SET maintenance_work_mem = '4GB'; SET work_mem = '512MB'; SET synchronous_commit = off; SET jit = off;`); err != nil {
+			if _, err := wConn.Exec(gctx, `LOAD 'age'; SET search_path = ag_catalog, "$user", public; SET synchronous_commit = off; SET jit = off;`); err != nil {
 				return fmt.Errorf("init age worker session (%s): %w", spec.Type, err)
 			}
 			if _, err := wConn.Exec(gctx, `DROP TABLE IF EXISTS pg_temp._age_edge_stage; CREATE TEMP TABLE _age_edge_stage (source_key bigint NOT NULL, start_key bigint NOT NULL, end_key bigint NOT NULL, props_text text NOT NULL);`); err != nil {
@@ -889,189 +889,98 @@ func SeedNeo4j(ctx context.Context, uri, user, pass, database, fixtureDir string
 			defer func() { _ = session.Close(ctx) }()
 		}
 
-	// Delete any existing vertices/edges in bounded batches.
-	for {
-		res, err := session.Run(ctx, `MATCH (n) WITH n LIMIT 10000 DETACH DELETE n RETURN count(*) AS deleted`, nil)
-		if err != nil {
-			return fmt.Errorf("clear existing neo4j graph: %w", err)
-		}
-		var deleted int64
-		if res.Next(ctx) {
-			if v, ok := res.Record().Get("deleted"); ok {
-				if n, ok := v.(int64); ok {
-					deleted = n
+		// Delete any existing vertices/edges in bounded batches.
+		for {
+			res, err := session.Run(ctx, `MATCH (n) WITH n LIMIT 10000 DETACH DELETE n RETURN count(*) AS deleted`, nil)
+			if err != nil {
+				return fmt.Errorf("clear existing neo4j graph: %w", err)
+			}
+			var deleted int64
+			if res.Next(ctx) {
+				if v, ok := res.Record().Get("deleted"); ok {
+					if n, ok := v.(int64); ok {
+						deleted = n
+					}
 				}
 			}
-		}
-		if err := res.Err(); err != nil {
-			return fmt.Errorf("clear existing neo4j graph: %w", err)
-		}
-		if deleted == 0 {
-			break
-		}
-	}
-
-	// Drop any pre-existing source_key indexes before bulk vertex/edge load so inserts don't pay synchronous index maintenance.
-	for _, spec := range manifest.Plan.VertexSpecs {
-		dropCypher := fmt.Sprintf("DROP INDEX idx_%s_source_key IF EXISTS", strings.ToLower(spec.Label))
-		if res, err := session.Run(ctx, dropCypher, nil); err == nil {
-			_, _ = res.Consume(ctx)
-		}
-	}
-	for _, spec := range manifest.Plan.EdgeSpecs {
-		dropCypher := fmt.Sprintf("DROP INDEX idx_%s_source_key IF EXISTS", strings.ToLower(spec.Type))
-		if res, err := session.Run(ctx, dropCypher, nil); err == nil {
-			_, _ = res.Consume(ctx)
-		}
-	}
-
-	runCypherWithRetry := func(sess neo4j.SessionWithContext, cypher string, params map[string]any) error {
-		var lastErr error
-		for attempt := 0; attempt < 6; attempt++ {
-			res, err := sess.Run(ctx, cypher, params)
-			if err == nil {
-				_, err = res.Consume(ctx)
+			if err := res.Err(); err != nil {
+				return fmt.Errorf("clear existing neo4j graph: %w", err)
 			}
-			if err == nil {
-				return nil
-			}
-			lastErr = err
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Duration(100*(attempt+1)) * time.Millisecond):
+			if deleted == 0 {
+				break
 			}
 		}
-		return lastErr
-	}
 
-	// Load vertices in parallel across labels (no indexes exist yet, so zero index lock contention).
-	vGroup, vCtx := errgroup.WithContext(ctx)
-	vGroup.SetLimit(4)
-	for _, spec := range manifest.Plan.VertexSpecs {
-		spec := spec
-		vGroup.Go(func() error {
-			vSess := driver.NewSession(vCtx, neo4j.SessionConfig{
-				DatabaseName: dbName,
-				AccessMode:   neo4j.AccessModeWrite,
-			})
-			defer func() { _ = vSess.Close(vCtx) }()
+		// Drop any pre-existing source_key indexes before bulk vertex/edge load so inserts don't pay synchronous index maintenance.
+		for _, spec := range manifest.Plan.VertexSpecs {
+			dropCypher := fmt.Sprintf("DROP INDEX idx_%s_source_key IF EXISTS", strings.ToLower(spec.Label))
+			if res, err := session.Run(ctx, dropCypher, nil); err == nil {
+				_, _ = res.Consume(ctx)
+			}
+		}
+		for _, spec := range manifest.Plan.EdgeSpecs {
+			dropCypher := fmt.Sprintf("DROP INDEX idx_%s_source_key IF EXISTS", strings.ToLower(spec.Type))
+			if res, err := session.Run(ctx, dropCypher, nil); err == nil {
+				_, _ = res.Consume(ctx)
+			}
+		}
 
-			cypher := fmt.Sprintf("UNWIND $rows AS row CREATE (n:`%s`) SET n = row.props", spec.Label)
-			rowsBatch := make([]map[string]any, 0, batchSize)
-			flush := func() error {
-				if len(rowsBatch) == 0 {
+		runCypherWithRetry := func(sess neo4j.SessionWithContext, cypher string, params map[string]any) error {
+			var lastErr error
+			for attempt := 0; attempt < 6; attempt++ {
+				res, err := sess.Run(ctx, cypher, params)
+				if err == nil {
+					_, err = res.Consume(ctx)
+				}
+				if err == nil {
 					return nil
 				}
-				if err := runCypherWithRetry(vSess, cypher, map[string]any{"rows": rowsBatch}); err != nil {
-					return fmt.Errorf("insert neo4j vertex batch for %s: %w", spec.Label, err)
-				}
-				rowsBatch = rowsBatch[:0]
-				return nil
-			}
-
-			for _, fileEntry := range manifest.Files {
-				if fileEntry.Kind != "node" || fileEntry.Name != spec.Label || fileEntry.Rows == 0 {
-					continue
-				}
-				fullPath := filepath.Join(baseDir, filepath.FromSlash(fileEntry.Path))
-				if err := streamCSVRows(fullPath, func(row []string) error {
-					props, err := buildNeo4jVertexProps(row)
-					if err != nil {
-						return err
-					}
-					rowsBatch = append(rowsBatch, map[string]any{"props": props})
-					if len(rowsBatch) >= batchSize {
-						return flush()
-					}
-					return nil
-				}); err != nil {
-					return err
+				lastErr = err
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(time.Duration(100*(attempt+1)) * time.Millisecond):
 				}
 			}
-			return flush()
-		})
-	}
-	if err := vGroup.Wait(); err != nil {
-		return err
-	}
-
-	// Build vertex source_key indexes now that all vertices are loaded, and wait for them to come online before edge loading.
-	for _, spec := range manifest.Plan.VertexSpecs {
-		idxCypher := fmt.Sprintf("CREATE INDEX idx_%s_source_key IF NOT EXISTS FOR (n:`%s`) ON (n.source_key)", strings.ToLower(spec.Label), spec.Label)
-		res, err := session.Run(ctx, idxCypher, nil)
-		if err != nil {
-			return fmt.Errorf("create neo4j vertex index on %s(source_key): %w", spec.Label, err)
+			return lastErr
 		}
-		_, _ = res.Consume(ctx)
-	}
-	if res, err := session.Run(ctx, "CALL db.awaitIndexes(600)", nil); err == nil {
-		_, _ = res.Consume(ctx)
-	}
 
-	// Group edge specs into vertex-label-disjoint waves so concurrent edge types never lock the same vertex label.
-	var edgeWaves [][]fixture.EdgeSpec
-	remaining := make([]fixture.EdgeSpec, len(manifest.Plan.EdgeSpecs))
-	copy(remaining, manifest.Plan.EdgeSpecs)
-	for len(remaining) > 0 {
-		usedLabels := make(map[string]bool)
-		var wave []fixture.EdgeSpec
-		var nextRemaining []fixture.EdgeSpec
-		for _, spec := range remaining {
-			if !usedLabels[spec.Start] && !usedLabels[spec.End] {
-				usedLabels[spec.Start] = true
-				usedLabels[spec.End] = true
-				wave = append(wave, spec)
-			} else {
-				nextRemaining = append(nextRemaining, spec)
-			}
-		}
-		edgeWaves = append(edgeWaves, wave)
-		remaining = nextRemaining
-	}
-
-	for _, wave := range edgeWaves {
-		eGroup, eCtx := errgroup.WithContext(ctx)
-		for _, spec := range wave {
+		// Load vertices in parallel across labels (no indexes exist yet, so zero index lock contention).
+		vGroup, vCtx := errgroup.WithContext(ctx)
+		vGroup.SetLimit(4)
+		for _, spec := range manifest.Plan.VertexSpecs {
 			spec := spec
-			eGroup.Go(func() error {
-				eSess := driver.NewSession(eCtx, neo4j.SessionConfig{
+			vGroup.Go(func() error {
+				vSess := driver.NewSession(vCtx, neo4j.SessionConfig{
 					DatabaseName: dbName,
 					AccessMode:   neo4j.AccessModeWrite,
 				})
-				defer func() { _ = eSess.Close(eCtx) }()
+				defer func() { _ = vSess.Close(vCtx) }()
 
-				cypher := fmt.Sprintf(
-					"UNWIND $rows AS row MATCH (a:`%s` {source_key: row.start_key}) MATCH (b:`%s` {source_key: row.end_key}) CREATE (a)-[r:`%s`]->(b) SET r = row.props",
-					spec.Start, spec.End, spec.Type,
-				)
+				cypher := fmt.Sprintf("UNWIND $rows AS row CREATE (n:`%s`) SET n = row.props", spec.Label)
 				rowsBatch := make([]map[string]any, 0, batchSize)
 				flush := func() error {
 					if len(rowsBatch) == 0 {
 						return nil
 					}
-					if err := runCypherWithRetry(eSess, cypher, map[string]any{"rows": rowsBatch}); err != nil {
-						return fmt.Errorf("insert neo4j edge batch for %s: %w", spec.Type, err)
+					if err := runCypherWithRetry(vSess, cypher, map[string]any{"rows": rowsBatch}); err != nil {
+						return fmt.Errorf("insert neo4j vertex batch for %s: %w", spec.Label, err)
 					}
 					rowsBatch = rowsBatch[:0]
 					return nil
 				}
 
 				for _, fileEntry := range manifest.Files {
-					if fileEntry.Kind != "edge" || fileEntry.Name != spec.Type || fileEntry.Rows == 0 {
+					if fileEntry.Kind != "node" || fileEntry.Name != spec.Label || fileEntry.Rows == 0 {
 						continue
 					}
 					fullPath := filepath.Join(baseDir, filepath.FromSlash(fileEntry.Path))
 					if err := streamCSVRows(fullPath, func(row []string) error {
-						startKey, endKey, props, err := buildNeo4jEdgeProps(row)
+						props, err := buildNeo4jVertexProps(row)
 						if err != nil {
 							return err
 						}
-						rowsBatch = append(rowsBatch, map[string]any{
-							"start_key": startKey,
-							"end_key":   endKey,
-							"props":     props,
-						})
+						rowsBatch = append(rowsBatch, map[string]any{"props": props})
 						if len(rowsBatch) >= batchSize {
 							return flush()
 						}
@@ -1083,23 +992,114 @@ func SeedNeo4j(ctx context.Context, uri, user, pass, database, fixtureDir string
 				return flush()
 			})
 		}
-		if err := eGroup.Wait(); err != nil {
+		if err := vGroup.Wait(); err != nil {
 			return err
 		}
-	}
 
-	// Build relationship source_key indexes after all edges are loaded and wait for them to come online.
-	for _, spec := range manifest.Plan.EdgeSpecs {
-		idxCypher := fmt.Sprintf("CREATE INDEX idx_%s_source_key IF NOT EXISTS FOR ()-[r:`%s`]-() ON (r.source_key)", strings.ToLower(spec.Type), spec.Type)
-		if res, err := session.Run(ctx, idxCypher, nil); err == nil {
+		// Build vertex source_key indexes now that all vertices are loaded, and wait for them to come online before edge loading.
+		for _, spec := range manifest.Plan.VertexSpecs {
+			idxCypher := fmt.Sprintf("CREATE INDEX idx_%s_source_key IF NOT EXISTS FOR (n:`%s`) ON (n.source_key)", strings.ToLower(spec.Label), spec.Label)
+			res, err := session.Run(ctx, idxCypher, nil)
+			if err != nil {
+				return fmt.Errorf("create neo4j vertex index on %s(source_key): %w", spec.Label, err)
+			}
 			_, _ = res.Consume(ctx)
 		}
-	}
-	if res, err := session.Run(ctx, "CALL db.awaitIndexes(3600)", nil); err == nil {
-		_, _ = res.Consume(ctx)
-	}
+		if res, err := session.Run(ctx, "CALL db.awaitIndexes(600)", nil); err == nil {
+			_, _ = res.Consume(ctx)
+		}
 
-	return nil
+		// Group edge specs into vertex-label-disjoint waves so concurrent edge types never lock the same vertex label.
+		var edgeWaves [][]fixture.EdgeSpec
+		remaining := make([]fixture.EdgeSpec, len(manifest.Plan.EdgeSpecs))
+		copy(remaining, manifest.Plan.EdgeSpecs)
+		for len(remaining) > 0 {
+			usedLabels := make(map[string]bool)
+			var wave []fixture.EdgeSpec
+			var nextRemaining []fixture.EdgeSpec
+			for _, spec := range remaining {
+				if !usedLabels[spec.Start] && !usedLabels[spec.End] {
+					usedLabels[spec.Start] = true
+					usedLabels[spec.End] = true
+					wave = append(wave, spec)
+				} else {
+					nextRemaining = append(nextRemaining, spec)
+				}
+			}
+			edgeWaves = append(edgeWaves, wave)
+			remaining = nextRemaining
+		}
+
+		for _, wave := range edgeWaves {
+			eGroup, eCtx := errgroup.WithContext(ctx)
+			for _, spec := range wave {
+				spec := spec
+				eGroup.Go(func() error {
+					eSess := driver.NewSession(eCtx, neo4j.SessionConfig{
+						DatabaseName: dbName,
+						AccessMode:   neo4j.AccessModeWrite,
+					})
+					defer func() { _ = eSess.Close(eCtx) }()
+
+					cypher := fmt.Sprintf(
+						"UNWIND $rows AS row MATCH (a:`%s` {source_key: row.start_key}) MATCH (b:`%s` {source_key: row.end_key}) CREATE (a)-[r:`%s`]->(b) SET r = row.props",
+						spec.Start, spec.End, spec.Type,
+					)
+					rowsBatch := make([]map[string]any, 0, batchSize)
+					flush := func() error {
+						if len(rowsBatch) == 0 {
+							return nil
+						}
+						if err := runCypherWithRetry(eSess, cypher, map[string]any{"rows": rowsBatch}); err != nil {
+							return fmt.Errorf("insert neo4j edge batch for %s: %w", spec.Type, err)
+						}
+						rowsBatch = rowsBatch[:0]
+						return nil
+					}
+
+					for _, fileEntry := range manifest.Files {
+						if fileEntry.Kind != "edge" || fileEntry.Name != spec.Type || fileEntry.Rows == 0 {
+							continue
+						}
+						fullPath := filepath.Join(baseDir, filepath.FromSlash(fileEntry.Path))
+						if err := streamCSVRows(fullPath, func(row []string) error {
+							startKey, endKey, props, err := buildNeo4jEdgeProps(row)
+							if err != nil {
+								return err
+							}
+							rowsBatch = append(rowsBatch, map[string]any{
+								"start_key": startKey,
+								"end_key":   endKey,
+								"props":     props,
+							})
+							if len(rowsBatch) >= batchSize {
+								return flush()
+							}
+							return nil
+						}); err != nil {
+							return err
+						}
+					}
+					return flush()
+				})
+			}
+			if err := eGroup.Wait(); err != nil {
+				return err
+			}
+		}
+
+		// Build relationship source_key indexes after all edges are loaded and wait for them to come online.
+		for _, spec := range manifest.Plan.EdgeSpecs {
+			idxCypher := fmt.Sprintf("CREATE INDEX idx_%s_source_key IF NOT EXISTS FOR ()-[r:`%s`]-() ON (r.source_key)", strings.ToLower(spec.Type), spec.Type)
+			if res, err := session.Run(ctx, idxCypher, nil); err == nil {
+				_, _ = res.Consume(ctx)
+			}
+		}
+		if res, err := session.Run(ctx, "CALL db.awaitIndexes(3600)", nil); err == nil {
+			_, _ = res.Consume(ctx)
+		}
+
+		return nil
 	})
 }
 
@@ -1744,110 +1744,110 @@ func SeedCosmos(ctx context.Context, endpoint, key, database, container, mode, f
 			}()
 		}
 
-	sendBatch := func(pk string, docs [][]byte) error {
-		if len(docs) == 0 {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			if firstWorkerErr != nil {
-				return firstWorkerErr
-			}
-			return ctx.Err()
-		case workCh <- cosmosBatch{pk: pk, docs: docs}:
-			return nil
-		}
-	}
-
-	prodGroup, prodCtx := errgroup.WithContext(ctx)
-	prodGroup.SetLimit(max(8, runtime.GOMAXPROCS(0)))
-	for _, fileEntry := range manifest.Files {
-		if fileEntry.Rows == 0 {
-			continue
-		}
-		fe := fileEntry
-		prodGroup.Go(func() error {
-			localPendingByPK := make(map[string][][]byte, DefaultCosmosPartitionBuckets)
-			localBytesByPK := make(map[string]int, DefaultCosmosPartitionBuckets)
-			enqueueLocal := func(pk string, body []byte) error {
-				cur := localPendingByPK[pk]
-				curBytes := localBytesByPK[pk]
-				if len(cur) > 0 && (len(cur) >= maxBatchDocs || curBytes+len(body) > maxBatchBytes) {
-					if err := sendBatch(pk, cur); err != nil {
-						return err
-					}
-					cur = nil
-					curBytes = 0
-				}
-				if cur == nil {
-					cur = make([][]byte, 0, maxBatchDocs)
-				}
-				localPendingByPK[pk] = append(cur, body)
-				localBytesByPK[pk] = curBytes + len(body)
+		sendBatch := func(pk string, docs [][]byte) error {
+			if len(docs) == 0 {
 				return nil
 			}
-			fullPath := filepath.Join(baseDir, filepath.FromSlash(fe.Path))
-			var edgeSpec fixture.EdgeSpec
-			if fe.Kind == "edge" {
-				var ok bool
-				edgeSpec, ok = edgesByType[fe.Name]
-				if !ok {
-					return fmt.Errorf("unknown edge type %q in manifest", fe.Name)
+			select {
+			case <-ctx.Done():
+				if firstWorkerErr != nil {
+					return firstWorkerErr
 				}
+				return ctx.Err()
+			case workCh <- cosmosBatch{pk: pk, docs: docs}:
+				return nil
 			}
-			if err := streamCSVRows(fullPath, func(row []string) error {
-				if err := prodCtx.Err(); err != nil {
-					return err
-				}
-				var (
-					pk   string
-					body []byte
-					err  error
-				)
-				if fe.Kind == "node" {
-					if normMode == "gremlin" {
-						pk, body, err = BuildCosmosGremlinVertexDoc(fe.Name, row)
-					} else {
-						pk, body, err = BuildCosmosNoSQLVertexDoc(fe.Name, row)
-					}
-				} else {
-					if normMode == "gremlin" {
-						pk, body, err = BuildCosmosGremlinEdgeDoc(edgeSpec, verticesByLabel, row)
-					} else {
-						pk, body, err = BuildCosmosNoSQLEdgeDoc(fe.Name, row)
-					}
-				}
-				if err != nil {
-					return err
-				}
-				return enqueueLocal(pk, body)
-			}); err != nil {
-				return err
+		}
+
+		prodGroup, prodCtx := errgroup.WithContext(ctx)
+		prodGroup.SetLimit(max(8, runtime.GOMAXPROCS(0)))
+		for _, fileEntry := range manifest.Files {
+			if fileEntry.Rows == 0 {
+				continue
 			}
-			for pk, docs := range localPendingByPK {
-				if len(docs) > 0 {
-					if err := sendBatch(pk, docs); err != nil {
+			fe := fileEntry
+			prodGroup.Go(func() error {
+				localPendingByPK := make(map[string][][]byte, DefaultCosmosPartitionBuckets)
+				localBytesByPK := make(map[string]int, DefaultCosmosPartitionBuckets)
+				enqueueLocal := func(pk string, body []byte) error {
+					cur := localPendingByPK[pk]
+					curBytes := localBytesByPK[pk]
+					if len(cur) > 0 && (len(cur) >= maxBatchDocs || curBytes+len(body) > maxBatchBytes) {
+						if err := sendBatch(pk, cur); err != nil {
+							return err
+						}
+						cur = nil
+						curBytes = 0
+					}
+					if cur == nil {
+						cur = make([][]byte, 0, maxBatchDocs)
+					}
+					localPendingByPK[pk] = append(cur, body)
+					localBytesByPK[pk] = curBytes + len(body)
+					return nil
+				}
+				fullPath := filepath.Join(baseDir, filepath.FromSlash(fe.Path))
+				var edgeSpec fixture.EdgeSpec
+				if fe.Kind == "edge" {
+					var ok bool
+					edgeSpec, ok = edgesByType[fe.Name]
+					if !ok {
+						return fmt.Errorf("unknown edge type %q in manifest", fe.Name)
+					}
+				}
+				if err := streamCSVRows(fullPath, func(row []string) error {
+					if err := prodCtx.Err(); err != nil {
 						return err
 					}
+					var (
+						pk   string
+						body []byte
+						err  error
+					)
+					if fe.Kind == "node" {
+						if normMode == "gremlin" {
+							pk, body, err = BuildCosmosGremlinVertexDoc(fe.Name, row)
+						} else {
+							pk, body, err = BuildCosmosNoSQLVertexDoc(fe.Name, row)
+						}
+					} else {
+						if normMode == "gremlin" {
+							pk, body, err = BuildCosmosGremlinEdgeDoc(edgeSpec, verticesByLabel, row)
+						} else {
+							pk, body, err = BuildCosmosNoSQLEdgeDoc(fe.Name, row)
+						}
+					}
+					if err != nil {
+						return err
+					}
+					return enqueueLocal(pk, body)
+				}); err != nil {
+					return err
 				}
-			}
-			return nil
-		})
-	}
+				for pk, docs := range localPendingByPK {
+					if len(docs) > 0 {
+						if err := sendBatch(pk, docs); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			})
+		}
 
-	prodErr := prodGroup.Wait()
-	close(workCh)
-	wg.Wait()
-	if firstWorkerErr != nil {
-		return firstWorkerErr
-	}
-	if prodErr != nil {
-		return prodErr
-	}
-	if manifest.Plan.VertexTotal >= 1_000_000 {
-		_ = os.WriteFile(markerPath, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
-	}
-	return nil
+		prodErr := prodGroup.Wait()
+		close(workCh)
+		wg.Wait()
+		if firstWorkerErr != nil {
+			return firstWorkerErr
+		}
+		if prodErr != nil {
+			return prodErr
+		}
+		if manifest.Plan.VertexTotal >= 1_000_000 {
+			_ = os.WriteFile(markerPath, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
+		}
+		return nil
 	})
 }
 

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,11 +28,11 @@ import (
 )
 
 const (
-	defaultFetchRows    = 4096
-	pgParallelMinSpan   = 50000
-	pgParallelStep      = 100000
-	pgParallelWorkers   = 8
-	pgParallelWindow    = 16
+	defaultFetchRows  = 4096
+	pgParallelMinSpan = 50000
+	pgParallelStep    = 100000
+	pgParallelWorkers = 8
+	pgParallelWindow  = 16
 )
 
 var simpleTableRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$`)
@@ -255,7 +256,7 @@ func (r *Reader) Inspect(ctx context.Context) (*source.Inspection, error) {
 	}
 
 	return &source.Inspection{
-		Kind:                "postgres",
+		Kind: "postgres", ExactCounts: true,
 		Dataset:             r.dataset,
 		SnapshotFingerprint: hex.EncodeToString(hasher.Sum(nil)),
 		EstimatedNodes:      totalNodes,
@@ -901,7 +902,7 @@ func (it *pgNodeIterator) Next(ctx context.Context) (model.NodeRecord, bool, err
 		}
 
 		it.rowNumber++
-		vals, err := it.rows.Values()
+		vals, err := valuesWithScale(it.rows)
 		if err != nil {
 			return model.NodeRecord{}, false, fmt.Errorf("read postgres node row[%d]: %w", it.rowNumber, err)
 		}
@@ -1104,7 +1105,7 @@ func fetchPGNodeRange(
 	}
 	out := make([]pgNodeEntry, 0, capHint)
 	for rows.Next() {
-		vals, err := rows.Values()
+		vals, err := valuesWithScale(rows)
 		if err != nil {
 			return nil, fmt.Errorf("read postgres node row in mapping[%d]: %w", fileIdx, err)
 		}
@@ -1309,7 +1310,7 @@ func (it *pgEdgeIterator) Next(ctx context.Context) (model.EdgeRecord, bool, err
 		}
 
 		it.rowNumber++
-		vals, err := it.rows.Values()
+		vals, err := valuesWithScale(it.rows)
 		if err != nil {
 			return model.EdgeRecord{}, false, fmt.Errorf("read postgres edge row[%d]: %w", it.rowNumber, err)
 		}
@@ -1510,7 +1511,7 @@ func fetchPGEdgeRange(
 	}
 	out := make([]pgEdgeEntry, 0, capHint)
 	for rows.Next() {
-		vals, err := rows.Values()
+		vals, err := valuesWithScale(rows)
 		if err != nil {
 			return nil, fmt.Errorf("read postgres edge row in mapping[%d]: %w", fileIdx, err)
 		}
@@ -1872,6 +1873,33 @@ func ConvertPostgresValue(raw any, typeOverride string) (model.Value, bool, erro
 		return model.Value{}, false, err
 	}
 	return coerced, true, nil
+}
+
+// pgx returns exponent zero for binary NUMERIC values with ndigits=0.
+// The original fractional scale is still present in the fourth uint16
+// of the PostgreSQL numeric header. Restore it before mapping or hashing.
+func valuesWithScale(rows pgx.Rows) ([]any, error) {
+	vals, err := rows.Values()
+	if err != nil {
+		return nil, err
+	}
+	for i, v := range vals {
+		num, ok := v.(pgtype.Numeric)
+		if !ok || !num.Valid || num.Int == nil || num.Int.Sign() != 0 {
+			continue
+		}
+		field := rows.FieldDescriptions()[i]
+		if field.Format != pgx.BinaryFormatCode || field.DataTypeOID != pgtype.NumericOID {
+			continue
+		}
+		raw := rows.RawValues()[i]
+		if len(raw) < 8 {
+			return nil, fmt.Errorf("truncated numeric header")
+		}
+		num.Exp = -int32(binary.BigEndian.Uint16(raw[6:8]))
+		vals[i] = num
+	}
+	return vals, nil
 }
 
 func formatPgNumeric(num pgtype.Numeric) (string, error) {

@@ -31,7 +31,10 @@ func OpenTargetPool(ctx context.Context, dsnEnv string, explicitDSN string) (*pg
 	if err != nil {
 		return nil, fmt.Errorf("parse target postgres config: %w", err)
 	}
-	if poolCfg.MaxConns < 24 {
+	if poolCfg.MaxConns < 3 {
+		return nil, fmt.Errorf("target pool requires at least 3 connections")
+	}
+	if poolCfg.MaxConns < 24 && !strings.Contains(dsn, "pool_max_conns") {
 		poolCfg.MaxConns = 24
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
@@ -105,20 +108,18 @@ func ExecuteVerify(ctx context.Context, cfg *config.JobConfig, planDoc *config.P
 	}
 	defer pool.Close()
 
-	reader, err := factory.OpenReader(ctx, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("open source reader: %w", err)
-	}
-	defer func() { _ = reader.Close() }()
-
 	if strings.TrimSpace(jobID) == "" && planDoc != nil {
 		jobID = planDoc.PlanHash
 	}
-	return verify.Verify(ctx, pool, reader, cfg, jobID)
+	planHash := ""
+	if planDoc != nil {
+		planHash = planDoc.PlanHash
+	}
+	return verify.Verify(ctx, pool, nil, cfg, jobID, planHash)
 }
 
 // ExecutePublish publishes a VERIFIED shadow graph to the target graph name and optionally grants read privileges.
-func ExecutePublish(ctx context.Context, cfg *config.JobConfig, jobID string, appRole string, explicitDSN string) (*ledger.JobRecord, error) {
+func ExecutePublish(ctx context.Context, cfg *config.JobConfig, jobID string, appRole string, explicitDSN string, planHash string) (*ledger.JobRecord, error) {
 	dsnEnv := "PGGQL_TARGET_DSN"
 	if cfg != nil && cfg.Target.DSNEnv != "" {
 		dsnEnv = cfg.Target.DSNEnv
@@ -137,14 +138,9 @@ func ExecutePublish(ctx context.Context, cfg *config.JobConfig, jobID string, ap
 		jobID = rec.JobID
 	}
 
-	rec, err := pggql.PublishGraph(ctx, pool, jobID)
-	if err != nil {
-		return nil, err
+	graph := ""
+	if cfg != nil {
+		graph = cfg.Target.Graph
 	}
-	if strings.TrimSpace(appRole) != "" {
-		if err := pggql.GrantReadPrivileges(ctx, pool, rec.StorageSchema, appRole); err != nil {
-			return nil, err
-		}
-	}
-	return rec, nil
+	return pggql.PublishGraph(ctx, pool, jobID, appRole, graph, planHash)
 }

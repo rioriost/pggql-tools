@@ -4,7 +4,7 @@
   Contracts covered:
     - MIG-01: Scalar domain, wire tags 0x11..0x15, INT32_MIN (-2147483648) boundary
               promotion to GQL_PROPERTY_EXACT (decimal value 0), and pack/unpack round-trip.
-    - MIG-02: Source Key domain (int64, str, bytes, composite), tag-prefixed length-prefixed
+    - MIG-02: Source Key domain (scoped int64, UTF-8, GraphID), tag-prefixed length-prefixed
               encoding injectivity (encodeKey_injective), IdMap bijection, and edge endpoint
               preservation under mapEdge.
     - MIG-03: Idempotent batch application (applyBatch) with committed batch set B
@@ -17,92 +17,69 @@ namespace PggqlTools.Formal
 ## Part 1: MIG-02 Key Encoding & Injectivity
 -/
 
-/-- Canonical source key domain across all 5 connectors (Neo4j, CSV, PostgreSQL, AGE, Cosmos DB). -/
-inductive Key : Type where
-  | int64     : Int → Key
-  | str       : String → Key
-  | bytes     : List UInt8 → Key
-  | composite : List Key → Key
+/-- Abstract typed fields of key format 1. The byte serializer is tested separately. -/
+inductive Kind where | node | edge deriving Repr
+
+local instance : Repr Int64 where
+  reprPrec i n := reprPrec i.toInt n
+
+inductive Payload where
+  | int64 : Int64 → Payload
+  | str : String → Payload
+  | graphID : Int64 → Payload
   deriving Repr
 
-/-- Normative KeyKind tag bytes (0x01 .. 0x04). -/
-def keyTagInt64     : UInt8 := 0x01
-def keyTagStr       : UInt8 := 0x02
-def keyTagBytes     : UInt8 := 0x03
-def keyTagComposite : UInt8 := 0x04
-
-/--
-  Self-delimiting wire representation of a canonical key.
-  Each constructor carries its normative 1-byte tag prefix (`0x01..0x04`),
-  explicit payload length where variable-sized, and typed payload.
--/
-inductive EncodedKey : Type where
-  | mkInt64     : UInt8 → Int → EncodedKey
-  | mkStr       : UInt8 → Nat → String → EncodedKey
-  | mkBytes     : UInt8 → Nat → List UInt8 → EncodedKey
-  | mkComposite : UInt8 → Nat → List EncodedKey → EncodedKey
+structure Key where
+  kind : Kind
+  scope : String
+  payload : Payload
   deriving Repr
 
-mutual
-  /-- Encode a `Key` with its `KeyKind` tag prefix (`0x01..0x04`) and explicit length prefix. -/
-  def encodeKey : Key → EncodedKey
-    | .int64 v      => .mkInt64 keyTagInt64 v
-    | .str s        => .mkStr keyTagStr s.utf8ByteSize s
-    | .bytes bs     => .mkBytes keyTagBytes bs.length bs
-    | .composite ks => .mkComposite keyTagComposite ks.length (encodeKeyList ks)
+def tag : Payload → UInt8
+  | .int64 _ => 1
+  | .str _ => 2
+  | .graphID _ => 3
 
-  def encodeKeyList : List Key → List EncodedKey
-    | []      => []
-    | k :: ks => encodeKey k :: encodeKeyList ks
-end
+def payloadSize : Payload → Nat
+  | .str s => s.utf8ByteSize
+  | _ => 8
 
-mutual
-  /-- Decode an `EncodedKey` back to `Key`, validating the tag byte (`0x01..0x04`). -/
-  def decodeKey : EncodedKey → Option Key
-    | .mkInt64 tag v =>
-        if tag == keyTagInt64 then some (.int64 v) else none
-    | .mkStr tag _ s =>
-        if tag == keyTagStr then some (.str s) else none
-    | .mkBytes tag _ bs =>
-        if tag == keyTagBytes then some (.bytes bs) else none
-    | .mkComposite tag _ eks =>
-        if tag == keyTagComposite then
-          match decodeKeyList eks with
-          | some ks => some (.composite ks)
-          | none    => none
-        else none
+structure EncodedKey where
+  kind : Kind
+  scopeSize : Nat
+  scope : String
+  typeTag : UInt8
+  size : Nat
+  value : Payload
 
-  def decodeKeyList : List EncodedKey → Option (List Key)
-    | []        => some []
-    | ek :: eks =>
-        match decodeKey ek, decodeKeyList eks with
-        | some k, some ks => some (k :: ks)
-        | _, _            => none
-end
+def encodeKey (k : Key) : EncodedKey :=
+  ⟨k.kind, k.scope.utf8ByteSize, k.scope, tag k.payload, payloadSize k.payload, k.payload⟩
 
-mutual
-  theorem decodeKey_encodeKey (k : Key) : decodeKey (encodeKey k) = some k := by
-    cases k with
-    | int64 v =>
-        simp [encodeKey, decodeKey, keyTagInt64]
-    | str s =>
-        simp [encodeKey, decodeKey, keyTagStr]
-    | bytes bs =>
-        simp [encodeKey, decodeKey, keyTagBytes]
-    | composite ks =>
-        have hList := decodeKeyList_encodeKeyList ks
-        simp [encodeKey, decodeKey, keyTagComposite, hList]
+def decodeKey (k : EncodedKey) : Option Key :=
+  if k.scopeSize = k.scope.utf8ByteSize ∧ k.typeTag = tag k.value ∧ k.size = payloadSize k.value
+  then some ⟨k.kind, k.scope, k.value⟩ else none
 
-  theorem decodeKeyList_encodeKeyList (ks : List Key) :
-      decodeKeyList (encodeKeyList ks) = some ks := by
-    cases ks with
-    | nil =>
-        simp [encodeKeyList, decodeKeyList]
-    | cons k rest =>
-        have hk := decodeKey_encodeKey k
-        have hRest := decodeKeyList_encodeKeyList rest
-        simp [encodeKeyList, decodeKeyList, hk, hRest]
-end
+theorem decodeKey_encodeKey (k : Key) : decodeKey (encodeKey k) = some k := by
+  simp [decodeKey, encodeKey]
+
+def bigEndian (n bytes : Nat) : List UInt8 :=
+  ((List.range bytes).reverse).map (fun i => UInt8.ofNat (n / 256 ^ i))
+
+def keyBytes (k : Key) : List UInt8 :=
+  let e := encodeKey k
+  let kind : UInt8 := match e.kind with | .node => 0x6e | .edge => 0x65
+  [1, kind] ++ bigEndian e.scopeSize 2 ++ e.scope.toUTF8.data.toList ++ [e.typeTag] ++
+    match e.value with
+    | .str s => bigEndian e.size 4 ++ s.toUTF8.data.toList
+    | .int64 i | .graphID i => bigEndian i.toUInt64.toNat 8
+
+-- Same wire vectors as internal/model/model_test.go.
+example : keyBytes ⟨.node, "a", .int64 (-1)⟩ =
+    [1,110,0,1,97,1,255,255,255,255,255,255,255,255] := by native_decide
+example : keyBytes ⟨.edge, "", .str "猫"⟩ =
+    [1,101,0,0,2,0,0,0,3,231,140,171] := by native_decide
+example : keyBytes ⟨.node, "", .graphID 7⟩ =
+    [1,110,0,0,3,0,0,0,0,0,0,0,7] := by native_decide
 
 /--
   MIG-02 Key Encoding Injectivity Theorem:

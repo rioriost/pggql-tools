@@ -74,60 +74,18 @@ ORDER BY k.key COLLATE "C";
 
 Verification (`pggql-tools verify`) runs on a read-only snapshot after `FINALIZE_GRAPH` (`gql.compact` convergence) and executes all three tiers in order. All three tiers MUST pass for the job to enter `VERIFIED` (`PASS`).
 
-### 3.1 Tier 1: Structural Cardinality, Label Distribution & Degree Histograms
+### 3.1 Structural checks
 
-1. **Total & Per-Mapping Cardinality**:
-   - Compare source node count, target `<storage_schema>.nodes` count, and `pgt_meta.id_map` count.
-   - Compare source edge count and target `<storage_schema>.edges` count.
-   - Verify `<storage_schema>._adj_delta` has `0` remaining rows.
-2. **Label Distribution**:
-   - Unnest `labels` on `<storage_schema>.nodes` (including unlabeled nodes `cardinality(labels) = 0`) and compare per-label frequencies against the source scan.
-   - Compare per-label frequencies on `<storage_schema>.edges`.
-3. **In-Degree / Out-Degree Histograms**:
-   - Compute per-node `(out_degree, in_degree)` over `<storage_schema>.edges` mapped back to source node keys via `pgt_meta.id_map`, and verify exact match of the degree histogram multiset against the source graph.
+Require completed contiguous batches, matching source, mapped and target cardinalities, unique source keys, label and property counts, sampled degrees and no residual delta. Expand both directions of the stored adjacency and compare the multisets of edge ID, node ID and neighbor ID to the edge table. For sources with exact counts, check the independently inspected counts against the scan.
 
-### 3.2 Tier 2: Full-Scan Canonical Multiset SHA-256 & Key-Ordered Record Comparison
+### 3.2 Full-scan digest
 
-Sampling is prohibited as a substitute for full verification. Tier 2 re-reads 100% of source nodes and edges through an independent verification reader and compares them against target records mapped back to their source keys via `pgt_meta.id_map`:
+Rescan the frozen source. The node digest includes the typed external key. The edge digest includes the typed external edge key, both external endpoint keys, label, direction and normalized properties. Resolve IDs by joining the job's maps in PostgreSQL. Compare order-independent SHA-256 multisets and sampled records. The simulation's fixed-fixture range digest is a separate check.
 
-1. **Node Canonical Digest & Pairwise Comparison**:
-   - For every node, construct the canonical tuple:
-     $$\text{CanonicalNode}(v) = \big(\text{encodeKey}(k_v),\; \text{NormalizeNodeLabels}(\ell_V(v)),\; \text{CanonicalProps}(P_V(v))\big)$$
-   - Where `CanonicalProps` sorts keys by UTF-8 byte order (`"C"` collation) and encodes each value using its tag-dispatched canonical form (`0x11..0x15`, distinguishing `-0.0` from `+0.0`, preserving `scale(exact)` on decimals, and promoting `-2147483648` and out-of-int32 `int64` values identically on both sides).
-   - Compare both per-key ordered records and the aggregate multiset SHA-256 digest across all nodes.
-2. **Edge Canonical Digest & Endpoint Reverse-Lookup Comparison**:
-   - Join `<storage_schema>.edges e` with `pgt_meta.id_map m_src ON e.source OPERATOR(gql.=) m_src.dst_node_id` and `pgt_meta.id_map m_dst ON e.target OPERATOR(gql.=) m_dst.dst_node_id`.
-   - Reconstruct:
-     $$\text{CanonicalEdge}(e) = \big(\text{encodeKey}(k_e),\; \text{encodeKey}(k_{\text{src}}),\; \text{encodeKey}(k_{\text{dst}}),\; \ell_E(e),\; \text{dir}(e),\; \text{CanonicalProps}(P_E(e))\big)$$
-   - Compare every edge record and the aggregate multiset SHA-256 digest against the source edge stream.
+### 3.3 Execution
 
-### 3.3 Tier 3: `gql.query` End-to-End Traversals & Reachability
+Check GQL node and edge counts, sampled materialization, and actual incoming and outgoing one-hop walks. These checks cover the exercised query forms only.
 
-To confirm that `pggql`'s GQL execution engine, compacted `_adj_base` CSR structures, label indexes, and RLS policies return identical traversal results to the source graph:
+## 4. Outcomes
 
-1. **1-Hop Typed Pattern Match**:
-   ```sql
-   SELECT m_src.src_namespace, m_src.src_key,
-          e.label,
-          m_dst.src_namespace, m_dst.src_key
-   FROM gql.query(
-     $1,
-     'MATCH (a)-[e]->(b) RETURN GRAPH_ID(a), GRAPH_ID(e), GRAPH_ID(b)'
-   ) AS q(src_gid gql.graphid, edge_gid gql.graphid, dst_gid gql.graphid)
-   JOIN <storage_schema>.edges e ON e.id OPERATOR(gql.=) q.edge_gid
-   JOIN pgt_meta.id_map m_src ON m_src.job_id = $2 AND m_src.dst_node_id OPERATOR(gql.=) q.src_gid
-   JOIN pgt_meta.id_map m_dst ON m_dst.job_id = $2 AND m_dst.dst_node_id OPERATOR(gql.=) q.dst_gid;
-   ```
-   Verify that the returned 1-hop multiset (including parallel edges `(A, B)` and self-loops `(B, B)`) equals the source edge multiset.
-2. **Label-Filtered & Property-Filtered Reachability**:
-   - Execute deterministic GQL queries over label combinations and boundary property values (including `INT64_MIN`, `INT32_MIN = -2147483648`, `INT64_MAX`, and exact `numeric` with scale) via `gql.query` / `gql.query_typed` and verify exact cardinality and endpoint agreement.
-
----
-
-## 4. Verification Outcomes & Exit Codes
-
-Verification writes an immutable audit row to `pgt_meta.checks(job_id, epoch, last_batch_seq, plan_hash, status, diff_count, report_json, checked_at)`:
-
-- **`PASS` (Exit Code `0`)**: Tier 1, Tier 2, and Tier 3 all succeeded with `diff_count = 0`, `unmapped_count = 0`, and `_adj_delta` empty. Transitions `pgt_meta.jobs.state` to `'VERIFIED'`.
-- **`FAIL` (Exit Code `4`, `ExitVerifyFailed`)**: Any cardinality mismatch, missing/extra key, endpoint reversal, label mismatch, or property value/scale/sign-bit mismatch detected. Publication is blocked.
-- **`INCOMPLETE` (Exit Code `5`, `ExitVerifyIncomplete`)**: Verification was interrupted, timed out, lacked permissions, or could not complete full scan across all tiers. Publication is blocked.
+`verify` writes PASS (0), FAIL (4), or INCOMPLETE (5) for an attempted verification. Invalid inputs can fail earlier (2). See [MIG-03](MIG-03-recovery.md) for the publication gate.

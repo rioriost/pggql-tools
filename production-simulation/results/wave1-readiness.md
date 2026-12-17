@@ -1,5 +1,8 @@
 # Wave 1 (`tiny` & `P0` + Fault Injection `F1`–`F4`) Qualification Report
 
+> **Historical record.** The scenario names and PASS labels below predate evidence v2. They do not establish interruption, remaining writes or full recovery coverage. See [audit limits](../README.md#limits-of-the-archived-v1-results).
+
+
 - **Completed At**: `2026-12-14T02:11:28Z`
 - **Wave**: `wave1` (`tiny` = 560 records, `P0` = 458,000 records, plus Fault Injection `F1`–`F4`)
 - **Total Routes Evaluated**: `34` (`14` `tiny` clean + `14` `P0` clean + `6` `P0` fault-injection recovery)
@@ -19,14 +22,15 @@
 | `pod-c` | `westus2` | `rg-pggql-sim-pod-c-wus2` | `cosmos`, `gremlin` | `pg18`, `pg19` | `8 / 8` **PASS** | `2 / 2` (`F4`, `F1`) **PASS** |
 
 ### Canonical Digest Verification
+Corrected from the archived CSV → PG18 rangedigest and verify JSON in `wave1/reports/`. These are historical values for the old edge digest format.
 - **`tiny` (`160` vertices + `400` edges = `560` records)**:
-  - Fixture Root SHA-256: `9fcd8c84336c3cfdf00462fc65c676a6ca87556799dc5241482041f648d7591d`
-  - Range-Digest Merkle Root (18 leaves): `a4fd7a885c7507708bd2a5680efbf7b9e6d504124e2b8f7bc5ef56312d4fc254`
-  - Source/Target Node Multiset SHA-256: `bc0a268df1b7f7ff7774389833bc920eb90d2a1b43b68443d3beee1ab0b5b970`
-  - Source/Target Edge Multiset SHA-256: `e8414fb3069f90dfea7fd715f9888b2632b8f2857b4585ff114c4bd5d1601b6c`
+  - Fixture Root SHA-256: `9fcd8c84336c3cfd045af5face3d5b979d0467d2cead9228735fcd446ff1250e`
+  - Range digest root (18 leaves): `c92843d7a764aeeb913fea13c5417195e3d6a22fc534463d25e3756f43dc0161`
+  - Source/Target Node Multiset SHA-256: `58406f68469a3c3ae6b559cf220499303a668d70519c1d094e698c9754860280`
+  - Source/Target Edge Multiset SHA-256: `29455b9a6adcb3905e6c1b8581710523a79064ca506f95a22d0b220417f5fc04`
 - **`P0` (`100,000` vertices + `358,000` edges = `458,000` records)**:
   - Fixture Root SHA-256: `e59de44d59507b671d9609a3a4c3dd13acaef170fd2296fdb7aaa01f9e9d6e72`
-  - Range-Digest Merkle Root (18 leaves): `3a31d020a4ec2d94e6c92a0a27683eb09f6295403c1f41361e9b37c7c70f8bc1`
+  - Range digest root (18 leaves): `3a31d020a4ec2d94e6c92a0a27683eb09f6295403c1f41361e9b37c7c70f8bc1`
   - Source/Target Node Multiset SHA-256: `c176870b473538944d084d106d68c235d9f5143596527c57f17c2507303c18bc`
   - Source/Target Edge Multiset SHA-256: `1b7e9e34554e42867be50cdc1acdb8951abf99fb79b4b65c244c4fa6af039da5`
 

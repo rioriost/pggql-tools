@@ -34,20 +34,13 @@
 
 ## 🌐 What is `pggql-tools` & What Problem Does It Solve?
 
-**`pggql-tools`** is the official property-graph migration, bulk-loading, and cryptographic equivalence-verification CLI for **[`pggql`](https://github.com/rioriost/pggql)** (`pg_gql`), the native ISO/IEC 39075:2024 (GQL) graph database engine for PostgreSQL 18 and 19. It migrates property graphs from **CSV files**, **PostgreSQL relational tables**, **Apache AGE**, **Neo4j 5**, and **Azure Cosmos DB (NoSQL JSON Pointer & Gremlin APIs)** into `pggql` with zero application downtime.
+`pggql-tools` migrates a frozen source into a PostgreSQL pg_gql graph. This README describes the current branch. See [evidence limits](production-simulation/README.md) before relying on results from the released 1.0.0 binaries.
 
-### What Problems Does `pggql-tools` Solve?
-
-1. **Heterogeneous Identity & Topology Unification**
-   External graph engines use incompatible vertex and edge identifiers—Apache AGE 64-bit `graphid`, Neo4j string `elementId` or business keys, Azure Cosmos DB `(partitionKey, id)` documents or Gremlin vertex maps, and composite relational keys. `pggql-tools` maintains a deterministic, collision-free `(namespace_id, external_id) -> gql.graphid` mapping ledger in `pgt_meta` so every directed edge resolves to the exact internal `gql.graphid` endpoints without raw ID casting or key collisions.
-2. **Lossless `native_typed_v3` Storage & Numeric Fidelity**
-   `pggql` stores declared schema attributes in native typed PostgreSQL columns and dynamic properties in binary `gql.property_map` (`0x12` 32-bit int vs `0x15` 64-bit/numeric `GQL_PROPERTY_EXACT`). `pggql-tools` automatically routes declared columns vs dynamic properties, promotes `INT32_MIN` (`-2147483648`) to `GQL_PROPERTY_EXACT` to avoid PostgreSQL `int4` two's-complement negation asymmetries, and canonicalizes `DECIMAL` trailing scale (`12.30 -> 12.3`) while preserving exact numeric fidelity so values round-trip without precision loss.
-3. **Bounded-Memory Streaming & High-Throughput Bulk Loading**
-   Naive graph loaders buffer entire graphs in RAM or issue row-by-row `INSERT` statements that fragment adjacency lists. `pggql-tools` bounds heap usage to `O(batch_size + worker_count)` using deterministic keyset/continuation-token pagination, streams batches via PostgreSQL binary `COPY` (`pgx.CopyFrom`) into `UNLOGGED` / temporary staging tables, resolves endpoints with set-based SQL CTEs, and invokes `gql.compact()` once at the end to build compressed `chunk-v2` adjacency lists.
-4. **Crash-Safe Resumability & Shadow-Graph Cutover**
-   Long-running migrations can fail mid-flight due to network blips or rate limits. `pggql-tools` commits each batch's cursor atomically with its target writes in `pgt_meta.migration_job` (`PLANNED -> LOADING_NODES -> LOADING_EDGES -> COMPACTING -> VERIFYING -> VERIFIED -> PUBLISHED`) and loads into an isolated shadow graph (`<graph>__mig_<job_id>`) so production traffic is never exposed to partial or unverified data.
-5. **Mathematical & Cryptographic Equivalence Proof Before Cutover**
-   Before publishing a migrated graph, `pggql-tools verify` proves that the target `pggql` graph is structurally, cryptographically, and semantically identical to the source across 3 tiers: **Tier 1** structural counts, label distributions, degree histograms, and orphan checks; **Tier 2** canonical SHA-256 multiset digest across 100% of nodes and edges; and **Tier 3** live ISO GQL `gql.query` traversal execution.
+1. Persist typed, scoped vertex and edge keys alongside destination IDs.
+2. Check typed properties including decimal precision and scale.
+3. Stream COPY batches and rebuild both directions of adjacency after committing the edges.
+4. Load into a private job schema and grant read access during publication.
+5. Check structure, full-scan digests, live GQL execution and traversal results.
 
 ---
 
@@ -227,7 +220,7 @@ export PGGQL_TARGET_DSN="postgres://postgres:postgres@localhost:5432/postgres?ss
 # 1. Inspect source, run target pggql preflight, and write deterministic plan.json
 pggql-tools plan --config job.yaml --out plan.json
 
-# 2. Load nodes and edges in bounded batches, resolve endpoints, and run gql.compact()
+# 2. Load nodes and edges in bounded batches, resolve endpoints, and rebuild outgoing and incoming adjacency
 pggql-tools load --plan plan.json --report load-report.json
 
 # 3. Inspect job state and committed batch cursors in pgt_meta.migration_job
@@ -498,7 +491,7 @@ All CLI subcommands emit structured, machine-readable JSON reports (`apiVersion:
 | Subcommand | Purpose | Supported Flags |
 | :--- | :--- | :--- |
 | `pggql-tools plan` | Inspect source metadata, run target `pggql` preflight checks, compute `planHash` and `sourceFingerprint`, and write a deterministic migration plan. | `-c, --config <file>` (required)<br>`-o, --out <plan.json>` |
-| `pggql-tools load` | Execute a staged migration into a target `pggql` graph (`STAGE_NODES -> FINALIZE_NODES -> STAGE_EDGES -> FINALIZE_GRAPH` with `gql.compact()`). | `-c, --config <file>` or `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>`<br>`-r, --report <file>` |
+| `pggql-tools load` | Execute a staged migration into a target `pggql` graph (`STAGE_NODES -> FINALIZE_NODES -> STAGE_EDGES -> FINALIZE_GRAPH` with both CSR passes). | `-c, --config <file>` or `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>`<br>`-r, --report <file>` |
 | `pggql-tools resume` | Resume an interrupted migration job from the last committed batch cursor in `pgt_meta.migration_job`, skipping already-committed batches idempotently. | `-c, --config <file>` or `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>`<br>`-r, --report <file>` |
 | `pggql-tools status` | Inspect the current migration job state, storage schema, and last committed node/edge cursors in `pgt_meta.migration_job`. | `-c, --config <file>` or `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>` |
 | `pggql-tools verify` | Run Tier 1, Tier 2, and Tier 3 equivalence verification between the source and target `pggql` graph and transition to `VERIFIED` on `PASS`. | `-c, --config <file>` or `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>`<br>`-r, --report <file>` |
@@ -510,7 +503,6 @@ All CLI subcommands emit structured, machine-readable JSON reports (`apiVersion:
 | Exit Code | Symbolic Constant | Meaning |
 | :---: | :--- | :--- |
 | `0` | `ExitOK` | Command completed successfully (`verify` returned `PASS`). |
-| `1` | *(Runtime / CLI Error)* | General CLI invocation error or unexpected connection failure. |
 | `2` | `ExitInvalidInput` | Configuration error, schema/type validation failure, duplicate source key, dangling edge endpoint, or plan hash drift. |
 | `3` | `ExitResumableStop` | Transient error or concurrent advisory lock contention; safe to re-run with `pggql-tools resume`. |
 | `4` | `ExitVerifyFailed` | `pggql-tools verify` detected a structural, digest, or GQL behavioral mismatch (`status: "FAIL"`). Publication is blocked. |
@@ -520,15 +512,15 @@ All CLI subcommands emit structured, machine-readable JSON reports (`apiVersion:
 
 ## 🛡️ 3-Tier Equivalence Verification
 
-`pggql-tools verify` never relies on random sampling. It proves that the migrated `pggql` graph is isomorphic to the source dataset across three complementary tiers:
+Run `verify` only after FINALIZE_GRAPH. A new attempt invalidates a prior pass. Failure or interruption blocks publication. An audit after publication preserves PUBLISHED.
 
-| Tier | Verification Scope | What It Proves |
-| :--- | :--- | :--- |
-| **Tier 1: Structural** | Cardinality, label histograms, degree distributions, and compaction state | Verifies `sourceNodes == targetNodes == mappedNodes`, `sourceEdges == targetEdges`, `_adj_delta == 0` (all adjacency deltas compacted into `chunk-v2` `_adj_base`), per-label node/edge frequency histograms, and per-vertex `(out_degree, in_degree)` distributions. |
-| **Tier 2: Canonical SHA-256 Digest** | 100% full-scan cryptographic multiset digest & pairwise record comparison | Re-reads all source nodes and edges and compares them against target records reverse-mapped via `pgt_meta.id_map`. Uses tag-dispatched decoding (`get_byte(gql.property_scalar_send(val), 0)`) to verify exact wire tags (`0x11..0x15`), `-0.0` vs `+0.0` IEEE-754 sign bits, embedded `U+0000` in UTF-8 strings, `-2147483648` (`INT32_MIN`) promotion, and `DECIMAL` scale preservation. |
-| **Tier 3: ISO GQL Behavioral** | Live `gql.query` execution over compacted adjacency structures | Executes ISO/IEC 39075:2024 GQL `MATCH (n) RETURN COUNT(*)` and `MATCH ()-[e]->() RETURN COUNT(*)` queries through `pggql`'s query engine to confirm that B-Tree indexes, `chunk-v2` adjacency lists, and catalog metadata return exact counts. |
+| Tier | Checks |
+|---|---|
+| 1 | Counts, labels, vertex and edge maps, contiguous batches, full comparison of both adjacency directions with edges |
+| 2 | Rescan the frozen source, compare SHA-256 multisets including external vertex and edge keys, endpoints and typed properties, and check samples |
+| 3 | Live GQL counts, sample materialization and incoming and outgoing one-hop walks |
 
-> **Why `publish` Refuses Unverified Graphs**: `pggql-tools publish` enforces a database-level state gate (`ErrPublishNotVerified`): it will refuse to promote any migration job whose state in `pgt_meta.migration_job` is not `VERIFIED`. If a crash or restart occurs prior to publication, the verification gate must succeed on the finalized compacted state before cutover is permitted.
+`publish` checks the plan, job, schema OID, generation and latest pass. It commits the schema rename, grants and ledger update together.
 
 ---
 
@@ -539,11 +531,10 @@ All CLI subcommands emit structured, machine-readable JSON reports (`apiVersion:
   ```bash
   pggql-tools resume --plan plan.json
   ```
-  `pggql-tools` acquires a session advisory lock (`pg_try_advisory_lock`), verifies that `planHash` and `sourceFingerprint` have not drifted, fast-forwards past already-committed batches (`skippedNodeBatches` / `skippedEdgeBatches`), and resumes from the exact uncommitted batch.
-- **Shadow Graph Isolation & Zero-Downtime Cutover (`--grant-read-role`)**:
-  During `load` and `verify`, application roles have no privileges on the target storage schema until verification completes. When running `publish`, pass `--grant-read-role <app_role>` (or configure `target.appRole`) to atomically transition the job to `PUBLISHED` and execute `GRANT USAGE ON SCHEMA` + `GRANT SELECT ON ALL TABLES` for the application role.
-- **Batch Size & Memory Tuning**:
-  Tune `limits.batchRows` (default: `4096`), `limits.batchBytes` (default: `8 MiB`), and `limits.memoryBytes` (default: `256 MiB`) in `job.yaml`. For wide vertices with large property maps, keep `batchBytes` between `8 MiB` and `32 MiB`; for narrow high-cardinality edge tables, increasing `batchRows` to `8192`–`16384` maximizes `pgx.CopyFrom` throughput while keeping heap allocations strictly bounded.
+  Resume re-inspects the source and advances from the last contiguous checkpoint. Keep database sources frozen through publication. A snapshot label alone cannot establish immutability.
+- **Existing graphs**. Create mode rejects reserved and existing names. Jobs without the new ownership record and edge map cannot resume. Keep the original and migrate under a new name.
+- **Memory**. `limits.memoryBytes` budgets estimated in-flight batches. Measure reader buffers, sorting, temporary space and PostgreSQL separately.
+
 - **Security Recommendations**:
   - **Least-Privilege Source Credentials**: Use read-only database roles or read-only Neo4j users for source extraction.
   - **Passwordless Cloud Auth**: On Azure Cosmos DB, prefer Microsoft Entra ID RBAC (`DefaultAzureCredential` / Managed Identity) over static master keys.
@@ -565,20 +556,20 @@ flowchart LR
     end
 
     subgraph Pipeline["2. Bounded Streaming Pipeline (internal/pipeline)"]
-        Chan["Bounded Batch Channel\ncap=2, O(batchRows + batchBytes)"]
+        Chan["Bounded Batch Channel\nlimits.memoryBytes"]
     end
 
     subgraph Writer["3. Target Writer & Ledger (internal/target/pggql & internal/ledger)"]
         Stage["TEMP / UNLOGGED Staging\npgx.CopyFrom (_pgt_stage_*)"]
-        IDMap["Bijective Identity Ledger\npgt_meta.id_map & batch_log"]
+        IDMap["Bijective Identity Ledger\npgt_meta.id_map, edge_map, batch_log"]
         Tables["pggql native-typed-v3 Tables\n<schema>._ids, .nodes, .edges\ngql.pack_property_map (0x11..0x15)"]
-        Compact["Adjacency Compaction\ngql.compact() -> chunk-v2 _adj_base\n+ ANALYZE"]
+        Compact["Adjacency Compaction\nOUT + IN -> chunk-v2 _adj_base\n+ ANALYZE"]
         Stage --> IDMap --> Tables --> Compact
     end
 
     subgraph Verify["4. 3-Tier Verifier & Cutover (internal/verify)"]
         V["verify.Verifier\nTier 1: Counts / Histograms / _adj_delta=0\nTier 2: Canonical SHA-256 Multiset Digest\nTier 3: Live ISO GQL gql.query()"]
-        Pub["PublishGraph\nState -> PUBLISHED\nGrantReadPrivileges (--grant-read-role)"]
+        Pub["PublishGraph\nSchema rename + PUBLISHED + GrantReadPrivileges (--grant-read-role)"]
         V --> Pub
     end
 
@@ -595,7 +586,7 @@ pggql-tools/
 ├── cmd/
 │   └── pggql-tools/          # CLI entrypoint (plan, load, resume, status, verify, publish, version)
 ├── internal/
-│   ├── model/                # Canonical Key (0x01..0x04), Value/Scalar (0x11..0x15), Batch digest, label/identifier validation
+│   ├── model/                # Canonical Key (0x01..0x03), Value/Scalar (0x11..0x15), Batch digest, label/identifier validation
 │   ├── config/               # JobConfig YAML/JSON parser, defaults, validation, and PlanDocument SHA-256 hashing
 │   ├── source/               # Reader & Iterator interfaces + 5 source connectors:
 │   │   ├── csv/              #   - RFC 4180 streaming CSV reader with resumable byte/line cursors
@@ -605,7 +596,7 @@ pggql-tools/
 │   │   ├── cosmos/           #   - Azure Cosmos DB reader (NoSQL JSON Pointer mode & Gremlin GraphSON mode)
 │   │   └── factory/          #   - Connector instantiation from JobConfig
 │   ├── ledger/               # pgt_meta schema (migration_job, id_map, batch_log, verify_result) & UUID normalization
-│   ├── target/pggql/         # Preflight checks, pgx.CopyFrom batch staging, endpoint resolution, gql.compact(), publish
+│   ├── target/pggql/         # Preflight checks, pgx.CopyFrom batch staging, endpoint resolution, CSR rebuild, publish
 │   ├── pipeline/             # Bounded-memory node & edge streaming coordinator
 │   ├── verify/               # Tier 1 (structural), Tier 2 (canonical SHA-256), Tier 3 (live ISO GQL) verifier
 │   ├── plan/                 # Source inspection + target preflight planner
@@ -613,7 +604,7 @@ pggql-tools/
 │   └── report/               # Structured JSON report serializers (apiVersion: pggql.tools/v1alpha1)
 ├── spec/
 │   ├── MIG-01-type-mapping.md # Value domain, wire tags 0x11..0x15, INT32_MIN promotion, decimal scale law
-│   ├── MIG-02-key-mapping.md  # Canonical key encoding (0x01..0x04), id_map bijection, endpoint integrity
+│   ├── MIG-02-key-mapping.md  # Canonical key encoding (0x01..0x03), id_map bijection, endpoint integrity
 │   ├── MIG-03-recovery.md     # 8-state resumable batch state machine & single-transaction commit protocol
 │   └── MIG-04-equivalence.md  # Graph isomorphism definition & 3-tier verification specification
 ├── formal/
@@ -688,30 +679,20 @@ az deployment group create \
 
 ## 📐 Formal Specifications & Machine-Checked Verification
 
-All core data-integrity invariants in `pggql-tools` are specified in `spec/MIG-01..04.md` and mechanically verified in **Lean 4** ([`formal/Migration.lean`](formal/Migration.lean), zero `sorry`) and **TLA+** ([`formal/tla/Recovery.tla`](formal/tla/Recovery.tla)).
+Lean checks properties of the abstract model. Shared wire vectors, database regression tests and bounded TLC checks (`make test-tla`) exercise the implementation contract.
 
 | Contract / Artifact | Formal Theorem / Invariant | Verified Property |
 | :--- | :--- | :--- |
 | [`spec/MIG-01-type-mapping.md`](spec/MIG-01-type-mapping.md)<br>[`formal/Migration.lean`](formal/Migration.lean) | **T1**: `unpack_pack_id`<br>**T2**: `pack_int32Min_promotes_to_decimal` | Every `Scalar` (`bool`, `int32`, `float64Bits`, `utf8`, `decimal`) round-trips losslessly through `native-typed-v3` tags `0x11..0x15`, and `-2147483648` (`INT32_MIN`) promotes deterministically to `GQL_PROPERTY_EXACT` (`0x15`) with `scale = 0`. |
-| [`spec/MIG-02-key-mapping.md`](spec/MIG-02-key-mapping.md)<br>[`formal/Migration.lean`](formal/Migration.lean) | **T3**: `decodeKey_encodeKey` & `encodeKey_injective`<br>**T4**: `IdMap.toDst_injective`<br>**T5**: `mapEdge_preserves_endpoints`, `unmapEdge_mapEdge_id`, `mapEdge_injective` | Tag-prefixed (`0x01..0x04`), length-delimited canonical keys never collide across types or composite boundaries; `IdMap` is a strict bijection; edge mapping preserves endpoints homomorphically as well as parallel edges and self-loops. |
+| [`spec/MIG-02-key-mapping.md`](spec/MIG-02-key-mapping.md)<br>[`formal/Migration.lean`](formal/Migration.lean) | **T3**: `decodeKey_encodeKey` & `encodeKey_injective`<br>**T4**: `IdMap.toDst_injective`<br>**T5**: `mapEdge_preserves_endpoints`, `unmapEdge_mapEdge_id`, `mapEdge_injective` | Injectivity in the typed model and endpoint preservation. Go and Lean check common byte vectors. |
 | [`spec/MIG-03-recovery.md`](spec/MIG-03-recovery.md)<br>[`formal/Migration.lean`](formal/Migration.lean)<br>[`formal/tla/Recovery.tla`](formal/tla/Recovery.tla) | **T6**: `applyBatch_idempotent`<br>**TLA+ Safety**: `NoDuplicateNodes`, `NoDanglingEdges`, `NoUncompactedDeltaOnVerify`, `PublishedImpliesVerified` | Replaying a committed batch after a crash or lost commit ACK is a strict no-op (`applyBatch (applyBatch st b) b = applyBatch st b`), and no graph can reach `VERIFIED` or `PUBLISHED` with uncompacted `_adj_delta` rows or unverified epochs. |
 | [`spec/MIG-04-equivalence.md`](spec/MIG-04-equivalence.md) | 3-Tier Graph Isomorphism Specification | Defines vertex/edge bijections $\phi_V, \phi_E$, tag-dispatched SQL scalar extraction, full-scan SHA-256 multiset comparison, and ISO GQL traversal equivalence. |
 
 ---
 
-## 🏗️ Production-Scale Qualification (`tiny` – `P3`: Up to 560M Records / Route)
+## Production simulation evidence
 
-`pggql-tools` is continuously qualified end-to-end across **5 deterministic Supply-Chain graph scales** (`seed = 20260829`, 9 vertex labels, 9 edge types, all 5 `native-typed-v3` scalar tags `0x11..0x15`), **7 source systems** (`csv`, `postgres`, `age` 1.7, `neo4j44` 4.4.48, `neo4j526` 5.26.30, `cosmos` NoSQL, `gremlin` Cosmos Gremlin), and **2 live targets** (`pggql` on PostgreSQL 18 & PostgreSQL 19), including mid-flight fault-injection recovery (`F1` `SIGKILL` at $\ge 40\%$, `F2` target PostgreSQL disruption, `F3` Neo4j container restart, `F4` Cosmos DB HTTP `429` rate-limit backoff).
-
-| Wave | Scale | Vertices | Edges | Total Records / Route | Routes Executed | Duplicate V/E | Canonical Range Merkle `RootSHA256` | Evidence |
-| :--- | :--- | ---: | ---: | ---: | :---: | :---: | :--- | :--- |
-| **Wave 0** (Local) | `tiny` | 160 | 400 | 560 | `9 / 9 PASS` | `0 / 0` | `c92843d7a764aeeb...` | [`results/wave0/SUMMARY.md`](production-simulation/results/wave0/SUMMARY.md) |
-| **Wave 1** (Azure) | `tiny` + `P0` | 100,000 | 358,000 | 458,000 | `34 / 34 PASS` | `0 / 0` | `3a31d020a4ec2d94...` | [`results/wave1/SUMMARY.md`](production-simulation/results/wave1/SUMMARY.md) |
-| **Wave 2** (Azure) | `P1` | 1,600,000 | 4,000,000 | 5,600,000 | `20 / 20 PASS` | `0 / 0` | `04f9889aa4d902fa...` | [`results/wave2/SUMMARY.md`](production-simulation/results/wave2/SUMMARY.md) |
-| **Wave 3** (Azure) | `P2` | 16,000,000 | 40,000,000 | 56,000,000 | `20 / 20 PASS` | `0 / 0` | `e4e3b00b99028ebc...` | [`results/wave3/SUMMARY.md`](production-simulation/results/wave3/SUMMARY.md) |
-| **Wave 4** (Azure) | `P3` | 160,000,000 | 400,000,000 | 560,000,000 (5.92B props) | `20 / 20 PASS` | `0 / 0` | `3126f35c646a8e38...` | [`results/wave4/SUMMARY.md`](production-simulation/results/wave4/SUMMARY.md) |
-
-See [`production-simulation/README.md`](production-simulation/README.md) for the multi-region Azure Bicep harness, fault-injection suite, and signed teardown verification receipt.
+The archived receipts report PASS for 9 local and 94 Azure cases. The Azure plan requires 70 clean and 56 recovery cases. Only 24 fault receipts exist, 14 P2 cases lack stage artifacts, and 10 of 14 P3 clean loads wrote zero rows. The records cannot establish full first-load timings, recovery coverage or a sub-2 GiB memory bound. See the [evidence protocol](production-simulation/README.md).
 
 ---
 

@@ -34,20 +34,13 @@
 
 ## 🌐 `pggql-tools` とは？何を解決するツールか？
 
-**`pggql-tools`** は、PostgreSQL 18 および 19 向けのネイティブ ISO/IEC 39075:2024（GQL）グラフデータベースエンジン **[`pggql`](https://github.com/rioriost/pggql)**（`pg_gql`）公式のプロパティグラフ移行・高速バルクロード・暗号学的等価性検証 CLI です。**CSV ファイル**、**PostgreSQL リレーショナルテーブル**、**Apache AGE**、**Neo4j 5**、および **Azure Cosmos DB（NoSQL JSON Pointer & Gremlin API）** から、アプリケーション無停止（ゼロダウンタイム）で `pggql` へプロパティグラフを移行します。
+`pggql-tools` はソースを凍結した状態で、頂点・辺とその属性を PostgreSQL の pg_gql グラフに移行する CLI です。以下はこのブランチの仕様です。配布済みの 1.0.0 で得た結果を再利用する際は、[検証記録の制限](production-simulation/README.md)を確認してください。
 
-### `pggql-tools` が解決する 5 つの技術課題
-
-1. **異種グラフ ID とトポロジの完全な統一（Heterogeneous Identity & Topology Unification）**
-   外部のグラフエンジンは、それぞれ互換性のない頂点・エッジ ID（Apache AGE の 64-bit `graphid`、Neo4j の文字列 `elementId` やビジネスキー、Azure Cosmos DB の `(partitionKey, id)` や Gremlin 頂点ドキュメント、リレーショナル DB の複合主キー）を使用しています。`pggql-tools` は `pgt_meta` スキーマ内の決定論的かつ衝突のない `(namespace_id, external_id) -> gql.graphid` マッピング台帳（`pgt_meta.id_map`）を管理し、すべての有向エッジがキャスト事故やキー衝突を起こすことなく正確な内部 `gql.graphid` 端点へ解決されることを保証します。
-2. **欠損のない `native_typed_v3` ストレージ格納と数値精度の完全保持（Lossless Storage & Numeric Fidelity）**
-   `pggql` は宣言済みスキーマ属性を PostgreSQL のネイティブ型カラムに格納し、動的プロパティをバイナリ `gql.property_map`（`0x12` 32-bit 整数 vs `0x15` 64-bit 整数 / 高精度十進数 `GQL_PROPERTY_EXACT`）に格納します。`pggql-tools` は宣言済み属性と動的プロパティを自動振り分けし、PostgreSQL `int4` の2の補数符号反転非対称性を回避するため `INT32_MIN`（`-2147483648`）を `GQL_PROPERTY_EXACT`（`0x15`）へ自動昇格させるとともに、`DECIMAL` の末尾スケール正規化（`12.30 -> 12.3`）および正確な有効桁数・スケールの往復（Round-Trip）を無劣化で実現します。
-3. **省メモリストリーミングと高速バルクロード（Bounded-Memory Streaming & High-Throughput Bulk Loading）**
-   素朴なグラフローダーはグラフ全体を RAM に読み込んで OOM を引き起こすか、1行ずつの `INSERT` によって隣接リストを断片化させます。`pggql-tools` は決定論的なキーセットページネーションや継続トークン（Continuation Token）によってヒープ使用量を `O(batch_size + worker_count)` に厳密制限し、PostgreSQL のバイナリ `COPY`（`pgx.CopyFrom`）で `UNLOGGED` / 一時ステージングテーブルへ一括転送し、集合指向の SQL CTE で端点を一括解決したうえで、最後に一度だけ `gql.compact()` を呼び出して圧縮済みの `chunk-v2` 隣接リストを構築します。
-4. **クラッシュセーフな再開機能とシャドウグラフによる無停止切り替え（Crash-Safe Resumability & Shadow-Graph Cutover）**
-   長時間の移行ジョブは、ネットワーク瞬断やクラウド側のレート制限で中断されることがあります。`pggql-tools` は各バッチのカーソルと SHA-256 ダイジェストをターゲットへの書き込みと同一トランザクションで `pgt_meta.migration_job`（`PLANNED -> LOADING_NODES -> LOADING_EDGES -> COMPACTING -> VERIFYING -> VERIFIED -> PUBLISHED`）に原子的にコミットし、隔離されたシャドウグラフ（`<graph>__mig_<job_id>`）へロードするため、不完全または未検証のデータが本番トラフィックに露出することは一切ありません。
-5. **本番公開前の数学的・暗号学的等価性証明（Mathematical & Cryptographic Equivalence Proof Before Cutover）**
-   移行したグラフを公開（Publish）する前に、`pggql-tools verify` がソースとターゲットの `pggql` グラフが構造的・暗号学的・意味論的に完全一致することを 3 段階（**Tier 1**: 件数・ラベル分布・次数ヒストグラム・孤立エッジ検査、**Tier 2**: 全件走査による正規化マルチセット SHA-256 ダイジェスト比較、**Tier 3**: 実機の ISO GQL `gql.query` 実行検証）で証明します。
+1. 頂点と辺の外部キーを型とスコープごとに区別し、移行先 ID との対応を記録します。
+2. 数値の精度とスケールを含む型付きプロパティを検査します。
+3. バッチを COPY で投入し、辺を確定した後に出入両方向の隣接情報を構築します。
+4. ジョブ専用スキーマにロードし、検証と権限付与を経て公開します。
+5. 構造、全件ダイジェスト、実際の GQL と探索の結果を検査します。
 
 ---
 
@@ -225,7 +218,7 @@ export PGGQL_TARGET_DSN="postgres://postgres:postgres@localhost:5432/postgres?ss
 # 1. ソースの検査とターゲット pggql の Preflight 検証を実行し、決定論的な plan.json を出力
 pggql-tools plan --config job.yaml --out plan.json
 
-# 2. ノード・エッジのバッチロード、端点解決、および gql.compact() による隣接リスト圧縮を実行
+# 2. ノード・エッジのバッチロード、端点解決、および 出入両方向の隣接リスト構築を実行
 pggql-tools load --plan plan.json --report load-report.json
 
 # 3. pgt_meta.migration_job に記録された進捗状態とコミット済みカーソルを確認
@@ -496,7 +489,7 @@ target:
 | サブコマンド | 役割 | 主なフラグ |
 | :--- | :--- | :--- |
 | `pggql-tools plan` | ソースのメタデータ検査、ターゲット `pggql` の Preflight 検証、`planHash` と `sourceFingerprint` の算出を行い、決定論的な移行計画ファイルを出力します。 | `-c, --config <file>`（必須）<br>`-o, --out <plan.json>` |
-| `pggql-tools load` | ターゲット `pggql` グラフへの段階的バッチ移行（`STAGE_NODES -> FINALIZE_NODES -> STAGE_EDGES -> FINALIZE_GRAPH` および `gql.compact()`）を実行します。 | `-c, --config <file>` または `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>`<br>`-r, --report <file>` |
+| `pggql-tools load` | ターゲット `pggql` グラフへの段階的バッチ移行（`STAGE_NODES -> FINALIZE_NODES -> STAGE_EDGES -> FINALIZE_GRAPH` および 両方向の隣接構築）を実行します。 | `-c, --config <file>` または `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>`<br>`-r, --report <file>` |
 | `pggql-tools resume` | 中断された移行ジョブを `pgt_meta.migration_job` の最終コミット済みバッチカーソルから再開します（コミット済みバッチは冪等にスキップ）。 | `-c, --config <file>` または `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>`<br>`-r, --report <file>` |
 | `pggql-tools status` | `pgt_meta.migration_job` に記録されたジョブの状態、ストレージスキーマ、最終コミット済みノード・エッジカーソルを表示します。 | `-c, --config <file>` または `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>` |
 | `pggql-tools verify` | ソースとターゲット `pggql` グラフの間で Tier 1・Tier 2・Tier 3 の3段階等価性検証を実行し、全項目合格（`PASS`）時に `VERIFIED` へ遷移させます。 | `-c, --config <file>` または `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>`<br>`-r, --report <file>` |
@@ -508,7 +501,6 @@ target:
 | 終了コード | 定数名 | 意味 |
 | :---: | :--- | :--- |
 | `0` | `ExitOK` | 正常終了（`verify` の場合は全 Tier が `PASS`）。 |
-| `1` | *(Runtime / CLI Error)* | コマンドライン引数エラーまたは予期しない接続エラー。 |
 | `2` | `ExitInvalidInput` | 設定不正、スキーマ・型検証エラー、重複ソースキー、未解決の孤立エッジ端点、または計画ハッシュ不一致（Drift）。 |
 | `3` | `ExitResumableStop` | 一時的な通信エラーまたは Advisory Lock 競合による停止。`pggql-tools resume` で安全に再開可能です。 |
 | `4` | `ExitVerifyFailed` | `pggql-tools verify` で構造・SHA-256 ダイジェスト・GQL 実行結果のいずれかに不一致が検出された（`status: "FAIL"`）。公開はブロックされます。 |
@@ -518,15 +510,15 @@ target:
 
 ## 🛡️ 3段階等価性検証（3-Tier Equivalence Verification）
 
-`pggql-tools verify` はサンプリング検査に頼らず、以下の 3 段階すべてを実行してソースグラフとターゲット `pggql` グラフの同型性（Graph Isomorphism）を証明します。
+`verify` は `FINALIZE_GRAPH` 以降で実行します。開始時に以前の合格を失効させます。再検証で失敗または中断した場合は公開できません。公開後の監査では公開状態を維持します。
 
-| 段階 (Tier) | 検証範囲 | 証明される内容 |
-| :--- | :--- | :--- |
-| **Tier 1: Structural（構造検証）** | 件数、ラベル分布ヒストグラム、入出次数分布、Compaction 収束状態 | `sourceNodes == targetNodes == mappedNodes`、`sourceEdges == targetEdges`、`_adj_delta == 0`（すべての隣接デルタが `chunk-v2` `_adj_base` に統合済みであること）、ラベル別ノード・エッジ件数分布、および各頂点の `(out_degree, in_degree)` 次数ヒストグラムの完全一致を検証します。 |
-| **Tier 2: Canonical SHA-256 Digest（全件暗号学的ダイジェスト）** | 全ノード・全エッジの100%再走査による正規化マルチセット SHA-256 ダイジェスト＆レコード比較 | ソースの全ノード・全エッジを再走査し、`pgt_meta.id_map` で逆引きしたターゲットレコードと1件ずつ比較します。ワイヤタグ分岐デコード（`get_byte(gql.property_scalar_send(val), 0)`）により、型タグ（`0x11..0x15`）、IEEE-754 `-0.0` と `+0.0` の符号ビット、文字列内の `U+0000`、`INT32_MIN`（`-2147483648`）の昇格、`DECIMAL` のスケール保持まで厳密に照合します。 |
-| **Tier 3: ISO GQL Behavioral（GQL 実行検証）** | 圧縮済み隣接リスト上の実機 `gql.query` 実行 | `pggql` の GQL 実行エンジンを通じて `MATCH (n) RETURN COUNT(*)` および `MATCH ()-[e]->() RETURN COUNT(*)` などの ISO/IEC 39075:2024 GQL クエリを実際に実行し、B-Tree インデックスや `chunk-v2` 隣接チャンクが期待通りに機能することを検証します。 |
+| 段階 | 主な検査 |
+|---|---|
+| 1 | 件数、ラベル、頂点・辺の ID 対応、バッチの連続性、両方向の隣接表と辺の全件照合 |
+| 2 | 凍結元の再走査、頂点・辺の外部キー、端点、型付き属性を含む SHA-256 多重集合の比較と標本照合 |
+| 3 | GQL での件数、実体化の標本、出入両方向の 1 ホップ探索 |
 
-> **なぜ `publish` は未検証グラフの公開を拒否するのか？**: `pggql-tools publish` はデータベースレベルの状態ゲート（`ErrPublishNotVerified`）を強制しており、`pgt_meta.migration_job.state` が `'VERIFIED'` でないジョブの昇格を一切許可しません。これにより、未完了または不一致のあるグラフが本番アプリケーションに公開される事故を構造的に防止します。
+`publish` は計画、ジョブ、スキーマ OID、世代、最新の合格記録を照合し、スキーマ名変更、権限付与、台帳更新を一括でコミットします。
 
 ---
 
@@ -537,11 +529,10 @@ target:
   ```bash
   pggql-tools resume --plan plan.json
   ```
-  `pggql-tools` はセッションレベルの Advisory Lock（`pg_try_advisory_lock`）を取得し、`planHash` と `sourceFingerprint` に変化がないことを確認したうえで、コミット済みバッチ（`skippedNodeBatches` / `skippedEdgeBatches`）を高速スキップして直後の未コミットバッチから再開します。
-- **シャドウグラフによる隔離と無停止カットオーバー（`--grant-read-role`）**:
-  `load` および `verify` の実行中、一般のアプリケーションロールにはストレージスキーマへのアクセス権限が付与されません。検証完了後に `pggql-tools publish --plan plan.json --grant-read-role <app_role>` を実行することで、ジョブ状態の `PUBLISHED` への遷移とアプリケーションロールへの `GRANT USAGE ON SCHEMA` / `GRANT SELECT ON ALL TABLES` が原子的に行われます。
-- **バッチサイズとメモリ上限のチューニング**:
-  `job.yaml` の `limits.batchRows`（既定値: `4096`）、`limits.batchBytes`（既定値: `8 MiB`）、`limits.memoryBytes`（既定値: `256 MiB`）でメモリ使用量を制御できます。プロパティが大きい頂点テーブルでは `batchBytes` を `8 MiB〜32 MiB` に保ち、プロパティの小さい大規模エッジテーブルでは `batchRows` を `8192〜16384` に引き上げることで、ヒープ使用量を一定以下に保ちながら `pgx.CopyFrom` のスループットを最大化できます。
+  再開時には入力の指紋を再取得し、連続して確定した位置から再開します。DB のスナップショット名だけでは不変性を保証できないため、公開まで入力を凍結してください。
+- **既存グラフの扱い**　`create` は既存の公開名を拒否します。旧台帳に所有権記録や辺の対応表がないジョブは再開できません。既存グラフを残し、新しい名前で再移行してください。
+- **メモリ**　`limits.memoryBytes` は処理中バッチの見積もりに適用します。読み取りバッファ、ソート、一時領域、PostgreSQL の使用量は別途計測してください。
+
 - **セキュリティ推奨事項**:
   - **最小権限のソース接続**: ソース DB からの抽出には読み取り専用ロール（Read-Only Role）を使用してください。
   - **パスワードレス認証の活用**: Azure Cosmos DB では、固定マスターキーではなく Microsoft Entra ID RBAC（`DefaultAzureCredential` / Managed Identity）の利用を推奨します。
@@ -563,20 +554,20 @@ flowchart LR
     end
 
     subgraph Pipeline["2. 省メモリストリーミング (internal/pipeline)"]
-        Chan["有界バッチチャネル\ncap=2, O(batchRows + batchBytes)"]
+        Chan["有界バッチチャネル\nlimits.memoryBytes"]
     end
 
     subgraph Writer["3. ターゲット Writer & 台帳 (internal/target/pggql & internal/ledger)"]
         Stage["TEMP / UNLOGGED ステージング\npgx.CopyFrom (_pgt_stage_*)"]
-        IDMap["全単射 ID マッピング台帳\npgt_meta.id_map & batch_log"]
+        IDMap["全単射 ID マッピング台帳\npgt_meta.id_map, edge_map, batch_log"]
         Tables["pggql native-typed-v3 テーブル\n<schema>._ids, .nodes, .edges\ngql.pack_property_map (0x11..0x15)"]
-        Compact["隣接リスト Compaction\ngql.compact() -> chunk-v2 _adj_base\n+ ANALYZE"]
+        Compact["隣接リスト Compaction\nOUT + IN -> chunk-v2 _adj_base\n+ ANALYZE"]
         Stage --> IDMap --> Tables --> Compact
     end
 
     subgraph Verify["4. 3段階検証器 & 公開 (internal/verify)"]
         V["verify.Verifier\nTier 1: 件数・ラベル・次数・_adj_delta=0\nTier 2: 正規化マルチセット SHA-256 ダイジェスト\nTier 3: 実機 ISO GQL gql.query()"]
-        Pub["PublishGraph\nState -> PUBLISHED\nGrantReadPrivileges (--grant-read-role)"]
+        Pub["PublishGraph\nSchema rename + PUBLISHED + GrantReadPrivileges (--grant-read-role)"]
         V --> Pub
     end
 
@@ -593,7 +584,7 @@ pggql-tools/
 ├── cmd/
 │   └── pggql-tools/          # CLI エントリポイント (plan, load, resume, status, verify, publish, version)
 ├── internal/
-│   ├── model/                # 正規化 Key (0x01..0x04)、Value/Scalar (0x11..0x15)、Batch ダイジェスト、識別子・ラベル検証
+│   ├── model/                # 正規化 Key (0x01..0x03)、Value/Scalar (0x11..0x15)、Batch ダイジェスト、識別子・ラベル検証
 │   ├── config/               # JobConfig YAML/JSON パーサー、既定値適用、バリデーション、PlanDocument SHA-256 算出
 │   ├── source/               # Reader / Iterator インターフェースと 5 種類のソースコネクタ実装:
 │   │   ├── csv/              #   - RFC 4180 CSV ストリーミングリーダー（バイトオフセット・行番号カーソル対応）
@@ -603,7 +594,7 @@ pggql-tools/
 │   │   ├── cosmos/           #   - Azure Cosmos DB リーダー（NoSQL JSON Pointer モード & Gremlin GraphSON モード）
 │   │   └── factory/          #   - JobConfig からのコネクタ生成ファクトリ
 │   ├── ledger/               # pgt_meta スキーマ管理 (migration_job, id_map, batch_log, verify_result) と UUID 正規化
-│   ├── target/pggql/         # Preflight 検査、pgx.CopyFrom バッチ投入、端点解決、gql.compact()、publish 処理
+│   ├── target/pggql/         # Preflight 検査、pgx.CopyFrom バッチ投入、端点解決、CSR rebuild、publish 処理
 │   ├── pipeline/             # ヒープ上限付きノード・エッジストリーミング実行パイプライン
 │   ├── verify/               # Tier 1（構造）、Tier 2（正規化 SHA-256）、Tier 3（実機 ISO GQL）等価性検証器
 │   ├── plan/                 # ソース検査＋ターゲット Preflight プランナー
@@ -611,7 +602,7 @@ pggql-tools/
 │   └── report/               # 構造化 JSON レポート出力 (apiVersion: pggql.tools/v1alpha1)
 ├── spec/
 │   ├── MIG-01-type-mapping.md # 値ドメイン、ワイヤタグ 0x11..0x15、INT32_MIN 昇格、Decimal スケール保持仕様
-│   ├── MIG-02-key-mapping.md  # 正規化キー符号化 (0x01..0x04)、id_map 全単射、エッジ端点参照整合性仕様
+│   ├── MIG-02-key-mapping.md  # 正規化キー符号化 (0x01..0x03)、id_map 全単射、エッジ端点参照整合性仕様
 │   ├── MIG-03-recovery.md     # 8状態再開可能バッチ状態機械＆単一トランザクションコミットプロトコル
 │   └── MIG-04-equivalence.md  # グラフ同型性定義＆Tier 1/2/3 等価性検証仕様
 ├── formal/
@@ -686,30 +677,20 @@ az deployment group create \
 
 ## 📐 形式仕様と機械検証済み証明（Lean 4 & TLA+）
 
-`pggql-tools` のデータ整合性に関する中核契約は `spec/MIG-01..04.md` に定義され、**Lean 4**（[`formal/Migration.lean`](formal/Migration.lean)、`sorry` ゼロ）および **TLA+**（[`formal/tla/Recovery.tla`](formal/tla/Recovery.tla)）によって機械検証されています。
+Lean は抽象モデルの性質を検証します。実装との対応は Go と共通のキー符号化例、PG18・19 の回帰試験、TLC の有限状態検査（`make test-tla`）で確認します。
 
 | 仕様書 / 検証コード | 定理・不変条件 | 機械検証された性質 |
 | :--- | :--- | :--- |
 | [`spec/MIG-01-type-mapping.md`](spec/MIG-01-type-mapping.md)<br>[`formal/Migration.lean`](formal/Migration.lean) | **T1**: `unpack_pack_id`<br>**T2**: `pack_int32Min_promotes_to_decimal` | すべての `Scalar`（`bool`, `int32`, `float64Bits`, `utf8`, `decimal`）が `native-typed-v3` のワイヤタグ `0x11..0x15` を介して無劣化で往復変換され、`-2147483648`（`INT32_MIN`）が `scale = 0` の `GQL_PROPERTY_EXACT`（`0x15`）へ決定論的に昇格されることを証明。 |
-| [`spec/MIG-02-key-mapping.md`](spec/MIG-02-key-mapping.md)<br>[`formal/Migration.lean`](formal/Migration.lean) | **T3**: `decodeKey_encodeKey` & `encodeKey_injective`<br>**T4**: `IdMap.toDst_injective`<br>**T5**: `mapEdge_preserves_endpoints`, `unmapEdge_mapEdge_id`, `mapEdge_injective` | タグ接頭辞（`0x01..0x04`）と長さ接頭辞を持つ正規化キーが異なる型や複合キー境界で決して衝突しないこと、`IdMap` が全単射であること、エッジ変換が端点準同型性と多重辺・自己ループを保持することを証明。 |
+| [`spec/MIG-02-key-mapping.md`](spec/MIG-02-key-mapping.md)<br>[`formal/Migration.lean`](formal/Migration.lean) | **T3**: `decodeKey_encodeKey` & `encodeKey_injective`<br>**T4**: `IdMap.toDst_injective`<br>**T5**: `mapEdge_preserves_endpoints`, `unmapEdge_mapEdge_id`, `mapEdge_injective` | 型付きキーのモデルの単射性、端点対応の保存。バイト列については Go と Lean で同じ例をテスト。 |
 | [`spec/MIG-03-recovery.md`](spec/MIG-03-recovery.md)<br>[`formal/Migration.lean`](formal/Migration.lean)<br>[`formal/tla/Recovery.tla`](formal/tla/Recovery.tla) | **T6**: `applyBatch_idempotent`<br>**TLA+ Safety**: `NoDuplicateNodes`, `NoDanglingEdges`, `NoUncompactedDeltaOnVerify`, `PublishedImpliesVerified` | クラッシュや ACK 消失後のバッチ再適用が完全に冪等（`applyBatch (applyBatch st b) b = applyBatch st b`）であり、未圧縮の `_adj_delta` や未検証の Epoch を持つグラフが `VERIFIED` や `PUBLISHED` に到達しないことを検証。 |
 | [`spec/MIG-04-equivalence.md`](spec/MIG-04-equivalence.md) | 3段階グラフ同型性検証仕様 | 頂点・エッジ全単射 $\phi_V, \phi_E$、タグ分岐 SQL スカラー抽出式、全件 SHA-256 マルチセット比較、および ISO GQL クエリ実行等価性を定義。 |
 
 ---
 
-## 🏗️ 大規模本番想定検証（`tiny` – `P3`: ルートあたり最大 5.6億レコード）
+## 本番規模試験の記録と再検証
 
-`pggql-tools` は、決定論的サプライチェーン・グラフ（`seed = 20260829`、頂点9ラベル・エッジ9タイプ、`native-typed-v3` の全5種ワイヤタグ `0x11..0x15` を網羅）を用いた **5段階のデータ規模（`tiny` / `P0` / `P1` / `P2` / `P3`）× 全7種のソース環境（`csv`, `postgres`, `age` 1.7, `neo4j44` 4.4.48, `neo4j526` 5.26.30, `cosmos` NoSQL, `gremlin` Cosmos Gremlin）× 全2種のターゲット環境（PostgreSQL 18 / 19 上の `pggql`）** の全組み合わせ、ならびに移行途中の障害注入からの再開検証（`F1`: 進捗40%以上での `SIGKILL`、`F2`: ターゲット PostgreSQL 切断・再起動、`F3`: ソース Neo4j コンテナ再起動、`F4`: Cosmos DB HTTP `429` レート制限バックオフ）において完全一致（PASS）を実証しています。
-
-| Wave | スケール | 頂点数 | エッジ数 | ルートあたり総レコード数 | 検証結果 | 重複 V/E | 正規化レンジ Merkle `RootSHA256` | 証跡サマリ |
-| :--- | :--- | ---: | ---: | ---: | :---: | :---: | :--- | :--- |
-| **Wave 0**（ローカル） | `tiny` | 160 | 400 | 560 | `9 / 9 PASS` | `0 / 0` | `c92843d7a764aeeb...` | [`results/wave0/SUMMARY.md`](production-simulation/results/wave0/SUMMARY.md) |
-| **Wave 1**（Azure） | `tiny` + `P0` | 100,000 | 358,000 | 458,000 | `34 / 34 PASS` | `0 / 0` | `3a31d020a4ec2d94...` | [`results/wave1/SUMMARY.md`](production-simulation/results/wave1/SUMMARY.md) |
-| **Wave 2**（Azure） | `P1` | 1,600,000 | 4,000,000 | 5,600,000 | `20 / 20 PASS` | `0 / 0` | `04f9889aa4d902fa...` | [`results/wave2/SUMMARY.md`](production-simulation/results/wave2/SUMMARY.md) |
-| **Wave 3**（Azure） | `P2` | 16,000,000 | 40,000,000 | 56,000,000 | `20 / 20 PASS` | `0 / 0` | `e4e3b00b99028ebc...` | [`results/wave3/SUMMARY.md`](production-simulation/results/wave3/SUMMARY.md) |
-| **Wave 4**（Azure） | `P3` | 160,000,000 | 400,000,000 | 560,000,000（59.2億属性） | `20 / 20 PASS` | `0 / 0` | `3126f35c646a8e38...` | [`results/wave4/SUMMARY.md`](production-simulation/results/wave4/SUMMARY.md) |
-
-マルチリージョン Azure Bicep 検証基盤、障害注入スクリプト、およびリソース完全削除レシートの詳細は [`production-simulation/README.md`](production-simulation/README.md) を参照してください。
+旧版ではローカル9件と Azure 94件のレシートに PASS が記録されています。Azure の計画は通常70件と障害56件です。障害記録は24件にとどまり、P2は14件で工程資料が不足し、P3は通常14件中10件で書き込みが0件でした。全経路の初回所要時間、復旧、2 GiB 未満のメモリ使用量は未確認です。新しい判定基準と再実行手順は[検証基盤の説明](production-simulation/README.md)を参照してください。
 
 ---
 

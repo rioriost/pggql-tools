@@ -8,8 +8,8 @@
 (*     FINALIZE_NODES -> STAGE_EDGES -> FINALIZE_GRAPH -> VERIFIED ->      *)
 (*     PUBLISHED                                                           *)
 (*   - Single-transaction batch + ledger commit for nodes and edges        *)
-(*   - Adjacency delta accumulation (_adj_delta) on edge insertion and     *)
-(*     convergence to 0 via gql.compact(storage_schema, 4096)              *)
+(*   - Two directional CSR passes after clearing old adjacency           *)
+(*     Reverification, failed checks and invalidation before publication   *)
 (*   - Arbitrary crash and restart transitions at any pre-publish state    *)
 (*   - Safety invariants:                                                  *)
 (*       * NoDuplicateNodes                                                *)
@@ -57,7 +57,8 @@ VARIABLES
     nodeRows,           \* Sequence of committed node keys in <storage_schema>.nodes
     idMap,              \* Set of mapped source node keys in pgt_meta.id_map
     edgeRows,           \* Set of committed edge records [id |-> e, src |-> s, dst |-> d]
-    adjDeltaCount,      \* Uncompacted rows remaining in <storage_schema>._adj_delta
+    csrPass,
+    adjDeltaCount,      \* Residual delta rows
     verifiedEpoch       \* Epoch for which MIG-04 verification recorded PASS (0 if none)
 
 vars == <<
@@ -69,6 +70,7 @@ vars == <<
     nodeRows,
     idMap,
     edgeRows,
+    csrPass,
     adjDeltaCount,
     verifiedEpoch
 >>
@@ -91,6 +93,7 @@ TypeOK ==
     /\ SeqRange(nodeRows) \subseteq NodeBatches
     /\ idMap \subseteq NodeBatches
     /\ edgeRows \subseteq EdgeRecordSet
+    /\ csrPass \in 0..3
     /\ adjDeltaCount \in Nat
     /\ verifiedEpoch \in Nat
 
@@ -107,6 +110,7 @@ Init ==
     /\ idMap = {}
     /\ edgeRows = {}
     /\ adjDeltaCount = 0
+    /\ csrPass = 0
     /\ verifiedEpoch = 0
 
 -----------------------------------------------------------------------------
@@ -118,7 +122,7 @@ Preflight ==
     /\ ~inCrash
     /\ state = "PLANNED"
     /\ state' = "PREFLIGHTED"
-    /\ UNCHANGED <<epoch, inCrash, committedNodeBatches, committedEdgeBatches,
+    /\ UNCHANGED <<csrPass, epoch, inCrash, committedNodeBatches, committedEdgeBatches,
                    nodeRows, idMap, edgeRows, adjDeltaCount, verifiedEpoch>>
 
 \* PREFLIGHTED -> STAGE_NODES
@@ -126,7 +130,7 @@ BeginStageNodes ==
     /\ ~inCrash
     /\ state = "PREFLIGHTED"
     /\ state' = "STAGE_NODES"
-    /\ UNCHANGED <<epoch, inCrash, committedNodeBatches, committedEdgeBatches,
+    /\ UNCHANGED <<csrPass, epoch, inCrash, committedNodeBatches, committedEdgeBatches,
                    nodeRows, idMap, edgeRows, adjDeltaCount, verifiedEpoch>>
 
 \* Single-transaction commit of node batch b:
@@ -137,11 +141,11 @@ CommitNodeBatch(b) ==
     /\ state = "STAGE_NODES"
     /\ b \in NodeBatches
     /\ IF b \in committedNodeBatches
-       THEN UNCHANGED <<committedNodeBatches, nodeRows, idMap>>
+       THEN UNCHANGED <<csrPass, committedNodeBatches, nodeRows, idMap>>
        ELSE /\ committedNodeBatches' = committedNodeBatches \cup {b}
             /\ nodeRows' = Append(nodeRows, b)
             /\ idMap' = idMap \cup {b}
-    /\ UNCHANGED <<state, epoch, inCrash, committedEdgeBatches,
+    /\ UNCHANGED <<csrPass, state, epoch, inCrash, committedEdgeBatches,
                    edgeRows, adjDeltaCount, verifiedEpoch>>
 
 \* STAGE_NODES -> FINALIZE_NODES once all node batches are committed.
@@ -150,7 +154,7 @@ FinalizeNodes ==
     /\ state = "STAGE_NODES"
     /\ committedNodeBatches = NodeBatches
     /\ state' = "FINALIZE_NODES"
-    /\ UNCHANGED <<epoch, inCrash, committedNodeBatches, committedEdgeBatches,
+    /\ UNCHANGED <<csrPass, epoch, inCrash, committedNodeBatches, committedEdgeBatches,
                    nodeRows, idMap, edgeRows, adjDeltaCount, verifiedEpoch>>
 
 \* FINALIZE_NODES -> STAGE_EDGES
@@ -158,12 +162,12 @@ BeginStageEdges ==
     /\ ~inCrash
     /\ state = "FINALIZE_NODES"
     /\ state' = "STAGE_EDGES"
-    /\ UNCHANGED <<epoch, inCrash, committedNodeBatches, committedEdgeBatches,
+    /\ UNCHANGED <<csrPass, epoch, inCrash, committedNodeBatches, committedEdgeBatches,
                    nodeRows, idMap, edgeRows, adjDeltaCount, verifiedEpoch>>
 
 \* Single-transaction commit of edge batch e:
 \* Requires endpoints EdgeSrc(e) and EdgeDst(e) to resolve in pgt_meta.id_map.
-\* Inserting an edge triggers gql._record_adjacency(), incrementing adjDeltaCount.
+\* The bulk writer suppresses delta triggers.
 CommitEdgeBatch(e) ==
     /\ ~inCrash
     /\ state = "STAGE_EDGES"
@@ -171,34 +175,46 @@ CommitEdgeBatch(e) ==
     /\ EdgeSrc(e) \in idMap
     /\ EdgeDst(e) \in idMap
     /\ IF e \in committedEdgeBatches
-       THEN UNCHANGED <<committedEdgeBatches, edgeRows, adjDeltaCount>>
+       THEN UNCHANGED <<csrPass, committedEdgeBatches, edgeRows, adjDeltaCount>>
        ELSE /\ committedEdgeBatches' = committedEdgeBatches \cup {e}
             /\ edgeRows' = edgeRows \cup {[id |-> e, src |-> EdgeSrc(e), dst |-> EdgeDst(e)]}
-            /\ adjDeltaCount' = adjDeltaCount + 1
-    /\ UNCHANGED <<state, epoch, inCrash, committedNodeBatches,
+            /\ adjDeltaCount' = adjDeltaCount
+    /\ UNCHANGED <<csrPass, state, epoch, inCrash, committedNodeBatches,
                    nodeRows, idMap, verifiedEpoch>>
 
-\* STAGE_EDGES -> FINALIZE_GRAPH once all edge batches are committed.
+\* Separate commits for clearing CSR and the two directions. A restart
+\* can discard any partial build. Only pass 3 has both directions.
+BuildCSR ==
+    /\ ~inCrash
+    /\ state = "STAGE_EDGES"
+    /\ committedEdgeBatches = EdgeBatches
+    /\ csrPass < 3
+    /\ csrPass' = csrPass + 1
+    /\ UNCHANGED <<state, epoch, inCrash, committedNodeBatches, committedEdgeBatches,
+                   nodeRows, idMap, edgeRows, adjDeltaCount, verifiedEpoch>>
+
 BeginFinalizeGraph ==
     /\ ~inCrash
     /\ state = "STAGE_EDGES"
     /\ committedEdgeBatches = EdgeBatches
+    /\ csrPass = 3
+    /\ adjDeltaCount = 0
     /\ state' = "FINALIZE_GRAPH"
-    /\ UNCHANGED <<epoch, inCrash, committedNodeBatches, committedEdgeBatches,
+    /\ UNCHANGED <<csrPass, epoch, inCrash, committedNodeBatches, committedEdgeBatches,
                    nodeRows, idMap, edgeRows, adjDeltaCount, verifiedEpoch>>
 
-\* Iterative execution of SELECT gql.compact(storage_schema, 4096) in FINALIZE_GRAPH:
-\* Drains uncompacted adjacency delta rows into _adj_base chunks.
-CompactGraphStep ==
+\* Starting a new check revokes prior success. Failure or interruption
+\* leaves FINALIZE_GRAPH with no publishable check.
+Invalidate ==
     /\ ~inCrash
-    /\ state = "FINALIZE_GRAPH"
-    /\ adjDeltaCount > 0
-    /\ adjDeltaCount' = adjDeltaCount - 1
-    /\ UNCHANGED <<state, epoch, inCrash, committedNodeBatches, committedEdgeBatches,
-                   nodeRows, idMap, edgeRows, verifiedEpoch>>
+    /\ state = "VERIFIED"
+    /\ state' = "FINALIZE_GRAPH"
+    /\ verifiedEpoch' = 0
+    /\ UNCHANGED <<csrPass, epoch, inCrash, committedNodeBatches, committedEdgeBatches,
+                   nodeRows, idMap, edgeRows, adjDeltaCount>>
 
 \* FINALIZE_GRAPH -> VERIFIED:
-\* Requires all node & edge batches committed and gql.compact converged (adjDeltaCount = 0).
+\* Requires all node & edge batches committed and CSR complete (adjDeltaCount = 0).
 VerifyGraph ==
     /\ ~inCrash
     /\ state = "FINALIZE_GRAPH"
@@ -207,7 +223,7 @@ VerifyGraph ==
     /\ adjDeltaCount = 0
     /\ state' = "VERIFIED"
     /\ verifiedEpoch' = epoch
-    /\ UNCHANGED <<epoch, inCrash, committedNodeBatches, committedEdgeBatches,
+    /\ UNCHANGED <<csrPass, epoch, inCrash, committedNodeBatches, committedEdgeBatches,
                    nodeRows, idMap, edgeRows, adjDeltaCount>>
 
 \* VERIFIED -> PUBLISHED:
@@ -218,7 +234,7 @@ PublishGraph ==
     /\ verifiedEpoch = epoch
     /\ adjDeltaCount = 0
     /\ state' = "PUBLISHED"
-    /\ UNCHANGED <<epoch, inCrash, committedNodeBatches, committedEdgeBatches,
+    /\ UNCHANGED <<csrPass, epoch, inCrash, committedNodeBatches, committedEdgeBatches,
                    nodeRows, idMap, edgeRows, adjDeltaCount, verifiedEpoch>>
 
 \* Crash can occur at any non-terminal state; uncommitted work is rolled back by PostgreSQL,
@@ -227,7 +243,7 @@ Crash ==
     /\ ~inCrash
     /\ state /= "PUBLISHED"
     /\ inCrash' = TRUE
-    /\ UNCHANGED <<state, epoch, committedNodeBatches, committedEdgeBatches,
+    /\ UNCHANGED <<csrPass, state, epoch, committedNodeBatches, committedEdgeBatches,
                    nodeRows, idMap, edgeRows, adjDeltaCount, verifiedEpoch>>
 
 \* Resume / Restart increments the fencing epoch and resumes from persisted state.
@@ -237,6 +253,7 @@ Restart ==
     /\ inCrash
     /\ inCrash' = FALSE
     /\ epoch' = epoch + 1
+    /\ csrPass' = IF state = "STAGE_EDGES" THEN 0 ELSE csrPass
     /\ state' = IF state = "VERIFIED" THEN "FINALIZE_GRAPH" ELSE state
     /\ UNCHANGED <<committedNodeBatches, committedEdgeBatches,
                    nodeRows, idMap, edgeRows, adjDeltaCount, verifiedEpoch>>
@@ -254,7 +271,8 @@ Next ==
     \/ BeginStageEdges
     \/ \E e \in EdgeBatches : CommitEdgeBatch(e)
     \/ BeginFinalizeGraph
-    \/ CompactGraphStep
+    \/ BuildCSR
+    \/ Invalidate
     \/ VerifyGraph
     \/ PublishGraph
     \/ Crash
@@ -284,9 +302,9 @@ NoDanglingEdges ==
         /\ e.dst \in committedNodeBatches
 
 \* 3. NoUncompactedDeltaOnVerify: Entering or remaining in VERIFIED or PUBLISHED
-\*    requires gql.compact(storage_schema, 4096) to have drained _adj_delta to 0.
+\*    requires both passes done and _adj_delta empty.
 NoUncompactedDeltaOnVerify ==
-    (state \in {"VERIFIED", "PUBLISHED"}) => (adjDeltaCount = 0)
+    (state \in {"VERIFIED", "PUBLISHED"}) => (adjDeltaCount = 0 /\ csrPass = 3)
 
 \* 4. PublishedImpliesVerified: A graph is PUBLISHED only if it passed verification
 \*    in the current active epoch with all nodes, edges, and compaction complete.
