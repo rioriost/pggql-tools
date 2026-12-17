@@ -1,0 +1,1065 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="description" content="pggql-tools におけるグラフデータベースクエリー変換機能（Cypher / openCypher / Apache AGE / Apache Gremlin 等から ISO GQL への変換、QGIR と Lean 4 による意味論固定・等価性証明、APOC 変換・ワークアラウンド提示、パッチ出力）の設計仕様。">
+<title>pggql-tools｜グラフクエリー変換機能の設計案（ISO GQL）</title>
+<style>
+:root{--ink:#112b41;--text:#243e50;--muted:#506679;--line:#cedbe0;--bg:#eef3f4;--tint:#f3f7f8;--accent:#006b64;--sea:#dff4ef;--blue:#225593;--ice:#e9f1fc;--amber:#97451a;--sand:#fff3e6;--purple:#563d7c;--lav:#f2eef9;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;--sans:-apple-system,BlinkMacSystemFont,"Helvetica Neue","Hiragino Sans","Yu Gothic UI","Yu Gothic",Meiryo,sans-serif}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{scroll-padding-top:26px}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.82 var(--sans);line-break:strict;overflow-wrap:anywhere;-webkit-font-smoothing:antialiased}
+a{color:var(--blue);text-underline-offset:.19em;text-decoration-thickness:1px}
+a:hover{color:var(--accent)}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #cb7225;outline-offset:3px}
+.skip{position:absolute;top:-8rem;left:10px;background:white;padding:10px;z-index:8}
+.skip:focus{top:8px}
+.shell{max-width:1296px;margin:auto;display:grid;grid-template-columns:236px minmax(0,1fr);gap:34px;padding:32px 32px 72px}
+aside{align-self:start;position:sticky;top:26px;padding:7px 0;max-height:calc(100vh - 38px);overflow:auto}
+.brand{display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;font:bold 20px/1.4 var(--mono);letter-spacing:-.055em}
+.brand svg{width:36px;height:36px}
+.edition{margin:15px 0 22px;color:var(--muted);font:12px/1.75 var(--mono)}
+.sibling{display:inline-block;margin:0 0 18px;font-size:12.5px;color:var(--blue);background:var(--ice);padding:4px 9px;border-radius:5px;text-decoration:none}
+.sibling:hover{background:#dce9fa;color:var(--ink)}
+nav>a{display:flex;padding:8.5px 8px;align-items:baseline;gap:12px;text-decoration:none;border-left:3px solid transparent;color:var(--text);font-size:13.8px;font-weight:550}
+nav>a span{font:12px var(--mono);color:var(--muted)}
+nav>a:hover{background:#e3ebee}
+nav>a[aria-current]{background:#d5ebe8;border-color:var(--accent);color:#005950}
+nav>a[aria-current] span{color:var(--accent)}
+button{font:inherit;color:inherit;cursor:pointer;background:white}
+.print{display:flex;gap:8px;align-items:center;margin:22px 0 0 10px;border:1px solid #b7cbd2;border-radius:6px;padding:5px 12px;font-size:13px}
+.print svg{width:16px;height:16px}
+.print:hover{border-color:var(--accent);color:var(--accent)}
+main{min-width:0}
+section{position:relative;padding:clamp(34px,4.7vw,64px);background:#fff;border:1px solid #d5e1e4;border-radius:12px;box-shadow:0 4px 10px #153e5304;margin-bottom:26px}
+section:last-child{margin-bottom:0}
+section>:last-child{margin-bottom:0}
+.head{display:flex;align-items:center;justify-content:space-between;gap:10px;color:var(--accent);font:600 12px/1.45 var(--mono);letter-spacing:.09em;text-transform:uppercase;padding-bottom:14px;border-bottom:1px solid var(--line);margin-bottom:24px}
+.head span:last-child{color:#58717f;letter-spacing:.035em;font-weight:500;text-align:right}
+h1,h2,h3,h4{margin:0;color:var(--ink);line-height:1.44;letter-spacing:-.018em;text-wrap:pretty}
+h1{font-size:clamp(28px,2.9vw,41px);font-weight:720}
+h1 b{display:block;font:700 clamp(36px,4.5vw,58px)/1.16 var(--mono);letter-spacing:-.06em;margin-bottom:6px;color:var(--ink)}
+h2{font-size:clamp(25px,2.4vw,33px);letter-spacing:-.03em}
+h3{font-size:1.14em;margin:1.65em 0 .5em}
+h4{font-size:1em;margin-bottom:.35em}
+p{margin:.72em 0}
+strong{color:var(--ink);font-weight:680}
+.lead{font-size:1.07em;color:#354f63;margin:.78em 0 1.3em;line-height:1.84}
+.tag{display:inline-flex;align-items:center;font:600 12px/1.7 var(--sans);letter-spacing:.03em;padding:1px 9px;color:var(--accent);background:var(--sea);border-radius:4px;white-space:nowrap;vertical-align:2px}
+.tag.later{color:var(--muted);background:#e9eff2}
+.tag.warn{color:var(--amber);background:var(--sand)}
+.tag.test{color:var(--blue);background:var(--ice)}
+.tag.proof{color:var(--purple);background:var(--lav)}
+.sub,.note,figcaption{color:var(--muted);font-size:.86em;line-height:1.75}
+figcaption{margin:.7em 0 0}
+code,kbd{font:.91em/1.55 var(--mono);background:#edf3f5;color:#153b53;padding:.11em .28em;border-radius:3px;overflow-wrap:anywhere}
+a code{color:inherit}
+pre{background:#102e42;color:#edf8fd;padding:18px 21px;border-radius:7px;line-height:1.62;font-size:.87em;white-space:pre-wrap;tab-size:2;overflow-wrap:anywhere;margin:1em 0}
+pre code{color:inherit;background:none;padding:0;font-size:1em;line-height:inherit}
+pre i{color:#9ad5ce;font-style:normal}
+pre b{color:#8fe0cc}
+pre em{color:#ffce8f;font-style:normal}
+pre del{color:#ff9da4;text-decoration:none}
+pre ins{color:#9ef0c9;text-decoration:none}
+pre.light{background:#f1f6f8;color:#16384d;border:1px solid #d9e5e9}
+pre.light i{color:#4a6a7a}
+pre.light b{color:var(--accent)}
+pre.light em{color:#823713}
+.twocol{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:22px;align-items:start;margin:1.45em 0}
+.twocol>div{min-width:0}
+.twocol h3:first-child,.twocol pre:first-child,.twocol p:first-child{margin-top:0}
+.twocol>div>:last-child,.twocol>pre{margin-bottom:0}
+.twocol pre{font-size:.83em;padding:15px}
+.twocol.balance{grid-template-columns:1fr 1.14fr}
+.threecol{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:1.35em 0}
+.card{background:var(--tint);border:1px solid var(--line);border-radius:8px;padding:16px 18px}
+.card h3{margin:0 0 .45em;font-size:1.02em}
+.card p{margin:.35em 0;font-size:.91em}
+.card.selected{background:#eef8f5;border-color:#6cb6aa}
+.rule{border-top:2px solid #518c90;padding-top:.85em}
+.rule p{font-size:.94em}
+figure{margin:1.45em 0}
+figure svg{display:block;width:100%;height:auto}
+.diagram{background:#f6f9fa;border:1px solid #d8e5e7;border-radius:9px;padding:10px}
+.diagram text,.example text{font-family:var(--sans);fill:var(--ink);font-size:14px}
+.diagram .cap,.example .cap{font:600 12px var(--mono);letter-spacing:.06em;fill:#446276}
+.diagram .title,.example .title{font-size:16.5px;font-weight:700}
+.diagram .small,.example .small{font-size:12.5px;fill:#3b5568}
+.diagram .mono,.example .mono{font-family:var(--mono);font-size:12px}
+.diagram .green,.example .green{fill:var(--accent)}
+.diagram .blue{fill:var(--blue)}
+.diagram .purple{fill:var(--purple)}
+.smallflow{display:none}
+table{width:100%;border-collapse:collapse;margin:1em 0 1.2em;text-align:left;line-height:1.66;font-size:.91em;table-layout:fixed}
+th,td{padding:11px 10px;vertical-align:top;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+th{background:#edf3f5;color:#365567;font-size:.9em;font-weight:650;border-top:1px solid #bdcfd5}
+tbody th{background:transparent;color:var(--ink);font-size:.98em;border-top:none}
+tr:nth-child(even) td,tr:nth-child(even) th{background:#f8fbfb}
+th:first-child{width:21%}
+.compare th:first-child{width:18%}
+.compare th:nth-child(2){width:36%}
+.slim th:first-child{width:19%}
+.slim th:nth-child(2){width:27%}
+.apoc-table th:first-child{width:23%}
+.apoc-table th:nth-child(2){width:15%}
+.apoc-table th:nth-child(3){width:31%}
+ul,ol{padding-left:1.25em;margin:.7em 0 1em}
+li{margin:.42em 0}
+li::marker{color:var(--accent);font-weight:650}
+.call{border-left:4px solid var(--accent);padding:14px 18px;background:#eef8f5;font-size:.94em;margin:1.35em 0}
+.call.caution{border-color:#be6933;background:var(--sand)}
+.call.proof{border-color:var(--purple);background:var(--lav)}
+.call p{margin:.36em 0}
+.call :first-child{margin-top:0}
+.call :last-child{margin-bottom:0}
+.steps{list-style:none;padding:0;counter-reset:item}
+.steps>li{position:relative;counter-increment:item;padding:.1em 0 .72em 2.85em;margin:.58em 0;border-bottom:1px solid #dde6e8}
+.steps>li:last-child{border-bottom:0;padding-bottom:0}
+.steps>li:before{content:counter(item,decimal-leading-zero);position:absolute;left:0;top:.23em;font:600 .91em/1.9 var(--mono);color:var(--accent);width:2.25em;text-align:center;border-radius:4px;background:#e7f4f2}
+.steps p{margin:.2em 0;font-size:.94em}
+.path{display:flex;flex-wrap:wrap;gap:.45em;align-items:center;margin:1.1em 0}
+.path span{color:#005950;background:var(--sea);padding:6px 9px;border-radius:5px;font-size:.83em;font-weight:640}
+.path span.purple{color:var(--purple);background:var(--lav)}
+.path b{color:#64808a;font-size:1em}
+.lab{background:#f4f8fa;border:1px solid var(--line);border-radius:8px;padding:18px 20px;margin:1.25em 0}
+.lab h3{margin:0 0 .4em;font-size:1.05em}
+.lab p{font-size:.91em;margin:.4em 0}
+.lab-bar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:center;margin:.85em 0}
+.choices{display:flex;flex-wrap:wrap;gap:7px}
+.choices button{border:1px solid #abc3cc;border-radius:6px;padding:6px 11px;font-size:.82em;line-height:1.5}
+.choices button[aria-pressed=true]{background:#005e59;color:white;border-color:#005e59}
+.choices.mode button[aria-pressed=true]{background:var(--blue);border-color:var(--blue);color:white}
+.meter{display:grid;grid-template-columns:repeat(3,1fr);margin:.9em 0;gap:1em}
+.meter>div{border-top:1px solid #bdd0d7;padding-top:.45em;color:var(--muted);font-size:.83em}
+.meter b{display:block;font:600 1.05em/1.55 var(--mono);color:var(--ink)}
+.lab pre{margin:.6em 0;font-size:.81em;padding:14px}
+.lab-diag{margin-top:.8em;padding:10px 13px;border-radius:6px;background:#eef8f5;border-left:4px solid var(--accent);font-size:.89em;color:var(--ink)}
+.lab-diag.warn{background:var(--sand);border-color:#be6933}
+.checklist{display:grid;grid-template-columns:1fr 1fr;gap:.45em 1.6em;padding:0;list-style:none}
+.checklist li{border-top:1px solid var(--line);padding:.78em 0 0;margin:.35em 0;font-size:.92em}
+.checklist b{display:block;color:var(--ink);margin-bottom:.25em}
+.refs{font-size:.89em;line-height:1.72;margin:.5em 0 0}
+.refs div{display:grid;grid-template-columns:10.5em 1fr;gap:1em;padding:.65em 0;border-top:1px solid var(--line)}
+.refs dt{font-weight:680;color:var(--ink)}
+.refs dd{margin:0}
+.refs a{display:inline-block;margin-right:1.05em}
+footer{margin:1.7em 0 0;display:flex;justify-content:space-between;gap:12px;font-size:.8em;color:var(--muted)}
+.detail{background:#f3f8fb;margin:1.1em 0;padding:12px 16px;border-radius:5px;font-size:.92em}
+.detail summary{cursor:pointer;color:var(--blue);font-weight:650}
+.detail p:last-child{margin-bottom:0}
+@media screen and (max-width:1030px){
+.shell{display:block;max-width:930px;padding:0 22px 32px}
+aside{position:static;max-height:none;padding:18px 0 14px;display:grid;grid-template-columns:1fr auto;align-items:center;gap:12px}
+nav{display:flex;grid-column:1/-1;overflow-x:auto;gap:6px;scrollbar-width:thin}
+nav>a{flex:none;font-size:13px;border:0;padding:6px 11px;gap:7px;border-radius:5px;background:white}
+.edition,.sibling{display:none}.print{margin:0}.brand{font-size:18px}.brand svg{width:30px;height:30px}
+.threecol{grid-template-columns:1fr}
+}
+@media screen and (max-width:720px){
+body{font-size:15.5px;line-height:1.79}
+.shell{padding:0 10px 10px}aside{padding-left:4px;padding-right:4px}
+section{border-radius:7px;padding:26px 20px;margin-bottom:14px}
+.head{font-size:10.5px;margin-bottom:20px;letter-spacing:.035em}
+.head span:last-child{font-size:10px}
+h1{font-size:25px}h2{font-size:23px}
+h3{font-size:1.12em}.lead{font-size:1em}
+.twocol,.twocol.balance,.threecol,.checklist,.meter{grid-template-columns:1fr;gap:15px}
+pre,.twocol pre{font-size:12.5px;padding:13px}
+.call{padding:12px 14px}
+table,tbody,tr,td,tbody th{display:block;width:100%!important}
+thead{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+table{font-size:.94em}
+tr{padding:11px 0;border-top:1px solid #bed3d9}
+tbody th,td{padding:4px 0;border:0;background:transparent!important}
+tbody th{color:var(--accent);font-size:1.04em}
+td[data-title]::before{content:attr(data-title);display:block;color:var(--muted);font-size:.82em;font-weight:650;letter-spacing:.035em}
+.diagram{display:none}.smallflow{display:block}
+.smallflow li{margin:.5em 0;padding:9px 12px;background:var(--tint);border-radius:5px}
+.lab{padding:14px}
+.refs div{grid-template-columns:1fr;gap:4px}
+footer{flex-wrap:wrap}
+}
+@page{size:A4;margin:15mm 15mm 14mm}
+@media print{
+body{font-size:9.8pt;line-height:1.58;background:white;color:#213a4a;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+.shell,main{display:block;max-width:none;margin:0;padding:0}
+aside,.skip,.smallflow,.lab,footer a{display:none!important}
+.detail{display:none}
+section{padding:0;margin:0;border:none;box-shadow:none;break-after:page;border-radius:0}
+section:last-child{break-after:auto}
+.head{font-size:8.5pt;margin-bottom:13pt;padding-bottom:8pt}
+h1{font-size:23pt}h1 b{font-size:33pt}h2{font-size:19pt}h3{font-size:12pt;margin:1.15em 0 .45em}
+h2,h3,h4{break-after:avoid}
+.lead{font-size:11pt;line-height:1.66;margin:.65em 0 1em}
+pre,.twocol pre{font-size:8.4pt;line-height:1.46;padding:9pt 11pt}
+pre{background:#f0f5f6;color:#16384d;border:1px solid #d6e4e7}pre i{color:#4a6a7a}pre b{color:var(--accent)}pre em{color:#823713}pre del{color:#9a2b2b}pre ins{color:#005950}
+.diagram{display:block;padding:5pt}
+table{display:table;font-size:8.9pt;line-height:1.5;margin:.7em 0 1em}
+th,td{padding:5pt 6.5pt}
+thead{display:table-header-group}
+figure,pre,tr,.call,.steps>li,.twocol,.threecol{break-inside:avoid}
+figure,.twocol,.threecol{margin:1em 0}
+.call{margin:1.1em 0;padding:9pt 12pt}
+.steps>li{margin:.35em 0;padding-bottom:.55em}
+a{text-decoration:none}
+.note,figcaption,.sub{font-size:9pt;line-height:1.55}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#overview">本文に移動</a>
+<div class="shell">
+<aside>
+<a class="brand" href="#overview">
+<svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="9" fill="#123348"/><path d="M8 12h10l4 6-4 6H8m10-6h10m-4-5 5 5-5 5" stroke="#9ce0d0" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="12" r="2.8" fill="#fff"/><circle cx="8" cy="24" r="2.8" fill="#fff"/><circle cx="29" cy="18" r="3.4" fill="#4cd0ac"/></svg>
+pggql-tools</a>
+<div class="edition">CONVERT ARCHITECTURE / 1.0<br>2026.12.16 &nbsp;·&nbsp; クエリー変換仕様</div>
+<a class="sibling" href="architecture.html">← データ移行設計書（architecture.html）</a>
+<nav aria-label="目次">
+<a href="#overview" aria-current="location"><span>01</span>全体像</a>
+<a href="#dialects"><span>02</span>変換元言語と出力先</a>
+<a href="#semantics"><span>03</span>言語間の意味論的差異</a>
+<a href="#ir"><span>04</span>QGIR と意味論の固定</a>
+<a href="#proof"><span>05</span>形式証明による等価性</a>
+<a href="#apoc"><span>06</span>APOC 対応と代替提案</a>
+<a href="#io"><span>07</span>入出力とパッチ生成</a>
+<a href="#considerations"><span>08</span>追加すべき設計考慮点</a>
+<a href="#verification"><span>09</span>4 エンジン検証と開発工程</a>
+<a href="#roadmap"><span>10</span>CLI 仕様と実装計画</a>
+</nav>
+<button type="button" class="print" id="print" hidden><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 8V2h10v6M5 14H2V7h16v7h-3M5 11h10v7H5z"/></svg>印刷 / PDF</button>
+</aside>
+<main>
+
+<section id="overview" aria-labelledby="top">
+<div class="head"><span>01 / Convert Architecture</span><span>クエリー変換設計仕様 v1.0　2026.12.16</span></div>
+<h1 id="top"><b>pggql-tools convert</b>グラフクエリー変換機能の設計案</h1>
+<p class="lead">Neo4j Cypher（openCypher を含む）、Apache AGE、Apache TinkerPop Gremlin、Azure Cosmos DB 等、<code>pggql</code> が移行元とするグラフデータベースのクエリーを <strong>ISO/IEC 39075:2024（ISO GQL）</strong>へ決定論的に変換する。型付き意味論中間表現（<code>QGIR</code>）と <strong>Lean 4</strong> の表示的意味論を組み合わせて元のクエリーの意味論を固定し、変換規則の全称定理と変換単位の証明証書（Translation Validation）により等価性を機械検証する。</p>
+
+<figure>
+<svg class="diagram" viewBox="0 0 840 364" role="img" aria-labelledby="conv-flow-title conv-flow-desc">
+<title id="conv-flow-title">pggql-tools convert の変換パイプラインと Lean 4 形式等価性証明の可換構造</title>
+<desc id="conv-flow-desc">上段で Cypher、openCypher、Apache AGE、Gremlin 等のクエリー文字列・ファイルを CST から型付き QGIR に昇格し、検証済み変換規則で ISO GQL または Unified Diff パッチを出力する。下段で Lean 4 が元の意味論と再パース後の ISO GQL 意味論および Migration.lean のグラフ同型写像との可換等価性を証明する。</desc>
+
+<rect x="14" y="42" width="178" height="150" rx="9" fill="#fff" stroke="#b6cbd4"/>
+<rect x="224" y="42" width="188" height="150" rx="9" fill="#e8f0fa" stroke="#b4cbe6"/>
+<rect x="444" y="42" width="188" height="150" rx="9" fill="#e1f4ee" stroke="#a1d4c5"/>
+<rect x="664" y="42" width="162" height="150" rx="9" fill="#fff" stroke="#79b9ab"/>
+
+<text class="cap" x="18" y="28">01  SOURCE DIALECTS</text>
+<text class="cap blue" x="228" y="28">02  SEMANTIC IR (QGIR)</text>
+<text class="cap green" x="448" y="28">03  VERIFIED LOWERING</text>
+<text class="cap green" x="668" y="28">04  ISO GQL / PATCH</text>
+
+<g text-anchor="middle">
+<text class="title" x="103" y="72">変換元クエリー</text>
+<path d="M30 84H176" stroke="#d5e2e7"/>
+<text class="small" x="103" y="106">Cypher 5 / openCypher 9</text>
+<text class="small" x="103" y="127">Apache AGE (cypher SQL)</text>
+<text class="small" x="103" y="148">Apache Gremlin / Cosmos</text>
+<text class="mono" x="103" y="173">-q 文字列 / -i ファイル</text>
+
+<text class="title blue" x="318" y="72">CST + 型付き QGIR</text>
+<path d="M240 84H396" stroke="#bfd3ea"/>
+<text class="small" x="318" y="106">辺一意性・探索モード固定</text>
+<text class="small" x="318" y="127">3値/2値論理・多重度の明示</text>
+<text class="small" x="318" y="148">暗黙 GROUP BY・型束の正規化</text>
+<text class="mono" x="318" y="173">plan.json スキーマ連携</text>
+
+<text class="title green" x="538" y="72">ISO GQL 生成・診断</text>
+<path d="M460 84H616" stroke="#b2d9ce"/>
+<text class="small" x="538" y="106">ISO/IEC 39075 構文生成</text>
+<text class="small" x="538" y="127">APOC 標準内拡張の変換</text>
+<text class="small" x="538" y="148">標準外 Warning + 代替案</text>
+<text class="mono" x="538" y="173">gql.flag 静的適合検査</text>
+
+<text class="title" x="745" y="72">出力・差分</text>
+<path d="M680 84H810" stroke="#cde2dc"/>
+<text class="small" x="745" y="106">文字列 (stdout)</text>
+<text class="small" x="745" y="127">変換済みファイル (-o)</text>
+<text class="small" x="745" y="148">Unified Diff (--patch)</text>
+<text class="mono" x="745" y="173">SARIF / JSON 診断</text>
+</g>
+
+<path d="M192 117H220M412 117H440M632 117H660" fill="none" stroke="#426479" stroke-width="2"/>
+<path d="M222 117l-8-4.5v9zM442 117l-8-4.5v9zM662 117l-8-4.5v9z" fill="#426479"/>
+
+<rect x="44" y="226" width="752" height="124" rx="10" fill="#f5f2fb" stroke="#b9abd8"/>
+<text class="cap purple" x="62" y="248">05  FORMAL EQUIVALENCE GUARANTEE (Lean 4: formal/Convert.lean × Migration.lean × PggqlFormal.lean)</text>
+
+<g text-anchor="middle">
+<rect x="64" y="262" width="214" height="72" rx="6" fill="#fff" stroke="#c8bce2"/>
+<text class="purple" x="171" y="287" font-weight="680">元の表示的意味論</text>
+<text class="mono" x="171" y="308">evalSrc(G_S, env, q_src)</text>
+<text class="small" x="171" y="325">Cypher / Gremlin 仕様を固定</text>
+
+<rect x="308" y="262" width="224" height="72" rx="6" fill="#fff" stroke="#7c62b0" stroke-dasharray="5 3"/>
+<text class="purple" x="420" y="287" font-weight="680">等価性定理 + 証明証書</text>
+<text class="mono" x="420" y="308">unmap_φ(evalGQL) ≡ evalSrc</text>
+<text class="small" x="420" y="325">sorry ゼロ証明 / 個別証書検証</text>
+
+<rect x="562" y="262" width="214" height="72" rx="6" fill="#fff" stroke="#c8bce2"/>
+<text class="purple" x="669" y="287" font-weight="680">変換後の表示的意味論</text>
+<text class="mono" x="669" y="308">evalGQL(φ(G_S), env, parse(q'))</text>
+<text class="small" x="669" y="325">出力文字列を再パースして検証</text>
+</g>
+
+<path d="M103 192V258M318 192V258M745 192V258H695" fill="none" stroke="#6c529e" stroke-width="1.9"/>
+<path d="M103 260l-4.5-8h9zM318 260l-4.5-8h9zM693 258l8-4.5v9z" fill="#6c529e"/>
+<path d="M278 298H305M562 298H535" fill="none" stroke="#6c529e" stroke-width="1.9"/>
+<path d="M307 298l-8-4.5v9zM533 298l8-4.5v9z" fill="#6c529e"/>
+</svg>
+<ol class="smallflow">
+<li>Cypher / openCypher / Apache AGE / Gremlin の入力（文字列またはファイル）をコメント保持 CST として構文解析する。</li>
+<li>暗黙の辺一意性、3値/2値論理、暗黙 GROUP BY、数値型規則を明示した型付き中間表現 <code>QGIR</code> に昇格させ、意味論を固定する。</li>
+<li>検証済み規則により ISO GQL へ変換し、APOC 拡張は標準内なら GQL 変換、標準外なら Warning と代替案（Bulk load は <code>pggql-tools</code> 等）を出力する。</li>
+<li>出力文字列を再パースし、Lean 4 の表示的意味論上で元のクエリーとの多重集合・順序等価性を機械検証する。</li>
+</ol>
+<figcaption>図 1　<code>pggql-tools convert</code> の全体構成。データ移行（<code>formal/Migration.lean</code> の同型写像 <code>φ</code>）とクエリー変換（<code>formal/Convert.lean</code>）を可換図式で結ぶ。</figcaption>
+</figure>
+
+<div class="twocol">
+<div class="rule">
+<h3>データ移行とクエリー移行の可換性</h3>
+<p>先行する <a href="architecture.html"><code>docs/architecture.html</code></a> は「グラフデータ <code>G_S</code> を無損失で <code>pggql</code> の <code>G_T = φ(G_S)</code> へ移す」契約を定義した。本書はその対として「<code>G_S</code> 上のクエリー <code>q_src</code> を、<code>G_T</code> 上で同一の結果を返す ISO GQL クエリー <code>q_gql</code> に移す」契約を定義する。</p>
+</div>
+<div class="rule">
+<h3>完全オフライン・決定論的コンパイラ</h3>
+<p>実行時に外部 LLM API へクエリーやスキーマを送信しない。同一の入力と計画設定に対して常にバイト単位で同一の ISO GQL・Unified Diff パッチ・証明証書を生成し、AI は開発時の仕様策定・Lean 証明補助・差分ファジングに限定して用いる。</p>
+</div>
+</div>
+
+<div class="call"><strong>設計が満たすべき 6 つの基本要件</strong>　(1) Cypher / openCypher / Apache AGE / Apache Gremlin 等の移行元クエリー言語を入力とし、(2) ISO/IEC 39075:2024 GQL（単体 GQL および <code>pggql</code> SQL ラッパー）へ変換する。(3) 型付き IR（<code>QGIR</code>）と Lean 4 表示的意味論の統合により元の意味論的仕様を固定し、(4) 形式証明により変換前後の等価性を保証する。(5) 文字列→文字列、ファイル→ファイルに加え、差分のみを Unified Diff で出力する <code>--patch</code> を備える。(6) APOC 拡張は ISO GQL で表現可能なものを GQL へ変換し、範囲外は Warning と具体的なワークアラウンド（Bulk loading への <code>pggql-tools</code> 提案など）を提示する。</div>
+</section>
+
+<section id="dialects" aria-labelledby="h-dialects">
+<div class="head"><span>02 / Source &amp; Target Dialects</span><span>pggql-tools convert　02 / 10</span></div>
+<h2 id="h-dialects">変換元クエリー言語と ISO GQL 出力形態</h2>
+<p class="lead"><code>pggql-tools</code> が備える 5 系統のデータ移行コネクター（Neo4j、Apache AGE、Cosmos DB Gremlin / NoSQL、PostgreSQL、CSV）と 1 対 1 に対応する入力フロントエンドを定義し、移行プロジェクト全体で取りこぼしを防ぐ。</p>
+
+<table class="compare">
+<thead><tr><th>移行元系統</th><th>対象クエリー言語（<code>--from</code>）</th><th>主要な構文範囲と変換時の要点</th></tr></thead>
+<tbody>
+<tr><th scope="row">Neo4j 4.4 / 5.x<br>openCypher 9</th><td data-title="対象クエリー言語"><code>cypher</code><br><code>opencypher</code></td><td data-title="主要な構文範囲と変換時の要点"><code>MATCH</code> / <code>OPTIONAL MATCH</code>、可変長 <code>[*m..n]</code>、Cypher 5 の Quantified Path Patterns（QPP）と <code>ALL/ANY SHORTEST</code>、<code>shortestPath()</code>、<code>WITH</code> パイプライン、<code>UNWIND</code>、<code>CALL { ... }</code> 相関副クエリー、リスト内包表記・パターン内包表記・マップ射影、<code>CREATE</code> / <code>MERGE</code> / <code>SET</code> / <code>REMOVE</code> / <code>DETACH DELETE</code>、および <strong>APOC Core / Extended</strong>。</td></tr>
+<tr><th scope="row">Apache AGE<br>（1.5+ / 1.8.0）</th><td data-title="対象クエリー言語"><code>age</code></td><td data-title="主要な構文範囲と変換時の要点">純粋な AGE Cypher 文字列に加え、SQL 内に埋め込まれた <code>SELECT * FROM ag_catalog.cypher('g', $$ ... $$, $1) AS (c1 agtype, ...)</code>、<code>::agtype</code> キャスト、<code>age_shortest_path</code> / <code>age_all_shortest_paths</code> を解析し、周囲の SQL を保ったまま <code>gql.query</code> / <code>gql.execute</code> と型付き結果列定義 <code>AS t(...)</code> に書き換える。</td></tr>
+<tr><th scope="row">Apache Gremlin<br>（TinkerPop 3.x / Cosmos DB）</th><td data-title="対象クエリー言語"><code>gremlin</code></td><td data-title="主要な構文範囲と変換時の要点">Groovy / 文字列 DSL および Gremlin Bytecode 表現の双方を受理。<code>g.V()</code> / <code>g.E()</code>、<code>hasLabel</code> / <code>has</code> / <code>hasId</code>、<code>out</code> / <code>in</code> / <code>both</code> / <code>outE</code> / <code>inV</code> / <code>otherV</code>、<code>repeat(...).times(k).until(...).emit()</code>、<code>simplePath()</code> / <code>cyclicPath()</code>、<code>as</code> / <code>select</code> / <code>by</code>、<code>where</code> / <code>not</code> / <code>coalesce</code> / <code>choose</code> / <code>union</code>、<code>dedup</code> / <code>group</code> / <code>groupCount</code> / <code>fold</code> / <code>unfold</code> / <code>project</code>、<code>addV</code> / <code>addE</code> / <code>property</code> / <code>drop</code>。Cosmos DB のパーティションキー条件（<code>has('pk', ...)</code>）と <code>Cardinality.single</code> 既定規則も反映する。</td></tr>
+<tr><th scope="row">Cosmos DB NoSQL<br>PostgreSQL SQL</th><td data-title="対象クエリー言語"><code>cosmos-nosql</code><br><span class="tag later">第2段階拡張</span></td><td data-title="主要な構文範囲と変換時の要点"><code>job.yaml</code> の頂点・辺コンテナマッピング（JSON Pointer / Gremlin バッキング文書 <code>_vertexId</code>・<code>_sink</code>）を参照し、頂点・辺コンテナに対する <code>SELECT ... FROM c JOIN ...</code> クエリーを ISO GQL パターンへ持ち上げる。なお <code>csv</code> ソースはクエリー言語を持たないため、<code>plan.json</code> から閉鎖グラフ DDL（<code>CREATE PROPERTY GRAPH</code>）を生成する経路で対応付ける。</td></tr>
+</tbody></table>
+
+<h3>変換先（ISO GQL）の 2 つの出力モード</h3>
+<p>変換先の言語仕様は一貫して <strong>ISO/IEC 39075:2024 + Cor. 1:2026（ISO GQL）</strong>に準拠する。利用形態に応じて、純粋な ISO GQL 文を出力するモードと、PostgreSQL 上の <code>pggql</code> 実行関数で包んだ SQL 文を出力するモードを選択できる。</p>
+
+<div class="twocol">
+<div>
+<h3>1. 純粋 ISO GQL モード（<code>--target-mode gql</code>・既定）</h3>
+<pre><code><b>MATCH DIFFERENT EDGES</b> (p:Person)-[e:KNOWS]-&gt;(f:Person)
+<b>WHERE</b> p.city = $city
+<b>LET</b> friendName = <b>CAST</b>(f.name <b>AS STRING</b>)
+<b>RETURN</b> <b>CAST</b>(p.name <b>AS STRING</b>) <b>AS</b> personName,
+       <b>COUNT</b>(f) <b>AS</b> friendCount,
+       <b>COLLECT_LIST</b>(friendName) <b>AS</b> friends
+<b>GROUP BY</b> personName
+<b>ORDER BY</b> friendCount <b>DESC</b>
+<b>LIMIT</b> 20</code></pre>
+</div>
+<div>
+<h3>2. pggql SQL ラッパーモード（<code>--target-mode pggql-sql</code>）</h3>
+<pre><code><b>SELECT</b> *
+<b>FROM</b> gql.query(
+  <em>'crm_v1'</em>,
+  $$
+    <b>MATCH DIFFERENT EDGES</b> (p:Person)-[e:KNOWS]-&gt;(f:Person)
+    <b>WHERE</b> p.city = $city
+    <b>LET</b> friendName = <b>CAST</b>(f.name <b>AS STRING</b>)
+    <b>RETURN</b> <b>CAST</b>(p.name <b>AS STRING</b>) <b>AS</b> personName,
+           <b>COUNT</b>(f) <b>AS</b> friendCount
+    <b>GROUP BY</b> personName
+    <b>ORDER BY</b> friendCount <b>DESC</b>
+    <b>LIMIT</b> 20
+  $$,
+  jsonb_build_object(<em>'city'</em>, $1)
+) <b>AS</b> t(personName text, friendCount bigint);</code></pre>
+</div>
+</div>
+<p class="note">読み取り専用の単一クエリーは <code>gql.query</code>（64 ビット整数境界や十進スケール保持が必須のパラメーターを含む場合は無損失の <code>gql.query_typed</code>）、<code>INSERT</code> / <code>SET</code> / <code>REMOVE</code> / <code>DETACH DELETE</code> を含む更新文は <code>gql.execute</code>、<code>NEXT</code> パイプラインやカタログ DDL を含む複合プログラムは <code>gql.request</code> / <code>gql.execute_ddl</code> へ自動的に振り分ける。</p>
+
+<h3>Go パッケージ構成案（既存 <code>pggql-tools</code> との統合）</h3>
+<table>
+<thead><tr><th style="width:31%">配置パッケージ</th><th>責務と既存コードとの境界</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>cmd/pggql-tools</code>（<code>convert</code>）<br><code>internal/convert/driver</code></th><td data-title="責務と既存コードとの境界">既存の <code>plan / load / status / resume / verify / publish</code> と並ぶサブコマンド。入力形態（<code>-q</code> 文字列 / <code>-i</code> ファイル / ディレクトリ）、<code>--patch</code>、<code>--plan</code>、<code>--proof</code> を制御し、既存の終了コード体系（<code>internal/config/config.go</code>）に従う。</td></tr>
+<tr><th scope="row"><code>internal/convert/cst</code><br><code>internal/convert/frontend/{cypher,age,gremlin,cosmos}</code></th><td data-title="責務と既存コードとの境界">行・列・バイト範囲（Span）と前後コメント（Trivia）を保持する無損失 CST パーサー群。AGE フロントエンドは外側の PostgreSQL SQL トークナイザーを備え、<code>ag_catalog.cypher(...)</code> 呼び出し位置だけを正確に抽出する。</td></tr>
+<tr><th scope="row"><code>internal/convert/qgir</code><br><code>internal/convert/schema</code></th><td data-title="責務と既存コードとの境界">方言非依存の型付き意味論 IR（<code>QGIR</code>）、名前解決、型束推論（<code>MIG-01</code> 準拠）、および <code>plan.json</code>・閉鎖グラフ DDL からのスキーマ制約読み込み。DB ドライバーへの実行時依存を持たない純粋関数層。</td></tr>
+<tr><th scope="row"><code>internal/convert/apoc</code><br><code>internal/convert/diag</code></th><td data-title="責務と既存コードとの境界">APOC 手続き・関数の宣言カタログ（シグネチャ、純粋性、ISO GQL 変換器、Warning コード、<code>pggql-tools</code> 等のワークアラウンドテンプレート生成）と SARIF / JSON 診断出力。</td></tr>
+<tr><th scope="row"><code>internal/convert/backend/gql</code><br><code>internal/convert/diff</code><br><code>internal/convert/proof</code></th><td data-title="責務と既存コードとの境界">決定論的 ISO GQL コード生成器、出力文字列の独立再パーサー、Myers 差分による Git 互換 Unified Diff 生成器、および変換トレースから Lean 4 証明証書を生成・検査する検証器。</td></tr>
+</tbody></table>
+</section>
+
+<section id="semantics" aria-labelledby="h-semantics">
+<div class="head"><span>03 / Semantic Gaps</span><span>pggql-tools convert　03 / 10</span></div>
+<h2 id="h-semantics">構文の類似に隠れた意味論的差異を解消する</h2>
+<p class="lead">Cypher、Gremlin、ISO GQL は外見が似ていても、辺の再訪規則、NULL の 3 値論理、空入力時の集約、識別子の扱いが異なる。字面だけを置き換える素朴なトランスパイラや LLM 変換が誤答を生む 6 大差異を、変換器が必ず吸収すべき契約として定義する。</p>
+
+<div class="twocol balance">
+<figure style="margin:0">
+<svg viewBox="0 0 375 234" class="example" role="img" aria-labelledby="iso-title iso-desc">
+<title id="iso-title">辺同型（Cypher）と準同型（ISO GQL 既定）で結果件数が変わる反例グラフ</title>
+<desc id="iso-desc">Alice から Bob への有向辺 e1 と Bob から Carol への有向辺 e2 があるとき、無向 2 ホップ照合は Cypher では 2 件だが、DIFFERENT EDGES のない ISO GQL では e1 と e2 の往復を含む 6 件になる。</desc>
+<rect x="1" y="1" width="373" height="232" rx="9" stroke="#c8dade" fill="#f6f9fa"/>
+<g stroke="#116f6a" stroke-width="2.3" fill="none">
+<path d="M88 92H160"/>
+<path d="M216 92H288"/>
+<path d="M162 72C136 32 108 32 84 70" stroke="#be6933" stroke-dasharray="4 3"/>
+</g>
+<path d="M161 92l-10-5v10zM289 92l-10-5v10z" fill="#116f6a"/>
+<path d="M83 71l3-11 8 5z" fill="#be6933"/>
+<g fill="#dfefe9" stroke="#16766d" stroke-width="2">
+<circle cx="62" cy="92" r="26"/><circle cx="188" cy="92" r="26"/><circle cx="314" cy="92" r="26"/>
+</g>
+<g text-anchor="middle">
+<text class="title" x="62" y="98">A</text>
+<text class="title" x="188" y="98">B</text>
+<text class="title" x="314" y="98">C</text>
+<text class="small" x="62" y="136">:Person</text>
+<text class="small" x="188" y="136">:Person</text>
+<text class="small" x="314" y="136">:Person</text>
+<text class="cap green" x="124" y="82">e1:KNOWS</text>
+<text class="cap green" x="251" y="82">e2:KNOWS</text>
+<text class="small" x="124" y="29" fill="#97451a">WALK 既定では e1 往復 (A,B,A) が混入</text>
+<rect x="18" y="160" width="339" height="56" rx="6" fill="#fff" stroke="#d3e1e5"/>
+<text class="mono" x="187" y="182">Cypher: (x)-[r1:KNOWS]-(y)-[r2:KNOWS]-(z) → 2 行</text>
+<text class="mono green" x="187" y="204">GQL 変換: MATCH DIFFERENT EDGES ...       → 2 行</text>
+</g>
+</svg>
+<figcaption>図 2　無向 2 ホップ照合の反例。ISO GQL 既定（<code>REPEATABLE ELEMENTS</code>）のまま出力すると <code>r1 = r2 = e1</code> の往復 4 行が誤って加わり 6 行になる。</figcaption>
+</figure>
+<div>
+<h3>最重要差異：辺同型（Edge Isomorphism）と準同型</h3>
+<p><strong>Cypher / openCypher / AGE</strong> は、1 つの <code>MATCH</code> 句内に現れる複数のエッジ項および可変長パス <code>[*1..5]</code> に対して既定で<strong>辺の重複禁止（Relationship Uniqueness）</strong>を課す。一方、<strong>ISO GQL</strong> の既定は要素の再訪を許す<strong>準同型（<code>REPEATABLE ELEMENTS</code> / <code>WALK</code>）</strong>であり、<strong>Gremlin</strong> の <code>g.V().out().out()</code> も既定は <code>WALK</code>（<code>.simplePath()</code> 指定時のみ頂点重複禁止）である。</p>
+<ul>
+<li>Cypher の単一 <code>MATCH</code> 句（2 エッジ以上）→ <code>MATCH DIFFERENT EDGES ...</code>、可変長エッジ → <code>TRAIL</code> パスモードを必須付与する。</li>
+<li>Cypher の複数 <code>MATCH</code> 句連鎖 → 句内は <code>DIFFERENT EDGES</code>、句間は辺再訪を許す ISO GQL の句連鎖規則と一致させる。</li>
+<li>Gremlin の通常探索 → <code>WALK</code>（既定）、<code>.simplePath()</code> → <code>ACYCLIC</code>（閉路なし頂点単純路）へ正確に対応付ける。</li>
+</ul>
+</div>
+</div>
+
+<h3>変換器が吸収すべき 6 つの意味論ギャップ</h3>
+<table class="slim">
+<thead><tr><th>論点</th><th>Cypher / Gremlin 側の動作</th><th>ISO GQL（pggql）への等価変換規則</th></tr></thead>
+<tbody>
+<tr><th scope="row">1. 探索モードと<br>辺一意性</th><td data-title="Cypher / Gremlin 側の動作">Cypher は句内 <code>TRAIL</code> / 辺一意。Gremlin は既定 <code>WALK</code>、<code>simplePath()</code> は全頂点相異（始点＝終点の閉路も不可）。</td><td data-title="ISO GQL（pggql）への等価変換規則">Cypher 固定長複数辺に <code>DIFFERENT EDGES</code>、量化パスに <code>TRAIL</code> を付与（ただし <code>pggql</code> 仕様に従い選択的 <code>SHORTEST</code> 併用時は単一パス <code>TRAIL</code> で表現）。Gremlin <code>simplePath()</code> は <code>SIMPLE</code>（終端閉路許容）ではなく <code>ACYCLIC</code> に写す。</td></tr>
+<tr><th scope="row">2. 3値論理（3VL）と<br>Gremlin の否定</th><td data-title="Cypher / Gremlin 側の動作">Cypher <code>WHERE NOT (n.age = 30)</code> は <code>n.age</code> 欠損時に <code>UNKNOWN</code> となり行を落とす。一方 Gremlin <code>.not(__.has('age', 30))</code> はストリーム空判定（失敗による否定）のため欠損頂点を<strong>残す</strong>。</td><td data-title="ISO GQL（pggql）への等価変換規則">Cypher の <code>NOT p</code> は GQL の 3 値 <code>NOT p</code>（<code>PggqlFormal.selectWhere_not</code>）へ直写。Gremlin の <code>.not(P)</code> は <code>WHERE (P) IS NOT TRUE</code>（<code>PggqlFormal.selectWhere_isNotTrue</code>）へ変換し、<code>UNKNOWN</code> を落とさない。</td></tr>
+<tr><th scope="row">3. 暗黙 GROUP BY と<br>空入力集約</th><td data-title="Cypher / Gremlin 側の動作">Cypher <code>RETURN a.city, count(b)</code> は非集約式で暗黙グループ化する。また <code>MATCH ... RETURN count(n)</code> は 0 件照合時に <code>0</code> を 1 行返すが、グループキー付きでは 0 行になる。</td><td data-title="ISO GQL（pggql）への等価変換規則"><code>pg_gql.legacy_return_grouping</code> 設定に依存せず、必ず明示的な <code>GROUP BY</code> 節を生成する。キーなし全体集約とグループ付き集約の空入力挙動を <code>QGIR</code> で区別して保存する。</td></tr>
+<tr><th scope="row">4. パイプライン境界<br><code>WITH</code> / <code>UNWIND</code></th><td data-title="Cypher / Gremlin 側の動作">Cypher <code>WITH</code> はスコープ遮断・射影・集約・<code>WHERE</code>・ページングを兼ねる。<code>UNWIND []</code> は行を消滅させ、<code>UNWIND null</code> も 0 行になる。</td><td data-title="ISO GQL（pggql）への等価変換規則">単純計算は <code>LET</code>、条件は <code>FILTER WHERE</code>、スコープ遮断や集約後の後続句接続は <code>CALL (...) { ... }</code> または <code>NEXT</code> 連鎖へ分解。<code>UNWIND expr AS x</code> は空リストで行を消す ISO GQL <code>FOR x IN COALESCE(expr, [])</code> に写す。</td></tr>
+<tr><th scope="row">5. 型束・比較規則と<br>64-bit / 十進精度</th><td data-title="Cypher / Gremlin 側の動作">Cypher で異なる型同士の等値比較（<code>1 = '1'</code>）はエラーではなく <code>false</code>。また開放グラフの動的プロパティは型注釈なしでは GQL スカラー演算に直接渡せない文脈がある。</td><td data-title="ISO GQL（pggql）への等価変換規則">ISO GQL は比較不能な非 NULL 型に例外 <code>22G04</code> を返すため、静的型不明の等値比較には型ガードまたは <code>plan.json</code> の型情報を適用。<code>INT32_MIN</code> や <code>2^53</code> 超の整数、<code>DECIMAL</code> スケールは <code>MIG-01</code> 規則と一致させる。</td></tr>
+<tr><th scope="row">6. 要素 ID 関数と<br>移行済みキー対応</th><td data-title="Cypher / Gremlin 側の動作">Neo4j <code>id(n)</code> / <code>elementId(n)</code>、AGE <code>id(n)</code>、Gremlin <code>g.V('user-42')</code> / <code>T.id</code> は各エンジン固有の ID 空間を参照する。</td><td data-title="ISO GQL（pggql）への等価変換規則">同一クエリー内の要素同一性比較 <code>id(a) = id(b)</code> は <code>GRAPH_ID(a) = GRAPH_ID(b)</code> へ変換。外部リテラル指定 <code>g.V('user-42')</code> は <code>plan.json</code> の <code>nodeKey</code> 属性検索（<code>WHERE v.customerId = 'user-42'</code>）へ解決し、生の <code>elementId()</code> 外部比較には警告を出す。</td></tr>
+</tbody></table>
+
+<div class="call caution"><strong><code>MERGE</code> 文の扱いと等価性条件</strong>　ISO/IEC 39075:2024 初版には単一キーワードの <code>MERGE</code> が存在しない。Cypher の <code>MERGE (n:Person {id: $id}) ON CREATE SET ... ON MATCH SET ...</code>（および Gremlin の <code>mergeV</code> / <code>coalesce(V().has(...), addV(...))</code>）は、<code>OPTIONAL MATCH</code> と条件付き <code>CALL</code> 分岐による複合 GQL 更新プログラム（<code>gql.execute</code> / <code>gql.request</code>）へ展開する。並行トランザクション下での Upsert 原子性には対象キーの一意性制約または <code>SERIALIZABLE</code> 分離が必要となるため、証明分類は前提条件付きの <code>PROVED_UNDER_SCHEMA</code> として明示する。</div>
+</section>
+
+<section id="ir" aria-labelledby="h-ir">
+<div class="head"><span>04 / IR &amp; Semantic Fixation</span><span>pggql-tools convert　04 / 10</span></div>
+<h2 id="h-ir">QGIR と Lean 4 の組み合わせで意味論を固定する</h2>
+<p class="lead">元のクエリーの意味論的仕様をどのように固定するか（要件 3）について、3 つの設計案を比較した上で、<strong>型付き意味論中間表現 <code>QGIR</code>（Query Graph Intermediate Representation）と Lean 4 表示的意味論のハイブリッド方式</strong>を採用する。</p>
+
+<div class="threecol">
+<div class="card">
+<h3>案 A：Go 内部 IR のみ</h3>
+<p><span class="tag later">不採用</span></p>
+<p>複数言語の構文正規化と高速な CLI 応答には優れるが、IR 自身の意味論が自然言語仕様にとどまる。Go の IR 正規化パスに 3VL や重複度のバグが混入しても機械的に検出できない。</p>
+</div>
+<div class="card">
+<h3>案 B：証明支援系への直接変換のみ</h3>
+<p><span class="tag later">不採用</span></p>
+<p>各ソース AST を直接 Lean 4 項へ変換して毎回タクティク探索を行う方式。M×N の変換定義が肥大化する上、1 クエリーごとに数秒のコンパイラ起動と <code>elan</code> 環境実行時依存が発生する。</p>
+</div>
+<div class="card selected">
+<h3>案 C：QGIR ＋ Lean 4 統合（採用）</h3>
+<p><span class="tag proof">採用アーキテクチャ</span></p>
+<p>Go と Lean 4 で<strong>同型なデータ型定義を持つ <code>QGIR</code></strong> を中心に据える。高速・単一バイナリの変換を維持しつつ、全変換規則の普遍定理とクエリー単位の証明証書検査を両立する。</p>
+</div>
+</div>
+
+<h3>型付き意味論中間表現 <code>QGIR</code> のコア構造</h3>
+<p><code>QGIR</code> は構文糖衣をすべて除去し、すべての方言で「暗黙だった前提」を明示的な型パラメーターとして保持する<strong>多重集合（Bag）上のグラフ関係・経路代数</strong>である。この定義は Go（<code>internal/convert/qgir/ir.go</code>）と Lean 4（<code>formal/Convert.lean</code>）で 1 対 1 に対応する。</p>
+
+<pre class="light"><code><b>PathMode</b>    = Walk | Trail | Simple | Acyclic
+<b>EdgeUniq</b>    = RepeatableEdges | DifferentEdges(scopeId)
+<b>Selector</b>    = AllPaths | AnyPaths(k) | AllShortest | AnyShortest | ShortestK(k) | ShortestKGroups(k)
+<b>LogicMode</b>   = ThreeValuedSQL          <i>-- TRUE / FALSE / UNKNOWN (Cypher, ISO GQL)</i>
+            | TwoValuedExistential    <i>-- 空ストリームか否か (Gremlin filter / not)</i>
+<b>ScalarType</b>  = Bool | Int64 | Decimal(prec, scale) | Float64 | UTF8
+            | Date | Time | Datetime | Duration | List(ScalarType) | Record | DynamicAny
+
+<b>QGIRPlan</b>    = UnitTable                                          <i>-- 1行0列の単位作業表 (§4.3.6)</i>
+            | MatchPattern(input, selector, edgeUniq, paths[])   <i>-- パスモード・インライン述語付き</i>
+            | OptionalMatch(input, matchPlan)                    <i>-- 未一致時は新規変数のみ Null 拡張</i>
+            | Filter(input, expr, truthRequirement=IsTrue)       <i>-- IsTrue | IsNotTrue 等を明示</i>
+            | Project(input, distinct: bool, items[])            <i>-- 列順序と出力型束を固定</i>
+            | LetBind(input, bindings[])                         <i>-- 行数保存の決定論的束縛</i>
+            | ForUnwind(input, listExpr, elemVar, ordinality?)   <i>-- 空リスト/Null 時は 0 行展開</i>
+            | GroupAgg(input, groupKeys[], aggs[], emptyRule)    <i>-- emptyRule: UnitZero | EmptyBag</i>
+            | CorrelatedCall(input, importedVars[], subPlan)     <i>-- 相関副クエリー / 横方向集約</i>
+            | BagSetOp(kind=UnionAll|Union|Except|Intersect, l, r)
+            | OrderPage(input, orderSpecs[], offset?, limit?)    <i>-- 全体整列 → OFFSET → LIMIT</i>
+            | Mutate(input, ops=[Insert|Set|Remove|DetachDelete])</code></pre>
+
+<h3>異なるソース言語が同一の <code>QGIR</code> に収束する例</h3>
+<p>「人物 <code>$name</code> が <code>KNOWS</code> で 1〜3 ホップ以内に到達できる重複なし人物の都市別人数（<code>age = 30</code> でない人物、<code>age</code> 欠損を含む）」を Gremlin と Cypher で記述した場合、両者の意味論は同一の <code>QGIR</code> 項へ固定される。</p>
+
+<div class="twocol">
+<div>
+<h3>入力例 A（Apache Gremlin）</h3>
+<pre><code>g.V().has(<em>'Person'</em>, <em>'name'</em>, name)
+ .repeat(__.out(<em>'KNOWS'</em>).simplePath())
+ .times(3).emit()
+ .hasLabel(<em>'Person'</em>)
+ .dedup()
+ .not(__.has(<em>'age'</em>, 30))
+ .groupCount().by(<em>'city'</em>)</code></pre>
+</div>
+<div>
+<h3>固定された <code>QGIR</code> → 出力 ISO GQL</h3>
+<pre><code><b>MATCH</b> (v0:Person <b>WHERE</b> v0.name = $name)
+<b>CALL</b> (v0) {
+  <b>MATCH ACYCLIC</b> (v0)-[:KNOWS]-&gt;{1,3}(v1:Person)
+  <b>RETURN DISTINCT</b> v1
+}
+<b>FILTER WHERE</b> (v1.age = 30) <b>IS NOT TRUE</b>
+   <b>AND</b> v1.city <b>IS NOT NULL</b>
+<b>RETURN CAST</b>(v1.city <b>AS STRING</b>) <b>AS</b> city,
+       <b>COUNT</b>(v1) <b>AS</b> cnt
+<b>GROUP BY</b> city</code></pre>
+</div>
+</div>
+<p class="note">Gremlin の <code>.by('city')</code> はプロパティ欠損時に要素を除外する（No-element error 回避またはフィルタ相当）という細則まで <code>elaborateGremlin</code> が <code>v1.city IS NOT NULL</code> として <code>QGIR</code> に明示固定するため、後段のコード生成器は方言固有の暗黙規則を一切意識しない。</p>
+</section>
+
+<section id="proof" aria-labelledby="h-proof">
+<div class="head"><span>05 / Formal Equivalence Proof</span><span>pggql-tools convert　05 / 10</span></div>
+<h2 id="h-proof">変換前後の等価性を 2 層の形式証明で保証する</h2>
+<p class="lead">「変換後のクエリーが元のクエリーと等価であること」（要件 4）を数学的に保証するため、(1) コンパイラ規則に対する<strong>普遍健全性定理（Universal Soundness）</strong>と、(2) 個々の変換結果に対する<strong>クエリー単位の証明証書検証（Per-Query Translation Validation）</strong>の 2 層構造を採る。</p>
+
+<h3>等価性の数学的定義（データ移行 <code>Migration.lean</code> との結合）</h3>
+<p>ソースグラフ <code>G_S</code>、<code>pggql-tools load</code> が生成した全単射 ID 対応表 <code>φ : V_S ⊎ E_S → V_T ⊎ E_T</code>（<a href="architecture.html#mapping"><code>MIG-02</code></a>）による移行後グラフ <code>G_T = φ(G_S)</code>、スカラー正規化写像 <code>ν</code>（<a href="architecture.html#mapping"><code>MIG-01</code></a>）、およびスキーマ前提 <code>Γ</code> のもとで、ソースクエリー <code>q_src</code> と出力 ISO GQL 文字列 <code>s_gql</code> が<strong>意味論的に等価（<code>q_src ≈_Γ s_gql</code>）</strong>であるとは、次が成り立つことをいう。</p>
+<p>証明書にはスコープと型を含む頂点・辺の対応表、キーの存在と一意性、全端点の対応、および数値スケールの実測結果を含める。前提を確認できなければ、ID や scale を返す変換に証明済みの区分を付けない。</p>
+
+<pre class="light"><code><b>定理（データ移行・クエリー変換の可換等価性）</b>
+∀ (G_S : SourceGraph) (φ : IdMap G_S) (env : TypedEnv),
+  SatisfiesSchema G_S Γ →
+  parseGQL s_gql = ok q_gql ∧
+  unmapResult φ (evalGQL (migrateGraph φ G_S) (packEnv env) q_gql)
+    ≡_bag normalizeResult (evalSrc G_S env q_src)</code></pre>
+<p>ここで <code>≡_bag</code> は行の多重度（重複回数）・各列の型タグ・数値スケール・NULL と欠損の区別をすべて保つ<strong>多重集合同値</strong>であり、最上位に全順序を決定する <code>ORDER BY</code>（タイブレーク列を含む）がある場合は<strong>順序付きリスト同値（<code>=</code>）</strong>に強化される。</p>
+
+<h3>第 1 層：<code>formal/Convert.lean</code> の普遍健全性定理（<code>sorry</code>・独自公理ゼロ）</h3>
+<p>上流 <a href="https://github.com/rioriost/pggql/blob/6be1739eaed39c01138e9434d7f22e239b6cc553/formal/PggqlFormal.lean"><code>rioriost/pggql/formal/PggqlFormal.lean</code></a> の ISO GQL 意味論定義および本リポジトリの <code>formal/Migration.lean</code> と整合する自己完結 Lean 4 モジュール <code>formal/Convert.lean</code> を構築し、各変換フェーズの健全性を証明する。</p>
+
+<table class="slim">
+<thead><tr><th>定理群 ID</th><th>形式化する対象</th><th>機械検証する主要定理（Lean 4）</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>CONV-01</code><br>パターン・探索モード</th><td data-title="形式化する対象">Cypher 辺一意性、Gremlin <code>simplePath</code>、方向反転、ラベル論理式</td><td data-title="機械検証する主要定理（Lean 4）"><code>cypherMatch_eq_gqlDifferentEdges</code>、<code>cypherVarLen_eq_gqlTrail</code>、<code>gremlinSimplePath_eq_gqlAcyclic</code>、<code>apocLabelFilter_eq_labelExpr</code>（De Morgan 則を含む）。</td></tr>
+<tr><th scope="row"><code>CONV-02</code><br>3値論理・Gremlin 否定</th><td data-title="形式化する対象"><code>TRUE/FALSE/UNKNOWN</code> 真理値表、<code>COALESCE</code>、<code>CASE</code>、ストリーム否定</td><td data-title="機械検証する主要定理（Lean 4）"><code>cypherWhere_eq_gqlFilter</code>、<code>gremlinNot_eq_gqlIsNotTrue</code>（<code>UNKNOWN</code> 行の保存定理）、<code>nullSafeEq_rewrite_sound</code>。</td></tr>
+<tr><th scope="row"><code>CONV-03</code><br>パイプライン・集約</th><td data-title="形式化する対象"><code>WITH</code> 連鎖、<code>UNWIND</code>→<code>FOR</code>、暗黙 <code>GROUP BY</code>、空入力集約、ページング</td><td data-title="機械検証する主要定理（Lean 4）"><code>unwind_eq_forCoalesceEmpty</code>、<code>implicitGroup_eq_explicitGroupBy</code>、<code>emptyInput_globalAgg_singleton</code>、<code>withChain_eq_callSubquery</code>。</td></tr>
+<tr><th scope="row"><code>CONV-04</code><br>最短経路・選択子</th><td data-title="形式化する対象"><code>shortestPath</code> / <code>allShortestPaths</code> / Cypher 5 <code>SHORTEST k</code></td><td data-title="機械検証する主要定理（Lean 4）"><code>cypherAllShortest_eq_gqlAllShortestTrail</code>、<code>anyShortest_length_invariant</code>（選択結果の最小長一致と到達不能時の空多重集合一致）。</td></tr>
+<tr><th scope="row"><code>CONV-05</code><br>APOC 純粋変換</th><td data-title="形式化する対象">ISO GQL 仕様内で表現可能な APOC 関数・手続き群の展開規則</td><td data-title="機械検証する主要定理（Lean 4）"><code>apocSubgraphNodes_eq_distinctAnyShortest</code>、<code>apocCollAgg_eq_horizontalAgg</code>、<code>apocWhen_eq_caseCallUnion</code>。</td></tr>
+<tr><th scope="row"><code>CONV-06</code><br>更新文・可換性</th><td data-title="形式化する対象">決定論的 <code>CREATE</code>→<code>INSERT</code>、<code>SET</code>、<code>REMOVE</code>、<code>DETACH DELETE</code>、<code>IdMap</code> 可換性</td><td data-title="機械検証する主要定理（Lean 4）"><code>mutate_preserves_graphIsomorphism</code>、<code>evalGQL_migrateGraph_commutes</code>（<code>Migration.lean</code> の <code>mapEdge</code> / <code>packScalar</code> との合成定理）。</td></tr>
+</tbody></table>
+
+<h3>第 2 層：クエリー単位の証明証書（Translation Validation）と再パース検証</h3>
+<p>普遍定理だけでは「Go で実装された AST 変換器やプリティプリンタが Lean モデルどおりに動作したか」という実装ギャップ（TCB: Trusted Computing Base）が残る。これを閉じるため、変換器はクエリーごとに以下を実行する。</p>
+
+<ol class="steps">
+<li><strong>変換規則トレース（<code>ProofWitness</code>）の生成</strong><p><code>elaborate → normalize → lower → emit</code> の各段階で適用した等価変換規則 ID と前提条件 <code>Γ</code> を有向非巡回証明木として記録する。</p></li>
+<li><strong>出力 GQL 文字列の独立再パース検査（Pretty-Printer バグの排除）</strong><p>生成した ISO GQL テキストを独立した GQL パーサーで再度 AST へ戻し（接続先指定時は <code>SELECT * FROM gql.flag($gql)</code> も併用）、演算子優先順位・括弧落ち・識別子クォート漏れによって AST が変質していないことを確認する。</p></li>
+<li><strong>個別クエリー用 Lean 4 証明ファイルの出力・カーネル検証（<code>--proof=check</code> / <code>--emit-lean</code>）</strong><p>具体的な入力 AST <code>srcQ</code> と<strong>再パース後の</strong>出力 AST <code>dstQ</code> を埋め込んだ <code>theorem query_equiv : ∀ G env, ...</code> を生成し、<code>lean</code> カーネルで型検査して個別クエリーの等価性証明を確定する。</p></li>
+</ol>
+
+<pre><code><i>-- --emit-lean friends.proof.lean が生成する個別クエリー等価性証明証書の抜粋</i>
+<b>import</b> Formal.Convert
+
+<b>def</b> srcCypher : CypherQuery := <i>/- パース済み元クエリー AST -/</i> ...
+<b>def</b> dstGQL    : GQLQuery    := <i>/- 出力文字列を再パースした ISO GQL AST -/</i> ...
+
+<b>theorem</b> converted_query_equivalent (G : Graph) (env : Env) :
+    evalGQL G env dstGQL = evalCypher G env srcCypher := <b>by</b>
+  <b>exact</b> ProofCert.check cert_friends rfl rfl</code></pre>
+
+<div class="call proof"><strong>5 段階の等価性保証区分（Assurance Level）</strong>　証明できない変換に曖昧な「成功」を与えない。すべての変換結果に以下のいずれか 1 つを付与し、JSON レポートと終了コードに反映する：<br>
+(1) <code>PROVED_UNCONDITIONAL</code>（任意のグラフ・入力に対し無条件で等価性証明済み）、(2) <code>PROVED_UNDER_SCHEMA</code>（<code>plan.json</code> または DDL で確認された一意制約・NOT NULL・型宣言 <code>Γ</code> のもとで証明済み）、(3) <code>EQUIVALENT_MODULO_ORDER</code>（<code>ORDER BY</code> 未指定または同順位の順序非決定性を除き多重集合として等価証明済み）、(4) <code>WARNING_WORKAROUND_REQUIRED</code>（ISO GQL 外の APOC 等を含み、Warning と代替案を出力）、(5) <code>REJECTED</code>（構文エラーまたは意味論を保持不能）。</div>
+<p>LIMIT・SKIP や同率最短経路の任意選択では、順序に加えて選ばれる行も変わる。たとえば同点の A と B に ORDER BY score LIMIT 1 を適用するとどちらも選べる。タイブレークを含む全順序か許容解集合の等価性を要求する。更新系では実行後のグラフと失敗時の原子性も照合する。</p>
+</section>
+
+<section id="apoc" aria-labelledby="h-apoc">
+<div class="head"><span>06 / APOC Extensions &amp; Workarounds</span><span>pggql-tools convert　06 / 10</span></div>
+<h2 id="h-apoc">APOC 拡張の ISO GQL 変換とワークアラウンド提示</h2>
+<p class="lead">Neo4j 移行で最大の障壁となる <code>apoc.*</code> 手続き・関数を網羅的にカタログ化する（要件 6）。<strong>ISO/IEC 39075:2024 GQL の仕様内で等価表現できるものは純粋な ISO GQL に変換して形式証明の対象に含め</strong>、仕様外のものは曖昧な擬似コードを出力せず、<strong>ISO GQL サポート外である旨の Warning とともに PostgreSQL / <code>pggql</code> / <code>pggql-tools</code> を用いた具体的なワークアラウンドを提示する</strong>。</p>
+
+<div class="path" aria-label="APOC 判定フロー">
+<span>APOC 呼び出し検出</span><b>→</b><span>シグネチャ・引数静的分析</span><b>→</b><span>ISO GQL 仕様内で等価表現可能か？</span><b>→</b><span class="purple">Yes: GQL へ変換 + CONV-05 証明</span><b>/</b><span>No: Warning (W-APOC-*) + 実行可能な代替案を提示</span>
+</div>
+
+<h3>分類 A：ISO GQL 標準構文として直接変換できる APOC 拡張（Warning なし）</h3>
+<table class="apoc-table">
+<thead><tr><th>APOC 手続き / 関数</th><th>判定</th><th>変換後の ISO GQL 構文</th><th>意味論保存のポイント</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>apoc.path.expandConfig</code><br><code>apoc.path.subgraphNodes</code><br><code>apoc.neighbors.{athop,tohop}</code></th><td data-title="判定"><span class="tag">ISO GQL 変換</span></td><td data-title="変換後の ISO GQL 構文"><code>MATCH [TRAIL | ACYCLIC | WALK]</code> / <code>MATCH ANY SHORTEST (s)-[:REL]-&gt;{min,max}(n:Allow&amp;!Deny) RETURN DISTINCT n</code></td><td data-title="意味論保存のポイント"><code>uniqueness: 'RELATIONSHIP_PATH'</code> → <code>TRAIL</code>、<code>'NODE_PATH'</code> → <code>ACYCLIC</code>、<code>'NONE'</code> → <code>WALK</code>。<code>labelFilter: '+Person|-Bot'</code>（終端フィルタ <code>&gt;Person</code> 含む）は ISO GQL §16.8 のラベル論理式 <code>:Person&amp;!Bot</code> に正確に対応する（定数設定マップ時に適用）。</td></tr>
+<tr><th scope="row"><code>apoc.coll.{min,max,sum,avg}</code><br><code>apoc.coll.{contains,toSet,flatten}</code></th><td data-title="判定"><span class="tag">ISO GQL 変換</span></td><td data-title="変換後の ISO GQL 構文"><code>CALL (lst) { FOR x IN lst RETURN MIN(x) }</code>、<code>val IN lst</code>、<code>FOR x IN lst RETURN DISTINCT x</code></td><td data-title="意味論保存のポイント">ISO GQL の <code>FOR</code> 展開、横方向集約（Horizontal Aggregation）、<code>COLLECT_LIST</code> + <code>DISTINCT</code> により外部関数なしで完全等価に表現できる。</td></tr>
+<tr><th scope="row"><code>apoc.when</code> / <code>apoc.case</code><br>（静的分岐クエリー文字列）</th><td data-title="判定"><span class="tag">ISO GQL 変換</span></td><td data-title="変換後の ISO GQL 構文">スカラー文脈は <code>CASE WHEN ... END</code>、副クエリー文脈は <code>CALL (...) { FILTER WHERE cond ... UNION ALL FILTER WHERE (cond) IS NOT TRUE ... }</code></td><td data-title="意味論保存のポイント">リテラルクエリー文字列を再帰的にパースして <code>QGIR</code> へ統合するため、分岐全体の型検査と等価性証明がそのまま適用できる。</td></tr>
+<tr><th scope="row"><code>apoc.text.{join,replace,lpad,rpad}</code><br><code>apoc.math.{maxLong,minLong}</code></th><td data-title="判定"><span class="tag">ISO GQL 変換</span></td><td data-title="変換後の ISO GQL 構文"><code>TRIM</code> / <code>UPPER</code> / <code>LOWER</code> / <code>LEFT</code> / <code>RIGHT</code> / <code>||</code> / <code>NORMALIZE</code>、<code>FOR</code> 文字列畳み込み、整数境界定数リテラル</td><td data-title="意味論保存のポイント">正規表現を使わない固定文字列操作と 64 ビット符号付き整数定数（<code>±9223372036854775807/-8</code>）は ISO GQL 標準式で無損失変換する。</td></tr>
+<tr><th scope="row"><code>apoc.create.{node,relationship}</code><br><code>apoc.create.{setProperty,removeLabels}</code><br>（静的リテラル名）</th><td data-title="判定"><span class="tag">ISO GQL 変換</span></td><td data-title="変換後の ISO GQL 構文"><code>INSERT (n:LabelA&amp;LabelB {k: $v})</code>、<code>SET n.k = $v</code>、<code>REMOVE n:OldLabel</code></td><td data-title="意味論保存のポイント">ラベル配列やプロパティ名が定数リテラルの場合、動的手続きは不要であり、標準の <code>INSERT</code> / <code>SET</code> / <code>REMOVE</code> に安全に静的展開できる。</td></tr>
+</tbody></table>
+
+<h3>分類 B：ISO GQL サポート外 — Warning とともに提示するワークアラウンド一覧</h3>
+<p>ISO/IEC 39075:2024 の言語境界を超える APOC 機能（および Neo4j 独自の <code>LOAD CSV</code> / <code>USING PERIODIC COMMIT</code> / GDS <code>gds.*</code>）を検出した場合、変換器は<strong>必ず構造化 Warning（<code>W-APOC-*</code>）を発行</strong>し、なぜ ISO GQL 単体では表現できないかと、移行先エコシステムでの推奨実装パターンを並べて提示する。</p>
+
+<table class="apoc-table">
+<thead><tr><th>対象 APOC / 拡張構文</th><th>Warning コード</th><th>ISO GQL サポート外の理由</th><th>提示する具体的ワークアラウンド</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>Bulk Loading / 外部取込</strong><br><code>apoc.load.{csv,json,jdbc}</code><br><code>apoc.import.{csv,json,graphml}</code><br>Cypher <code>LOAD CSV</code></th><td data-title="Warning コード"><span class="tag warn">W-APOC-BULK-001</span></td><td data-title="ISO GQL サポート外の理由">ISO GQL は外部ファイルシステム・URL・外部 JDBC 接続からのストリーミング読込や非トランザクション分割ロードを規定していない。</td><td data-title="提示する具体的ワークアラウンド"><strong><code>pggql-tools</code>（<code>plan / load / verify / publish</code>）の利用を提案する。</strong>CSV・PostgreSQL・Neo4j・AGE・Cosmos DB からバイナリ <code>COPY</code>＋一括 ID 予約＋<code>gql.compact()</code>＋3 段階等価性検証で高速・省メモリに移行できる。診断出力に <code>job.yaml</code> の雛形を自動生成する。</td></tr>
+<tr><th scope="row"><strong>分割バッチ更新・定期実行</strong><br><code>apoc.periodic.iterate</code><br><code>apoc.periodic.commit</code><br><code>CALL {...} IN TRANSACTIONS</code></th><td data-title="Warning コード"><span class="tag warn">W-APOC-BATCH-002</span></td><td data-title="ISO GQL サポート外の理由">ISO GQL クエリー自体は単一トランザクション境界内で評価され、クエリー内部からの自律的な複数トランザクション分割コミットや定期スケジューリングを持たない。</td><td data-title="提示する具体的ワークアラウンド">(1) 初回・オフライン大量変換は <strong><code>pggql-tools</code></strong> を使用。(2) 稼働中の段階更新は内側クエリーのみを ISO GQL に変換して出力し、外側でキーセットカーソルによる <code>gql.execute(..., p_max_mutations =&gt; 10000)</code> 反復＋完了後の <code>SELECT gql.compact('graph')</code>（定期実行は <code>pg_cron</code>）を使う手順を提示する。</td></tr>
+<tr><th scope="row"><strong>JSON・正規表現・暗号・UUID</strong><br><code>apoc.convert.{toJson,fromJsonMap}</code><br><code>apoc.text.regexGroups</code><br><code>apoc.util.sha256</code><br><code>apoc.create.uuid()</code></th><td data-title="Warning コード"><span class="tag warn">W-APOC-FUNC-003</span></td><td data-title="ISO GQL サポート外の理由">ISO GQL 2024 の標準スカラー関数には JSON パース、正規表現キャプチャ、暗号学的ハッシュ、UUIDv4 生成が含まれない。</td><td data-title="提示する具体的ワークアラウンド">グラフ探索部分を <code>gql.query</code> / <code>gql.execute</code> に変換した上で、<strong>外側の PostgreSQL 標準 SQL 関数と合成する SQL テンプレート</strong>を提示する（例：<code>gen_random_uuid()::text</code> を <code>$uuid</code> パラメーターとして渡す、結果列に <code>jsonb_build_object</code>・<code>regexp_matches</code>・<code>pgcrypto</code> の <code>encode( digest(...), 'hex' )</code> を適用）。</td></tr>
+<tr><th scope="row"><strong>動的クエリー・動的ラベル</strong><br><code>apoc.cypher.{run,doIt}</code><br><code>apoc.merge.{node,relationship}</code><br>（実行時変数ラベル指定）</th><td data-title="Warning コード"><span class="tag warn">W-APOC-DYN-004</span></td><td data-title="ISO GQL サポート外の理由">ISO GQL はラベル名やクエリー文字列を実行時文字列式から動的に組み立てる構文を持たず、そのまま許すと GQL インジェクションの原因となる。</td><td data-title="提示する具体的ワークアラウンド">ラベル候補が有限集合ならパラメーター分岐の標準 ISO GQL（<code>CALL</code> + <code>FILTER WHERE $kind = ...</code>）への書き換え案を生成。任意ラベルが必要な場合はホワイトリスト検証と <code>gql.flag()</code> 事前検査を行う <code>SECURITY INVOKER</code> PL/pgSQL ラッパー関数案を提示する。</td></tr>
+<tr><th scope="row"><strong>重み付き経路・グラフ分析</strong><br><code>apoc.algo.{dijkstra,aStar}</code><br>Neo4j GDS <code>gds.*</code></th><td data-title="Warning コード"><span class="tag warn">W-APOC-ALGO-005</span></td><td data-title="ISO GQL サポート外の理由">ISO GQL 2024 の <code>SHORTEST</code> 選択子はホップ数最小（非重み付き）を規定しており、辺コスト最小経路や PageRank・コミュニティ検出は標準外である。</td><td data-title="提示する具体的ワークアラウンド">非重み付きなら <code>ANY SHORTEST</code>（<code>GqlBfsDirect</code>）へ変換。重み付き小ホップ上限なら <code>MATCH TRAIL</code> + コスト合計昇順 <code>ORDER BY totalCost LIMIT 1</code> 案を提示し、大規模グラフには PostgreSQL 再帰 CTE / <code>pgRouting</code> / バッチ分析連携を案内する。</td></tr>
+<tr><th scope="row"><strong>メタデータ・トリガー・排他・出力</strong><br><code>apoc.meta.*</code> / <code>apoc.trigger.*</code><br><code>apoc.lock.*</code> / <code>apoc.export.*</code></th><td data-title="Warning コード"><span class="tag warn">W-APOC-OPS-006</span></td><td data-title="ISO GQL サポート外の理由">DB カタログ内省、イベント駆動トリガー、明示行ロック取得、ファイル書き出しは GQL クエリー仕様ではなく RDBMS 運用機能に属する。</td><td data-title="提示する具体的ワークアラウンド"><code>apoc.meta.*</code> → <code>gql.graphs</code> カタログ参照と閉鎖グラフ型 DDL、<code>apoc.trigger.*</code> → PostgreSQL ネイティブ <code>TRIGGER</code>、<code>apoc.lock.*</code> → <code>SERIALIZABLE</code>（SSI）または <code>pg_advisory_xact_lock</code>、<code>apoc.export.csv.*</code> → <code>COPY (SELECT * FROM gql.query(...)) TO STDOUT WITH CSV HEADER</code> を提示する。</td></tr>
+</tbody></table>
+
+<details class="detail" open><summary>Bulk Loading 検出時の Warning と <code>pggql-tools</code> ワークアラウンド出力例</summary>
+<pre><code><i># 入力: CALL apoc.load.csv('file:///customers.csv', {header:true}) YIELD map CREATE (:Customer {id: toInteger(map.id), name: map.name})</i>
+
+<em>warning[W-APOC-BULK-001]</em>: line 1, col 6: `apoc.load.csv` は ISO/IEC 39075:2024 GQL の仕様外です（外部ファイル直接ロード非対応）。
+  <b>推奨ワークアラウンド:</b> 大量データの取り込みには `pggql-tools` の CSV コネクター（バイナリ COPY + ID 予約 + gql.compact + 3段階検証）を使用してください。
+  <b>生成された job.yaml 雛形:</b>
+    apiVersion: pggql.tools/v1alpha1
+    source:
+      kind: csv
+      dataset: customers
+      snapshot: "2026-12-16"
+      consistency: immutable
+      csv:
+        nodes:
+          - path: ./customers.csv
+            keyColumn: id
+            keyType: int64
+            labels: [Customer]
+            properties:
+              id: { column: id, type: int64 }
+              name: { column: name, type: string }
+        edges: []
+    target:
+      dsnEnv: PGGQL_TARGET_DSN
+      graph: app_graph
+      mode: create
+      storage: native-typed-v3
+  <b>実行コマンド:</b>
+    pggql-tools plan -c job.yaml -o plan.json &amp;&amp; pggql-tools load -p plan.json &amp;&amp; pggql-tools verify -p plan.json</code></pre>
+</details>
+</section>
+
+<section id="io" aria-labelledby="h-io">
+<div class="head"><span>07 / I/O, File &amp; Patch Mode</span><span>pggql-tools convert　07 / 10</span></div>
+<h2 id="h-io">文字列・ファイル入出力とパッチ形式（Unified Diff）</h2>
+<p class="lead">ワンライナー検証から数千行の SQL / クエリー資産の一括移行まで同じエンジンで扱えるよう、入力形態に応じた出力契約と、変更箇所だけを安全にレビュー・適用できる <code>--patch</code> オプションを提供する（要件 5）。</p>
+
+<table>
+<thead><tr><th>入力指定</th><th>既定の出力先（通常モード）</th><th><code>--patch</code> 指定時の出力</th><th>コメント・周辺コード・診断の扱い</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>文字列入力</strong><br><code>-q</code> / <code>--query "..."</code></th><td data-title="既定の出力先（通常モード）">変換後の ISO GQL <strong>文字列を <code>stdout</code></strong> に出力。パイプライン（<code>| psql</code> 等）にそのまま接続可能。</td><td data-title="<code>--patch</code> 指定時の出力"><code>--- a/query</code> / <code>+++ b/query</code> ヘッダー付きの Unified Diff 文字列を <code>stdout</code> に出力。</td><td data-title="コメント・周辺コード・診断の扱い"><code>stdout</code> には純粋な変換結果（またはパッチ）のみを出し、Warning・ワークアラウンド・証明結果は <code>stderr</code>（および任意の <code>--report</code> JSON）へ分離する。</td></tr>
+<tr><th scope="row"><strong>単一ファイル入力</strong><br><code>-i in.cypher -o out.gql</code><br>（または <code>in.sql</code>）</th><td data-title="既定の出力先（通常モード）">変換済みの<strong>テキストファイル全体を <code>-o</code></strong> に原子的に書き出す（一時ファイル＋<code>fsync</code>＋<code>rename</code>）。</td><td data-title="<code>--patch</code> 指定時の出力">変更ハンクのみを含む <strong>Unified Diff パッチファイル</strong>を <code>-o</code>（省略時は <code>stdout</code>）へ出力。元ファイルは一切変更しない。</td><td data-title="コメント・周辺コード・診断の扱い">無損失 CST が行頭・行末コメント（<code>//</code>, <code>--</code>, <code>/* */</code>）と空行を維持。<code>.sql</code> 内の <code>ag_catalog.cypher(...)</code> 以外の SQL 文は無変更のまま保持される。</td></tr>
+<tr><th scope="row"><strong>ディレクトリ一括入力</strong><br><code>--in-dir ./src --out-dir ./dst</code></th><td data-title="既定の出力先（通常モード）">相対パス構造を保って変換済みファイル群を <code>./dst</code> に出力。</td><td data-title="<code>--patch</code> 指定時の出力">複数ファイルの変更を 1 本のマルチファイルパッチ（<code>git apply</code> 互換）にまとめて出力。</td><td data-title="コメント・周辺コード・診断の扱い">変更のないファイルはパッチから自動除外。<code>--annotate-warnings</code> 指定時はサポート外箇所の直前に <code>/* [pggql-tools W-APOC-*] ... */</code> 注釈コメントを挿入できる。</td></tr>
+</tbody></table>
+
+<h3>Unified Diff（<code>--patch</code>）生成における厳密な実装規約</h3>
+<ul>
+<li><strong>Git / POSIX <code>patch</code> 完全互換</strong>：<code>--- a/&lt;path&gt;</code>、<code>+++ b/&lt;path&gt;</code>、<code>@@ -start,count +start,count @@</code> 形式（コンテキスト行数は <code>-U</code> / <code>--unified</code> で指定可能、既定 <code>3</code> 行）で出力し、<code>git apply --check</code> および <code>git apply --3way</code> でそのまま適用できることを CI で検証する。</li>
+<li><strong>改行コードと文字コードの保存</strong>：入力は UTF-8 を基準としつつ、元ファイルの改行コード（LF / CRLF）と末尾改行有無（<code>\ No newline at end of file</code>）を保持し、変換対象外の行が改行差分で全行変更扱いになる事故を防ぐ。</li>
+<li><strong>誤上書き防止</strong>：<code>-i</code> と <code>-o</code> に同一パスが指定された場合はエラーで拒否し、明示的な <code>--in-place</code> 指定時のみ原子的置換を行う。</li>
+</ul>
+
+<div class="lab" id="convert-lab" hidden>
+<h3>対話プレビュー：変換例・証明ステータス・パッチ出力を切り替えて確認する</h3>
+<p>代表的な 4 ケースについて、通常の ISO GQL 出力と <code>--patch</code>（Unified Diff）出力、および Lean 4 証明区分・Warning の動作を確認できる（ブラウザ内表示用で外部通信は行わない）。</p>
+<div class="lab-bar">
+<div class="choices" role="group" aria-label="変換シナリオ">
+<button type="button" data-scenario="cypher" aria-pressed="true">1. Cypher（辺一意・暗黙 GROUP BY）</button>
+<button type="button" data-scenario="gremlin" aria-pressed="false">2. Gremlin（2値否定・simplePath）</button>
+<button type="button" data-scenario="apoc_ok" aria-pressed="false">3. APOC（ISO GQL へ変換可能）</button>
+<button type="button" data-scenario="apoc_warn" aria-pressed="false">4. APOC Bulk Load（Warning + 代替案）</button>
+</div>
+<div class="choices mode" role="group" aria-label="出力形式">
+<button type="button" data-view="gql" aria-pressed="true">通常出力（ISO GQL）</button>
+<button type="button" data-view="patch" aria-pressed="false">パッチ出力（--patch）</button>
+</div>
+</div>
+<div class="meter">
+<div>等価性保証区分<b id="lab-assurance">PROVED_UNCONDITIONAL</b></div>
+<div>検証定理 / 規則 ID<b id="lab-theorem">CONV-01 + CONV-03</b></div>
+<div>CLI 終了コード（既定）<b id="lab-exit">0 (ExitOK)</b></div>
+</div>
+<div class="twocol" style="margin:.7em 0">
+<div>
+<h4>変換元クエリー（入力）</h4>
+<pre id="lab-src"></pre>
+</div>
+<div>
+<h4 id="lab-out-title">変換後クエリー（ISO GQL 出力）</h4>
+<pre id="lab-dst"></pre>
+</div>
+</div>
+<div class="lab-diag" id="lab-diag" role="status"></div>
+</div>
+</section>
+
+<section id="considerations" aria-labelledby="h-considerations">
+<div class="head"><span>08 / Essential Considerations</span><span>pggql-tools convert　08 / 10</span></div>
+<h2 id="h-considerations">変換機能として追加すべき設計項目と考慮ポイント</h2>
+<p class="lead">実運用システムの移行では、単発クエリーの構文変換だけでは本番稼働に至らない。<code>pggql</code> エンジンの内部アーキテクチャと既存 <code>pggql-tools</code> の移行資産を踏まえ、変換機能に不可欠な 8 つの設計項目を定義する。</p>
+
+<ul class="checklist">
+<li>
+<b>1. スキーマ・移行計画（<code>plan.json</code>）連携モード</b>
+単体で動くスキーマレス変換に加え、<code>--plan plan.json</code> または <code>--graph-ddl schema.gql</code> の読み込みに対応する。開放グラフ（<code>ANY</code>）では <code>RETURN</code> や比較に必要な <code>CAST(n.prop AS ...)</code> を自動補完し、閉鎖グラフ（<code>PROPERTY GRAPH { ... }</code>）では宣言済み列型を使って冗長なキャストを省き、存在しないラベル・属性名のタイプミスを変換時に静的検出する。
+</li>
+<li>
+<b>2. パラメーター境界と 64-bit / 十進精度の保護</b>
+<code>$param</code> プレースホルダー（旧 Cypher の <code>{param}</code> や AGE の <code>$1</code> を含む）は値展開せず安全に引き継ぐ。<code>pggql</code> の <code>gql.query(..., jsonb)</code> 経由ではクライアント JSON 生成時に <code>2<sup>53</sup></code> 超の 64 ビット整数や末尾ゼロを持つ <code>DECIMAL</code>（<code>0.0000</code>）が劣化する恐れがあるため、<code>MIG-01</code> 型情報から該当パラメーターを検知した際は無損失な <code>gql.query_typed</code> 呼び出しコードを生成・推奨する。
+</li>
+<li>
+<b>3. 識別子エスケープ・ISO GQL 予約語・Unicode 規則</b>
+Cypher のバッククォート識別子 <code>`user-id`</code> は ISO GQL の二重引用符 <code>"user-id"</code>（内部の <code>"</code> は <code>""</code>）へ変換する。<code>VALUE</code>、<code>TYPE</code>、<code>PATH</code>、<code>NEXT</code>、<code>LET</code>、<code>FILTER</code>、<code>TRAIL</code>、<code>GROUPS</code> など Cypher では非予約だが ISO GQL（Cor. 1:2026 含む）で予約語となる変数・属性名は自動クォートする。復号後 127 文字上限と <code>UCS_BASIC</code> 完全一致照合も事前検査する。
+</li>
+<li>
+<b>4. <code>pggql</code> 実行器・CBO 特性に合わせた性能ガード</b>
+C0 ではグラフ種別、拡張版、構文ごとに生成した GQL を実行して可否を記録する。pg_gql 1.0.0 の typed open graph（CREATE GRAPH … ANY）では <code>ANY SHORTEST TRAIL</code> と可変長 <code>MATCH WALK</code> が拒否される。C1 は実行確認済みの固定長・非選択読み取りに限定し、非対応の構文は生成前に拒否する。
+</li>
+<li>
+<b>5. トランザクション境界・分離レベル・RLS 整合性</b>
+Neo4j の Read Committed 既定や暗黙オートコミットと、PostgreSQL MVCC スナップショット・行レベルセキュリティ（RLS）の違いを診断に反映する。<code>pggql</code> は全探索ホップで呼び出し元ロールの ACL / RLS を強制するため、管理者手続き前提のクエリーには権限モデル差分の注意（<code>I-SEC-RLS-001</code>）を添える。大量更新後の <code>gql.compact()</code> 呼び出しタイミングも案内する。
+</li>
+<li>
+<b>6. 決定論的整形（Idempotency）とソースマップ追跡</b>
+同じ入力に対する出力は OS・時刻・並列度に依存せず常にバイト一致とし、整形済み出力に再適用しても差分が増えないようにする。すべての出力トークンと診断メッセージは元ファイル内の <code>(file, startLine, startCol, endLine, endCol)</code> への双方向ソースマップを持ち、SQL ファイル内の埋め込みクエリーでも元の SQL 行番号で正確にエラー箇所を指し示す。
+</li>
+<li>
+<b>7. SARIF 2.1.0 / 版付き JSON 診断と段階的移行ゲート</b>
+CI や GitHub Code Scanning・エディタ上で未対応 APOC や要確認箇所を一覧できるよう、<code>--diagnostic-format text|json|sarif</code> をサポートする。プロジェクト初期の棚卸し用（<code>--audit-only</code>：全ファイルの変換可否率・APOC 使用集計レポート出力）から、本番移行ゲート用（<code>--fail-on-warning --proof=strict</code>）まで段階的に厳格化できる。
+</li>
+<li>
+<b>8. セキュリティ境界・インジェクション防止・資源上限</b>
+<code>--target-mode pggql-sql</code> で SQL ラッパーを生成する際、グラフ名は <code>^[a-z][a-z0-9_]{0,47}$</code> または <code>pg_catalog.format</code> 安全規則で検証し、GQL 本体は衝突しないドル引用符タグ（<code>$gql$...$gql$</code>）で囲んで SQL インジェクションを完全に防ぐ。また悪意ある巨大・深入れ子クエリーによる DoS を防ぐため、入力サイズ（<code>pggql</code> 上限に合わせた 2 MiB）、AST 深さ、Lean 検証タイムアウトに厳格な上限を設ける。
+</li>
+</ul>
+</section>
+
+<section id="verification" aria-labelledby="h-verification">
+<div class="head"><span>09 / Engineering &amp; Differential Testing</span><span>pggql-tools convert　09 / 10</span></div>
+<h2 id="h-verification">Lean モデルの妥当性を実機 4 エンジン差分試験で裏付ける</h2>
+<p class="lead">Lean 4 の証明は「形式化した意味論モデルの上での等価性」を 100% 保証するが、「モデル自体が実機の Neo4j・AGE・Gremlin・<code>pggql</code> の挙動を正しく捉えているか」は実機との照合なしには保証できない。<code>docs/architecture.html</code> 第 8 章と同じく、契約先行と実エンジン差分試験を組み合わせる。</p>
+
+<h3>仕様・形式証明・実機差分オラクルの三者照合</h3>
+<ol class="steps">
+<li><strong>規範契約の確定（<code>spec/CONV-01..06.md</code>）</strong><p>ISO/IEC 39075:2024 の条項番号、openCypher 9 / Neo4j Cypher 5 仕様、TinkerPop 3.x トラバーサル仕様を根拠として、各演算子の入力型、NULL / 欠損時の振る舞い、重複度、エラー状態（<code>22G04</code>, <code>22012</code> 等）を先に文書化する。</p></li>
+<li><strong>Lean 4 実行可能オラクルと定理証明（<code>formal/Convert.lean</code>）</strong><p><code>evalCypher</code>、<code>evalGremlin</code>、<code>evalQGIR</code>、<code>evalGQL</code> をすべて <code>#eval</code> / <code>decide</code> で実行可能な関数として実装し、全称定理を <code>sorry</code> ゼロで証明する。上流 <code>pggql</code> の <code>PggqlFormal.lean</code> とテストフィクスチャを共有する。</p></li>
+<li><strong>使い捨てコンテナ上の 4 エンジン差分試験（<code>make test-convert-engine</code>）</strong><p>各エンジン専用の独立した投入処理を使い、元データと件数、型付き一意キー集合、辺と端点の対応を照合してから比較する。</p><p>Apple Container / Docker（<code>--network none</code>）上で <strong>Neo4j 5.26.33</strong>、<strong>Apache AGE 1.8.0</strong>、<strong>Apache TinkerPop Gremlin Server</strong>、および <strong>PostgreSQL 18 / 19 + <code>pggql</code> 1.0.0+</strong> を起動する。同一の意地悪なテストグラフ（複数ラベル、平行辺、自己ループ、孤立点、NULL と欠損の混在、<code>-2147483648</code>、<code>-0.0</code>、空グラフ）を <code>pggql-tools load</code> で全エンジンに投入し、<strong>(実機ソース結果) ＝ (Lean <code>evalSrc</code>) ＝ (Lean <code>evalGQL</code>) ＝ (実機 <code>pggql</code> 結果)</strong> の四者一致を自動検証する。</p></li>
+<li><strong>意図的な誤変換注入（ミューテーション検査）</strong><p>レビュー工程で「<code>DIFFERENT EDGES</code> を外す」「Gremlin <code>.not()</code> を通常の <code>NOT</code> に変える」「暗黙 <code>GROUP BY</code> の空入力規則を崩す」変更を意図的に入れ、Lean 4 の証明チェッカと実機差分試験の<strong>双方</strong>が確実に失敗することを確かめる。</p></li>
+</ol>
+
+<div class="call"><strong>証明の信頼境界（TCB）の明示</strong>　保証の根拠は (1) Lean 4.28 カーネル、(2) 出力文字列の再パーサーと <code>gql.flag()</code>、(3) 4 エンジン実機コーパスとの一致に置かれる。未モデル化の領域（浮動小数点集約の加算順序丸め差、OS ロケール依存の非標準照合順序、64 ホップを超える実行予算超過）は証明済みと偽らず、診断コードで明示的に区別する。</div>
+</section>
+
+<section id="roadmap" aria-labelledby="h-roadmap">
+<div class="head"><span>10 / CLI, Roadmap &amp; References</span><span>pggql-tools convert　10 / 10</span></div>
+<h2 id="h-roadmap">CLI 仕様案・実装マイルストーン・参照資料</h2>
+<p class="lead">既存の <code>pggql-tools</code> CLI 体系と終了コード規約にそのまま統合できるインターフェースを定義し、段階的に対応方言と証明範囲を拡大する。</p>
+
+<h3>CLI の利用例 <span class="tag">コマンド仕様案</span></h3>
+<pre><code><i># 1. 文字列入力 → 文字列出力（stdout に ISO GQL、stderr に証明・診断結果）</i>
+pggql-tools convert --from cypher \
+  -q <em>"MATCH (p:Person)-[:KNOWS]-&gt;(f:Person) RETURN p.city, count(f)"</em>
+
+<i># 2. テキストファイル入力 → 変換済みテキストファイル出力（移行計画のスキーマ・キー情報を利用）</i>
+pggql-tools convert --from cypher --plan plan.json \
+  -i queries/analytics.cypher -o queries/analytics.gql
+
+<i># 3. パッチ出力オプション（変更差分だけを Git 互換 Unified Diff で出力）</i>
+pggql-tools convert --from age --target-mode pggql-sql --patch -U 3 \
+  -i sql/reporting_age.sql -o sql/reporting_pggql.patch
+
+<i># 4. Gremlin クエリー変換 + 個別クエリーの Lean 4 形式等価性証明を厳格検証</i>
+pggql-tools convert --from gremlin --plan plan.json --proof check \
+  --emit-lean build/recommend.proof.lean \
+  -i gremlin/recommend.groovy -o gql/recommend.gql
+
+<i># 5. リポジトリ全体の移行事前棚卸し（APOC 使用箇所・Warning・ワークアラウンドの SARIF 出力）</i>
+pggql-tools convert --from cypher --in-dir ./app/queries --audit-only \
+  --diagnostic-format sarif --report convert-audit.sarif</code></pre>
+
+<p class="note"><strong>終了コード（<code>internal/config/config.go</code> と共通）</strong>：<code>0</code> = 変換成功（Warning を含む場合も既定は 0、<code>--fail-on-warning</code> 指定時は 5）、<code>2</code> = 構文エラー・未対応の致命的入力・オプション不整合（<code>ExitInvalidInput</code>）、<code>4</code> = 形式等価性証明の反証または再パース不一致（<code>ExitVerifyFailed</code>）、<code>5</code> = 証明チェッカ未導入・タイムアウト・<code>--fail-on-warning</code> での Warning 検出（<code>ExitVerifyIncomplete</code>）。</p>
+
+<h3>段階的実装マイルストーン</h3>
+<table>
+<thead><tr><th>段階</th><th>対象範囲と完了条件（Exit Criteria）</th></tr></thead>
+<tbody>
+<tr><th scope="row">C0　基盤・QGIR・<br>Lean 4 核</th><td data-title="対象範囲と完了条件（Exit Criteria）"><code>QGIR</code> 型定義、無損失 CST 基盤、ISO GQL コード生成器＋独立再パーサー、Unified Diff（<code>--patch</code>）生成器、および <code>formal/Convert.lean</code> のコア定理（<code>CONV-01..03</code>、<code>sorry</code> ゼロ）を実装。文字列入出力とファイル入出力の往復試験に合格する。</td></tr>
+<tr><th scope="row">C1　Cypher / openCypher /<br>Apache AGE 対応</th><td data-title="対象範囲と完了条件（Exit Criteria）">Neo4j Cypher 5 / openCypher 9 の読取り・更新構文（<code>MATCH</code>, <code>OPTIONAL MATCH</code>, <code>WITH</code>, <code>UNWIND</code>, <code>CALL</code>, <code>SHORTEST</code>, QPP, <code>INSERT/SET/REMOVE/DETACH DELETE</code>）と AGE SQL 埋め込み <code>ag_catalog.cypher(...)</code> 書き換えを実装。Neo4j 5.26.33・AGE 1.8.0・<code>pggql</code> 間の実機差分試験に合格する。</td></tr>
+<tr><th scope="row">C2　Apache Gremlin・<br>スキーマ連携</th><td data-title="対象範囲と完了条件（Exit Criteria）">TinkerPop 3.x / Cosmos DB Gremlin トラバーサルフロントエンド（2値否定 <code>IS NOT TRUE</code>、<code>simplePath</code>→<code>ACYCLIC</code>、<code>repeat/until/emit</code>、<code>group/project</code>、更新ステップ）と <code>--plan plan.json</code> スキーマ・業務キー解決を実装。Gremlin 実機差分試験に合格する。</td></tr>
+<tr><th scope="row">C3　APOC カタログ・<br>個別証明証書・監査</th><td data-title="対象範囲と完了条件（Exit Criteria）">APOC 全主要名前空間の分類 A（ISO GQL 変換＋<code>CONV-05</code> 証明）および分類 B（<code>W-APOC-*</code> Warning＋<code>pggql-tools</code> <code>job.yaml</code> 等のワークアラウンド自動提案）、<code>--proof=check</code> / <code>--emit-lean</code> 個別証明検証、SARIF 監査レポートを完成させ、LDBC SNB / LSQB クエリー群で実証する。</td></tr>
+</tbody></table>
+
+<h3>参照資料 <span class="tag test">仕様・上流実装との対応</span></h3>
+<dl class="refs">
+<div><dt>ISO GQL 標準規格</dt><dd><a href="https://www.iso.org/standard/76120.html">ISO/IEC 39075:2024 Information technology — Database languages — GQL</a><a href="https://www.iso.org/standard/93701.html">ISO/IEC 39075:2024/Cor 1:2026（技術訂正票第1号）</a></dd></div>
+<div><dt>pggql 上流実装<br><a href="https://github.com/rioriost/pggql/commit/6be1739eaed39c01138e9434d7f22e239b6cc553">6be1739</a> · 1.0.0+</dt><dd><a href="https://github.com/rioriost/pggql/blob/6be1739eaed39c01138e9434d7f22e239b6cc553/formal/PggqlFormal.lean">Lean 4 ISO GQL 形式意味論（PggqlFormal.lean）</a><a href="https://github.com/rioriost/pggql/blob/6be1739eaed39c01138e9434d7f22e239b6cc553/formal/README.md">形式検証とエンジン差分試験</a><a href="https://github.com/rioriost/pggql/blob/6be1739eaed39c01138e9434d7f22e239b6cc553/docs/phase_2_features_ja.md">ISO GQL 機能・試験対応表</a><a href="https://github.com/rioriost/pggql/blob/6be1739eaed39c01138e9434d7f22e239b6cc553/docs/engine_comparison_ja.md">Neo4j・Apache AGE 比較検証</a></dd></div>
+<div><dt>pggql-tools 基盤</dt><dd><a href="architecture.html">グラフ移行ツールの設計案（docs/architecture.html）</a><a href="../formal/Migration.lean">データ移行の Lean 4 証明（formal/Migration.lean）</a><a href="../formal/README.ja.md">形式検証ガイド（MIG-01..04）</a><a href="connectors_ja.md">ソースコネクタ詳細ガイド</a></dd></div>
+<div><dt>変換元言語仕様</dt><dd><a href="https://opencypher.org/resources/">openCypher 9 Language Reference</a><a href="https://neo4j.com/docs/cypher-manual/current/">Neo4j Cypher Manual</a><a href="https://neo4j.com/docs/apoc/current/">Neo4j APOC Documentation</a><a href="https://age.apache.org/age-manual/master/index.html">Apache AGE Manual</a><a href="https://tinkerpop.apache.org/docs/current/reference/">Apache TinkerPop Gremlin Reference</a></dd></div>
+</dl>
+<footer><span>pggql-tools　/　Convert Architecture 1.0　/　2026.12.16</span><a href="#overview">先頭に戻る ↑</a></footer>
+</section>
+
+</main>
+</div>
+<script>
+(() => {
+  const byId = id => document.getElementById(id);
+  const print = byId('print');
+  print.hidden = false;
+  print.addEventListener('click', () => window.print());
+
+  const scenarios = {
+    cypher: {
+      assurance: 'PROVED_UNCONDITIONAL',
+      theorem: 'CONV-01 + CONV-03',
+      exitCode: '0 (ExitOK)',
+      warn: false,
+      src: [
+        '// 都市ごとの2ホップ到達人数を集計',
+        'MATCH (a:Person)-[r1:KNOWS]-(b:Person)-[r2:KNOWS]-(c:Person)',
+        'WHERE a.name = $userName AND c <> a',
+        'RETURN c.city AS city, count(DISTINCT c) AS reach',
+        'ORDER BY reach DESC, city ASC',
+        'LIMIT 10;'
+      ].join('\n'),
+      gql: [
+        '// 都市ごとの2ホップ到達人数を集計',
+        'MATCH DIFFERENT EDGES (a:Person)-[r1:KNOWS]-(b:Person)-[r2:KNOWS]-(c:Person)',
+        'WHERE a.name = $userName AND GRAPH_ID(c) <> GRAPH_ID(a)',
+        'RETURN CAST(c.city AS STRING) AS city, COUNT(DISTINCT c) AS reach',
+        'GROUP BY city',
+        'ORDER BY reach DESC, city ASC',
+        'LIMIT 10'
+      ].join('\n'),
+      patch: [
+        '--- a/queries/reach.cypher',
+        '+++ b/queries/reach.gql',
+        '@@ -1,6 +1,7 @@',
+        ' // 都市ごとの2ホップ到達人数を集計',
+        '-MATCH (a:Person)-[r1:KNOWS]-(b:Person)-[r2:KNOWS]-(c:Person)',
+        '-WHERE a.name = $userName AND c <> a',
+        '-RETURN c.city AS city, count(DISTINCT c) AS reach',
+        '+MATCH DIFFERENT EDGES (a:Person)-[r1:KNOWS]-(b:Person)-[r2:KNOWS]-(c:Person)',
+        '+WHERE a.name = $userName AND GRAPH_ID(c) <> GRAPH_ID(a)',
+        '+RETURN CAST(c.city AS STRING) AS city, COUNT(DISTINCT c) AS reach',
+        '+GROUP BY city',
+        ' ORDER BY reach DESC, city ASC',
+        '-LIMIT 10;',
+        '+LIMIT 10'
+      ].join('\n'),
+      diag: '証明完了（Lean 4）: Cypher の句内辺一意性を DIFFERENT EDGES に、要素不等号を GRAPH_ID 比較に、暗黙グループ化を明示 GROUP BY に変換し、順序付きリスト等価性を確認しました。'
+    },
+    gremlin: {
+      assurance: 'PROVED_UNDER_SCHEMA',
+      theorem: 'CONV-01 + CONV-02',
+      exitCode: '0 (ExitOK)',
+      warn: false,
+      src: [
+        "g.V('cust-101')",
+        " .repeat(__.out('KNOWS').simplePath()).times(3).emit()",
+        " .hasLabel('Person')",
+        " .not(__.has('status', 'suspended'))",
+        " .dedup()",
+        " .values('name')"
+      ].join('\n'),
+      gql: [
+        'MATCH (v0:Person WHERE v0.customerId = \'cust-101\')',
+        'CALL (v0) {',
+        '  MATCH ACYCLIC (v0)-[:KNOWS]->{1,3}(v1:Person)',
+        '  FILTER WHERE (v1.status = \'suspended\') IS NOT TRUE',
+        '  RETURN DISTINCT v1',
+        '}',
+        'FILTER WHERE v1.name IS NOT NULL',
+        'RETURN CAST(v1.name AS STRING) AS name'
+      ].join('\n'),
+      patch: [
+        '--- a/gremlin/active_network.groovy',
+        '+++ b/gql/active_network.gql',
+        '@@ -1,6 +1,8 @@',
+        "-g.V('cust-101')",
+        "- .repeat(__.out('KNOWS').simplePath()).times(3).emit()",
+        "- .hasLabel('Person')",
+        "- .not(__.has('status', 'suspended'))",
+        "- .dedup()",
+        "- .values('name')",
+        "+MATCH (v0:Person WHERE v0.customerId = 'cust-101')",
+        "+CALL (v0) {",
+        "+  MATCH ACYCLIC (v0)-[:KNOWS]->{1,3}(v1:Person)",
+        "+  FILTER WHERE (v1.status = 'suspended') IS NOT TRUE",
+        "+  RETURN DISTINCT v1",
+        "+}",
+        "+FILTER WHERE v1.name IS NOT NULL",
+        "+RETURN CAST(v1.name AS STRING) AS name"
+      ].join('\n'),
+      diag: 'スキーマ前提下で証明完了（plan.json: nodeKey = customerId 一意制約）: simplePath() を ACYCLIC に、Gremlin の 2 値否定 .not() を NULL 欠損頂点も保持する IS NOT TRUE に変換しました。'
+    },
+    apoc_ok: {
+      assurance: 'PROVED_UNCONDITIONAL',
+      theorem: 'CONV-05 (APOC Path)',
+      exitCode: '0 (ExitOK)',
+      warn: false,
+      src: [
+        'MATCH (s:Person {id: $startId})',
+        'CALL apoc.path.subgraphNodes(s, {',
+        '  relationshipFilter: "KNOWS>",',
+        '  labelFilter: "+Person|-Bot",',
+        '  minLevel: 1,',
+        '  maxLevel: 4',
+        '}) YIELD node',
+        'RETURN node.id AS memberId;'
+      ].join('\n'),
+      gql: [
+        'MATCH (s:Person WHERE s.id = $startId)',
+        'CALL (s) {',
+        '  MATCH ANY SHORTEST (s)-[:KNOWS]->{1,4}(node:Person&!Bot)',
+        '  RETURN DISTINCT node',
+        '}',
+        'RETURN CAST(node.id AS BIGINT) AS memberId'
+      ].join('\n'),
+      patch: [
+        '--- a/queries/subgraph.cypher',
+        '+++ b/queries/subgraph.gql',
+        '@@ -1,8 +1,6 @@',
+        '-MATCH (s:Person {id: $startId})',
+        '-CALL apoc.path.subgraphNodes(s, {',
+        '-  relationshipFilter: "KNOWS>",',
+        '-  labelFilter: "+Person|-Bot",',
+        '-  minLevel: 1,',
+        '-  maxLevel: 4',
+        '-}) YIELD node',
+        '-RETURN node.id AS memberId;',
+        '+MATCH (s:Person WHERE s.id = $startId)',
+        '+CALL (s) {',
+        '+  MATCH ANY SHORTEST (s)-[:KNOWS]->{1,4}(node:Person&!Bot)',
+        '+  RETURN DISTINCT node',
+        '+}',
+        '+RETURN CAST(node.id AS BIGINT) AS memberId'
+      ].join('\n'),
+      diag: 'APOC 標準内変換（Warning なし）: apoc.path.subgraphNodes の到達頂点集合とラベルフィルタ (+Person|-Bot) は ISO GQL の ANY SHORTEST + ラベル論理式 (:Person&!Bot) で完全等価に表現できます。'
+    },
+    apoc_warn: {
+      assurance: 'WARNING_WORKAROUND_REQUIRED',
+      theorem: 'N/A (W-APOC-BULK-001)',
+      exitCode: '0 (既定) / 5 (--fail-on-warning)',
+      warn: true,
+      src: [
+        "CALL apoc.periodic.iterate(",
+        "  \"CALL apoc.load.csv('file:///orders.csv') YIELD map RETURN map\",",
+        "  \"CREATE (o:Order {orderId: toInteger(map.id), total: toFloat(map.total)})\",",
+        "  {batchSize: 10000, parallel: false}",
+        ");"
+      ].join('\n'),
+      gql: [
+        '/* [pggql-tools W-APOC-BULK-001 / W-APOC-BATCH-002]',
+        ' * apoc.load.csv および apoc.periodic.iterate は ISO GQL のサポート外です。',
+        ' * ワークアラウンド: Bulk loading には pggql-tools (source.kind: csv) を使用してください。',
+        ' * 単発レコード挿入として書き換える場合の内側 ISO GQL 相当文:',
+        ' */',
+        'INSERT (o:Order {orderId: CAST($id AS BIGINT), total: CAST($total AS FLOAT)})'
+      ].join('\n'),
+      patch: [
+        '--- a/scripts/import_orders.cypher',
+        '+++ b/scripts/import_orders.gql',
+        '@@ -1,5 +1,6 @@',
+        '-CALL apoc.periodic.iterate(',
+        '-  "CALL apoc.load.csv(\'file:///orders.csv\') YIELD map RETURN map",',
+        '-  "CREATE (o:Order {orderId: toInteger(map.id), total: toFloat(map.total)})",',
+        '-  {batchSize: 10000, parallel: false}',
+        '-);',
+        '+/* [pggql-tools W-APOC-BULK-001 / W-APOC-BATCH-002]',
+        '+ * apoc.load.csv および apoc.periodic.iterate は ISO GQL のサポート外です。',
+        '+ * ワークアラウンド: Bulk loading には pggql-tools (source.kind: csv) を使用してください。',
+        '+ * 単発レコード挿入として書き換える場合の内側 ISO GQL 相当文:',
+        '+ */',
+        '+INSERT (o:Order {orderId: CAST($id AS BIGINT), total: CAST($total AS FLOAT)})'
+      ].join('\n'),
+      diag: 'Warning [W-APOC-BULK-001]: 外部 CSV 取込と分割自動コミットは ISO GQL 仕様外です。高速バイナリ COPY・クラッシュ再開・gql.compact・全件検証を備える `pggql-tools plan/load/verify`（source.kind: csv）への移行を推奨します。'
+    }
+  };
+
+  let currentScenario = 'cypher';
+  let currentView = 'gql';
+  const scenarioButtons = document.querySelectorAll('[data-scenario]');
+  const viewButtons = document.querySelectorAll('[data-view]');
+
+  function renderLab() {
+    const s = scenarios[currentScenario];
+    byId('lab-assurance').textContent = s.assurance;
+    byId('lab-theorem').textContent = s.theorem;
+    byId('lab-exit').textContent = s.exitCode;
+    byId('lab-src').textContent = s.src;
+    byId('lab-out-title').textContent = currentView === 'gql'
+      ? '変換後クエリー（ISO GQL 出力）'
+      : '差分パッチ出力（--patch Unified Diff）';
+    byId('lab-dst').textContent = currentView === 'gql' ? s.gql : s.patch;
+    const diag = byId('lab-diag');
+    diag.textContent = s.diag;
+    diag.className = s.warn ? 'lab-diag warn' : 'lab-diag';
+  }
+
+  scenarioButtons.forEach(btn => btn.addEventListener('click', () => {
+    currentScenario = btn.dataset.scenario;
+    scenarioButtons.forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    renderLab();
+  }));
+  viewButtons.forEach(btn => btn.addEventListener('click', () => {
+    currentView = btn.dataset.view;
+    viewButtons.forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    renderLab();
+  }));
+
+  renderLab();
+  byId('convert-lab').hidden = false;
+
+  const links = Array.from(document.querySelectorAll('nav a'));
+  const sections = links.map(a => byId(a.hash.slice(1)));
+  let scheduled = false;
+  function update() {
+    scheduled = false;
+    let current = 0;
+    sections.forEach((section, i) => {
+      if (section && section.getBoundingClientRect().top < 110) current = i;
+    });
+    if (window.innerHeight + scrollY >= document.documentElement.scrollHeight - 2) {
+      current = sections.length - 1;
+    }
+    links.forEach((link, i) => {
+      if (current === i) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+    });
+  }
+  function schedule() {
+    if (!scheduled) {
+      scheduled = true;
+      requestAnimationFrame(update);
+    }
+  }
+  window.addEventListener('scroll', schedule, { passive: true });
+  window.addEventListener('resize', schedule);
+  update();
+})();
+</script>
+</body>
+</html>
