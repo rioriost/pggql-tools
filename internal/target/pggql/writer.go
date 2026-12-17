@@ -600,7 +600,7 @@ func buildGraphIDRanges(minID, maxID int64) [][2]int64 {
 }
 
 // FinalizeGraph builds compressed _adj_base slices from <storageSchema>.edges using parallel covering-index range scans,
-// checks _adj_delta is empty, runs ANALYZE on graph tables, and transitions the job state to FINALIZE_GRAPH.
+// checks _adj_delta is empty, analyzes the graph and edge mapping, and transitions the job state to FINALIZE_GRAPH.
 func FinalizeGraph(ctx context.Context, pool *pgxpool.Pool, jobID string, storageSchema string, chunkSize int) (int, error) {
 	if chunkSize <= 0 {
 		chunkSize = 4096
@@ -806,6 +806,11 @@ ORDER BY b.node_id USING OPERATOR(gql.<), b.part
 		if _, err := pool.Exec(ctx, fmt.Sprintf(`ANALYZE %s.%s`, schemaIdent, rel)); err != nil {
 			return int(totalCompacted.Load()), fmt.Errorf("analyze %s.%s: %w", storageSchema, rel, err)
 		}
+	}
+	// Autoanalyze can miss this job or its later edge IDs. Stale estimates
+	// can make verification rescan an entire mapping range for each edge.
+	if _, err := pool.Exec(ctx, `ANALYZE pgt_meta.edge_map`); err != nil {
+		return int(totalCompacted.Load()), fmt.Errorf("analyze pgt_meta.edge_map: %w", err)
 	}
 
 	if err := ledger.UpdateJobState(ctx, pool, jobID, ledger.StateFinalizeGraph); err != nil {

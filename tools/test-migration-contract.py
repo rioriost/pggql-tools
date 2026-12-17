@@ -26,6 +26,16 @@ def run(*args, code=0):
     return json.loads(proc.stdout or "{}")
 
 
+def assert_edge_map_analyzed(job):
+    # This small fixture has three edges per successful job, so every such
+    # job must appear in the most-common values after a full-table sample.
+    assert sql(f"""select exists (
+        select 1 from pg_stats
+        where schemaname='pgt_meta' and tablename='edge_map' and attname='job_id'
+          and '{job["jobId"]}'::uuid = any(most_common_vals::text::uuid[])
+    )""") == "t", "edge_map statistics do not cover the finalized job"
+
+
 def plan(name, source, size=1):
     graph = prefix + "_" + name
     cfg = {"apiVersion": "pggql.tools/v1alpha1",
@@ -84,6 +94,7 @@ def test_contract():
     edges.write_text(valid)
     p = plan("valid", csv)
     load = run("load", *p)
+    assert_edge_map_analyzed(load)
     shadow, target = load["storageSchema"], load["targetGraph"]
     assert shadow != target
     original = Path(p[1]).read_bytes()
@@ -191,7 +202,13 @@ def test_contract():
         sql(f"drop trigger pause_build on {shadow}._adj_base")
         run("verify", *p, code=5)
         run("publish", *p, code=2)
-    run("resume", *p)
+    # An interruption while waiting to refresh the shared mapping statistics
+    # must leave the job resumable, even after both adjacency passes finished.
+    interrupted("resume", p, "lock pgt_meta.edge_map in share update exclusive mode",
+                "ANALYZE pgt_meta.edge_map", lambda: run("publish", *p, code=3))
+    assert run("status", *p)["state"] == "STAGE_EDGES"
+    resumed = run("resume", *p)
+    assert_edge_map_analyzed(resumed)
     run("verify", *p)
     assert sql(f"select count(*) from {shadow}.nodes n cross join lateral "
                f"gql.walk('{shadow}',n.id,1) w where w.depth=1") == "3"
