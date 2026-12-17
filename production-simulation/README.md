@@ -58,7 +58,7 @@ The deployment propagates these tags to taggable resources, including the run ID
 
 Requires Python 3.10+, psql, Go, PostgreSQL 18 and 19 with pg_gql 1.0.0, AGE and Neo4j 5.26. Wave 0 checks all eight local combinations and one PostgreSQL → PG18 SIGKILL recovery. Missing prerequisites fail the wave. Use disposable source databases because seeding replaces test data.
 
-### 2. Evidence v2
+### 2. Evidence v3
 
 Set a fresh `PRODSIM_RUN_ID` per trial and keep it across all pods in the campaign. The local launcher generates one if omitted. Reports go to `results/runs/<run>/<wave>/<route>/` with a sibling `<route>-receipt.json`. The launcher refuses to reuse a route directory. It preserves the loaded graph. Provision storage for independent clean and recovery graphs. Keep these files private since plans contain connection environment names and source paths.
 
@@ -69,6 +69,38 @@ export PRODSIM_RUN_ID="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
 ./production-simulation/scripts/run-wave0-local.sh
 ./production-simulation/scripts/collect-evidence.sh --wave wave0
 ```
+
+#### Load and verification timings
+
+Completed CLI reports include `phaseNs`, a map of elapsed nanoseconds measured on a monotonic clock. Each parallel pass ends when its workers finish. Divide the sum by 1,000,000 and truncate once to recover `durationMs`. The runner's `stageMs` also includes process startup and work outside the timed CLI function. Keep those two measurements separate.
+
+|Command|Ordered phases|Scope|
+|---|---|---|
+|Load or resume|`prepare`, `nodes`, `finalizeNodes`, `edges`|Prepare the job, stream nodes, finalize nodes and stream edges. Streaming includes source reads and target writes.|
+|Graph finalization within load or resume|`finalizeInit`, `vacuum.nodes`, `vacuum.edges`, `adjacencyBounds`, `adjacencyOut`, `adjacencyIn`, `adjacencyStats`, `analyzeEdgeMap`, `finalizeState`|These phases sum to `finalizeMs` after truncation. The load total already includes them.|
+|Verify|`graphCheck`, `adjacencyCheck`, `sourceSnapshot`, `targetCounts`, `targetNodes`, `targetEdges`, `samplesAndDigests`, `gql`|The comparison includes source reads, target scans, sample and digest checks and GQL queries. The independent range digest after publication has its own stage.|
+
+A resume omits completed phases. A replay that writes no rows reports only `prepare`. A killed process has an outer stage duration and no completed phase report. The collector checks phase membership, sums and finalization time. It reports the sample count, median, minimum and maximum per phase in `distributions[].phaseMs`, excluding skipped phases. Each trial retains individual `stageMs`, `phaseMs` and `postgres` measurements.
+
+#### Target PostgreSQL statistics
+
+The runner saves `<stage>-pg-before.json` and `<stage>-pg-after.json` for load, replay, resume, verify and each fault attempt. It runs a single read-only query on each side of the timed interval. The F4 pair spans the loader reboot. Each snapshot records the run, job, plan, target, stage, sampling time, database OID, postmaster start time and selected settings. The receipt covers both files. The probes never run `ANALYZE` or reset counters.
+
+- [The snapshot query](scripts/target_stats.py) reads `pg_stat_database`, `pg_stat_wal`, `pg_stat_checkpointer` and `pg_stat_io`. Database counters include other sessions. WAL, checkpoint and I/O counters cover the whole instance. Activity from concurrent routes and the probes themselves can contribute. Reporting can lag. I/O times in milliseconds overlap across workers.
+- For `id_map`, `edge_map` and the private graph's `nodes` and `edges`, keep scan counts, row estimates, changes since analysis, manual and automatic maintenance counts, analysis times, the sampled ID histogram upper bound and job membership in the most common values where available. The mapping tables span jobs. An absent table before the first load or a missing sample does not imply zero rows.
+- The summary includes per-stage counter differences and the table statistics after the command. A restart, reset or falling counter makes the affected difference `null`. Disabled I/O timing makes the corresponding time differences `null`. The supplied test containers enable `track_io_timing` and `track_wal_io_timing`. Account for their overhead when comparing runs.
+
+To compare two complete trials, set `RUN_A` and `RUN_B` to their IDs and choose new output paths.
+
+```sh
+./production-simulation/scripts/collect-evidence.sh --wave wave2 \
+  --run-id "$RUN_A" --compare-run "$RUN_B" \
+  --output-json comparison.json --output-md comparison.md
+```
+
+The collector still reads v2 campaigns, leaving unavailable phase and PostgreSQL data empty. Keep receipt formats separate. Add `--performance` for repeated v3 trials under matching build, hardware, worker, batch and PostgreSQL settings with statistics and I/O timing enabled. Counter resets during completed commands invalidate this comparison. The Azure resource and memory requirements below also apply.
+
+The [local P1 investigation](results/load-timing-20261218/README.ja.md) includes [28 loads](results/load-timing-20261218/trials.csv), [paired estimates](results/load-timing-20261218/summary.csv) and [verification timings](results/load-timing-20261218/verify.csv). Refreshing `edge_map` statistics cost 0.219 s on PG18 and 0.167 s on PG19 on average. The mean changes in total load time were +0.444 s and −0.038 s. Both 95% confidence intervals included zero. The local results do not establish the cause of the earlier Azure timing differences.
 
 The simulator uses seed 20260829. The shard counts are 4, 4, 4, 4 and 8. The corresponding leaf counts are 18, 18, 64, 561 and 5600. Each label or edge type starts a new sequence of 100,000-row leaves. The range root hashes the ordered leaf metadata and digests. It differs from the CSV fixture hash. Gremlin includes partition and document IDs. Recompute [reference values](scripts/roots.json) with `go run ./production-simulation/reference tiny 4` and `GREMLIN=1 go run ./production-simulation/reference tiny 4`. The reference implementation shares fixture generation with the simulator.
 
@@ -93,4 +125,4 @@ Preserve the local `owners/` directory. `teardown-azure.sh --dry-run` lists the 
 
 ## Limits of the archived v1 results
 
-The 103 historical PASS receipts consist of 9 local cases and 94 Azure cases. Azure has 70 clean and 24 fault records against 70 and 56 planned. Fourteen P2 records lack complete stage files. Ten P3 clean reports show zero writes, and some verification intervals exceed the recorded route duration. These records do not qualify first-load timings, recovery coverage, zero duplicates or memory limits. Preserve them for audit. Only new v2 runs can satisfy the collector.
+The 103 historical PASS receipts consist of 9 local cases and 94 Azure cases. Azure has 70 clean and 24 fault records against 70 and 56 planned. Fourteen P2 records lack complete stage files. Ten P3 clean reports show zero writes, and some verification intervals exceed the recorded route duration. These records do not qualify first-load timings, recovery coverage, zero duplicates or memory limits. Preserve them for audit. The [December 2026 Azure revalidation](results/azure-20261217/README.ja.md) used v2 receipts for tiny, P0 and P1.

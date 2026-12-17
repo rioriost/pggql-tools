@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rioriost/pggql-tools/internal/ledger"
 	"github.com/rioriost/pggql-tools/internal/model"
+	"github.com/rioriost/pggql-tools/internal/timing"
 )
 
 const (
@@ -601,7 +602,7 @@ func buildGraphIDRanges(minID, maxID int64) [][2]int64 {
 
 // FinalizeGraph builds compressed _adj_base slices from <storageSchema>.edges using parallel covering-index range scans,
 // checks _adj_delta is empty, analyzes the graph and edge mapping, and transitions the job state to FINALIZE_GRAPH.
-func FinalizeGraph(ctx context.Context, pool *pgxpool.Pool, jobID string, storageSchema string, chunkSize int) (int, error) {
+func FinalizeGraph(ctx context.Context, pool *pgxpool.Pool, jobID string, storageSchema string, chunkSize int, timer *timing.Timer) (int, error) {
 	if chunkSize <= 0 {
 		chunkSize = 4096
 	}
@@ -636,11 +637,13 @@ func FinalizeGraph(ctx context.Context, pool *pgxpool.Pool, jobID string, storag
 		return 0, fmt.Errorf("commit FinalizeGraph init tx: %w", err)
 	}
 
+	timer.Mark("finalizeInit")
 	// Set visibility-map bits and planner stats on nodes and edges so Index Only Scans on outgoing/incoming avoid heap fetches.
 	for _, rel := range []string{"nodes", "edges"} {
 		if _, err := pool.Exec(ctx, fmt.Sprintf(`VACUUM (ANALYZE) %s.%s`, schemaIdent, rel)); err != nil {
 			return 0, fmt.Errorf("vacuum analyze %s.%s: %w", storageSchema, rel, err)
 		}
+		timer.Mark("vacuum." + rel)
 	}
 
 	boundsSQL := fmt.Sprintf(`
@@ -786,12 +789,15 @@ ORDER BY b.node_id USING OPERATOR(gql.<), b.part
 		return ctx.Err()
 	}
 
+	timer.Mark("adjacencyBounds")
 	if err := runDirectionPass(false, minSrc, maxSrc); err != nil {
 		return int(totalCompacted.Load()), err
 	}
+	timer.Mark("adjacencyOut")
 	if err := runDirectionPass(true, minDst, maxDst); err != nil {
 		return int(totalCompacted.Load()), err
 	}
+	timer.Mark("adjacencyIn")
 
 	// All edges were inserted with triggers suppressed. A residual delta
 	// indicates an unexpected writer, not work to silently merge.
@@ -807,11 +813,13 @@ ORDER BY b.node_id USING OPERATOR(gql.<), b.part
 			return int(totalCompacted.Load()), fmt.Errorf("analyze %s.%s: %w", storageSchema, rel, err)
 		}
 	}
+	timer.Mark("adjacencyStats")
 	// Autoanalyze can miss this job or its later edge IDs. Stale estimates
 	// can make verification rescan an entire mapping range for each edge.
 	if _, err := pool.Exec(ctx, `ANALYZE pgt_meta.edge_map`); err != nil {
 		return int(totalCompacted.Load()), fmt.Errorf("analyze pgt_meta.edge_map: %w", err)
 	}
+	timer.Mark("analyzeEdgeMap")
 
 	if err := ledger.UpdateJobState(ctx, pool, jobID, ledger.StateFinalizeGraph); err != nil {
 		return int(totalCompacted.Load()), err

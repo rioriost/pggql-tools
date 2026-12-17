@@ -363,6 +363,8 @@ start_service() {
                 -c maintenance_work_mem="$PG_MAINT_WORK_MEM" \
                 -c work_mem="$PG_WORK_MEM" \
                 -c wal_compression=on \
+                -c track_io_timing=on \
+                -c track_wal_io_timing=on \
                 -c synchronous_commit=on
             wait_for_postgres_ready "$RUNTIME" "sim-target-pg18" "true" 90
             ;;
@@ -391,6 +393,8 @@ start_service() {
                 -c maintenance_work_mem="$PG_MAINT_WORK_MEM" \
                 -c work_mem="$PG_WORK_MEM" \
                 -c wal_compression=on \
+                -c track_io_timing=on \
+                -c track_wal_io_timing=on \
                 -c synchronous_commit=on
             wait_for_postgres_ready "$RUNTIME" "sim-target-pg19" "true" 90
             ;;

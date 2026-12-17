@@ -17,6 +17,7 @@ import (
 	"github.com/rioriost/pggql-tools/internal/model"
 	"github.com/rioriost/pggql-tools/internal/source"
 	"github.com/rioriost/pggql-tools/internal/target/pggql"
+	"github.com/rioriost/pggql-tools/internal/timing"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -42,6 +43,8 @@ type RunStats struct {
 	WriterWorkers          int           `json:"writerWorkers"`
 	FinalizeDuration       time.Duration `json:"finalizeDuration"`
 	Duration               time.Duration `json:"duration"`
+
+	PhaseNs map[string]time.Duration `json:"phaseNs,omitempty"`
 }
 
 // RunLoad executes or resumes the bounded node-and-edge migration pipeline from reader into pggql.
@@ -139,18 +142,22 @@ func RunLoadWithJobID(ctx context.Context, pool *pgxpool.Pool, reader source.Rea
 		return nil, fmt.Errorf("load needs at least three target connections")
 	}
 
+	timer := timing.New(start)
+	timer.Mark("prepare")
 	// Phase 1: Stream & commit node batches if prior to FINALIZE_NODES.
 	if shouldRunNodes(job.State) {
 		if err := streamNodes(ctx, pool, reader, job, job.StorageSchema, deduplicateLabels, batchRows, batchBytes, memoryBytes, workers, stats); err != nil {
 			stats.Duration = time.Since(start)
 			return stats, err
 		}
+		timer.Mark("nodes")
 		if err := pggql.FinalizeNodes(ctx, pool, job.JobID, job.StorageSchema); err != nil {
 			stats.Duration = time.Since(start)
 			return stats, err
 		}
 		job.State = ledger.StateFinalizeNodes
 		stats.State = job.State
+		timer.Mark("finalizeNodes")
 	}
 
 	// Phase 2: Stream & commit edge batches if prior to FINALIZE_GRAPH.
@@ -159,19 +166,22 @@ func RunLoadWithJobID(ctx context.Context, pool *pgxpool.Pool, reader source.Rea
 			stats.Duration = time.Since(start)
 			return stats, err
 		}
-		finalStart := time.Now()
-		compacted, err := pggql.FinalizeGraph(ctx, pool, job.JobID, job.StorageSchema, batchRows)
+		timer.Mark("edges")
+		finalStart := timer.Elapsed
+		compacted, err := pggql.FinalizeGraph(ctx, pool, job.JobID, job.StorageSchema, batchRows, timer)
 		if err != nil {
 			stats.Duration = time.Since(start)
 			return stats, err
 		}
-		stats.FinalizeDuration = time.Since(finalStart)
+		timer.Mark("finalizeState")
+		stats.FinalizeDuration = timer.Elapsed - finalStart
 		stats.CompactedAdjacencyRows = compacted
 		job.State = ledger.StateFinalizeGraph
 		stats.State = job.State
 	}
 
-	stats.Duration = time.Since(start)
+	stats.PhaseNs = timer.Phases
+	stats.Duration = timer.Elapsed
 	return stats, nil
 }
 

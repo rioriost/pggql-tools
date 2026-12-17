@@ -692,7 +692,9 @@ Lean checks properties of the abstract model. Shared wire vectors, database regr
 
 ## Production simulation evidence
 
-The [December 2026 Azure revalidation](production-simulation/results/azure-20261217/README.ja.md) verified data and job state in all 70 tiny, P0 and P1 cases. All 16 cases that initially exceeded 2 GiB stayed below that threshold when rerun with bounded prefetch. The remaining 56 P2 and P3 cases and repeated performance trials are pending.
+The [December 2026 Azure revalidation](production-simulation/results/azure-20261217/README.ja.md) verified data and job state in all 70 tiny, P0 and P1 cases. All 16 cases that initially exceeded 2 GiB stayed below that threshold when rerun with bounded prefetch. The remaining 56 P2 and P3 cases and repeated Azure performance trials are pending.
+
+In the [local P1 investigation](production-simulation/results/load-timing-20261218/README.ja.md), refreshing edge mapping statistics eliminated the observed rescans during verification. The refresh cost averaged 0.219 s on PG18 and 0.167 s on PG19. Six paired comparisons per version did not reproduce the initial 10–13 s increase in load time.
 
 The archived receipts report PASS for 9 local and 94 Azure cases. The Azure plan requires 70 clean and 56 recovery cases. Only 24 fault receipts exist, 14 P2 cases lack stage artifacts, and 10 of 14 P3 clean loads wrote zero rows. The records cannot establish full first-load timings, recovery coverage or a sub-2 GiB memory bound. See the [evidence protocol](production-simulation/README.md).
 

@@ -24,6 +24,7 @@ import (
 	"github.com/rioriost/pggql-tools/internal/model"
 	"github.com/rioriost/pggql-tools/internal/source"
 	"github.com/rioriost/pggql-tools/internal/target/pggql"
+	"github.com/rioriost/pggql-tools/internal/timing"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -106,6 +107,8 @@ type Result struct {
 	SampleChecks  []SampleCheck `json:"sampleChecks,omitempty"`
 	Mismatches    []string      `json:"mismatches,omitempty"`
 	Duration      time.Duration `json:"duration"`
+
+	PhaseNs map[string]time.Duration `json:"phaseNs,omitempty"`
 }
 
 type Report = Result
@@ -913,6 +916,7 @@ func RunVerify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cf
 
 func compare(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *config.JobConfig, job *ledger.JobRecord) (*Result, error) {
 	start := time.Now()
+	timer := timing.New(start)
 	res := &Result{
 		JobID:         job.JobID,
 		TargetGraph:   job.TargetGraph,
@@ -954,6 +958,7 @@ func compare(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg 
 		addMismatch("expected 0 uncompacted rows in %s._adj_delta, got %d", job.StorageSchema, res.Tier1.UncompactedDeltaRows)
 	}
 
+	timer.Mark("graphCheck")
 	adjOK, err := checkAdjacency(ctx, pool, schemaIdent)
 	if err != nil {
 		return res, fmt.Errorf("check adjacency: %w", err)
@@ -976,12 +981,14 @@ func compare(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg 
 	}
 	defer func() { _ = dstEdgeHasher.Close() }()
 
+	timer.Mark("adjacencyCheck")
 	srcSnap, err := computeSourceVerifySnapshot(ctx, reader, deduplicateLabels)
 	if err != nil {
 		res.Duration = time.Since(start)
 		return res, err
 	}
 
+	timer.Mark("sourceSnapshot")
 	res.Tier1.SourceNodes = srcSnap.SourceNodes
 	res.Tier1.SourceEdges = srcSnap.SourceEdges
 	res.Tier1.SourceNodeProps = srcSnap.SourceNodeProps
@@ -1057,6 +1064,7 @@ func compare(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg 
 
 	sampledTargetNodes := make(map[string]sampledTargetNode, len(sampledNodes))
 
+	timer.Mark("targetCounts")
 	processedTargetNodes, err := streamTargetNodes(
 		ctx,
 		pool,
@@ -1078,6 +1086,7 @@ func compare(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg 
 	}
 
 	sampledTargetEdgeCandidates := make(map[sampledEdgeKey][]map[string]canonicalScalar, len(sampledEdges))
+	timer.Mark("targetNodes")
 	processedTargetEdges, err := streamTargetEdges(
 		ctx,
 		pool,
@@ -1100,6 +1109,7 @@ func compare(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg 
 		addMismatch("target edges joined with pgt_meta.id_map matched %d rows, expected %d", processedTargetEdges, res.Tier1.TargetEdges)
 	}
 
+	timer.Mark("targetEdges")
 	// Verify reservoir-sampled nodes and their incident degrees.
 	for _, sn := range sampledNodes {
 		tn, ok := sampledTargetNodes[sn.KeyStr]
@@ -1241,6 +1251,7 @@ func compare(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg 
 		res.Tier2.SourceNodeDigest == res.Tier2.TargetNodeDigest &&
 		res.Tier2.SourceEdgeDigest == res.Tier2.TargetEdgeDigest
 
+	timer.Mark("samplesAndDigests")
 	// Tier 3: Execute GQL COUNT(*) pushdown and bounded materialization smoke checks via gql.query against shadowGraph.
 	gqlGraph := job.ShadowGraph
 	if gqlGraph == "" {
@@ -1390,7 +1401,9 @@ CROSS JOIN LATERAL gql.query(
 		res.Status = StatusFail
 	}
 
-	res.Duration = time.Since(start)
+	timer.Mark("gql")
+	res.PhaseNs = timer.Phases
+	res.Duration = timer.Elapsed
 	return res, nil
 }
 

@@ -6,7 +6,7 @@ setup_fault_driver() {
     local site=/etc/pggql-sim host key pub
     for host in "$loader" "$target"; do
         ssh "${SSH_OPTS[@]}" "$host" \
-            "sudo install -d -m 0700 $site && sudo install -m 0755 ~/pggql-sim/production-simulation/scripts/{azure_fault.py,evidence.py,azure_metrics.py,roots.json} $site/ && sudo tee $site/deployment.json >/dev/null" < "$DEPLOY_RECEIPT"
+            "sudo install -d -m 0700 $site && sudo install -m 0755 ~/pggql-sim/production-simulation/scripts/{azure_fault.py,evidence.py,azure_metrics.py,target_stats.py,roots.json} $site/ && sudo tee $site/deployment.json >/dev/null" < "$DEPLOY_RECEIPT"
     done
     key="$(ssh "${SSH_OPTS[@]}" "$target" 'cat /etc/ssh/ssh_host_ed25519_key.pub')"
     [[ "$key" == ssh-ed25519\ * ]] || die "Missing target host key"

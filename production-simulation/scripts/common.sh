@@ -149,6 +149,7 @@ start_postgres_container() {
     local image="$3"
     local host_port="$4"
     local data_dir="${5:-}"
+    local timing_args=(-c track_io_timing=on -c track_wal_io_timing=on)
 
     container_rm_force "$runtime" "$name"
 
@@ -159,7 +160,7 @@ start_postgres_container() {
             -e POSTGRES_PASSWORD=postgres \
             -e POSTGRES_DB=postgres \
             -p "127.0.0.1:${host_port}:5432" \
-            "$image" >/dev/null
+            "$image" postgres "${timing_args[@]}" >/dev/null
     else
         local vol_args=()
         if [ -n "$data_dir" ]; then
@@ -174,7 +175,7 @@ start_postgres_container() {
             -p "127.0.0.1:${host_port}:5432" \
             "${vol_args[@]+"${vol_args[@]}"}" \
             "$image" \
-            postgres \
+            postgres "${timing_args[@]}" \
             -c shared_preload_libraries=pg_gql \
             -c max_wal_size=8GB \
             -c checkpoint_timeout=15min \
@@ -185,7 +186,7 @@ start_postgres_container() {
             -e POSTGRES_PASSWORD=postgres \
             -e POSTGRES_DB=postgres \
             -p "127.0.0.1:${host_port}:5432" \
-            "$image" >/dev/null
+            "$image" postgres "${timing_args[@]}" >/dev/null
     fi
 }
 

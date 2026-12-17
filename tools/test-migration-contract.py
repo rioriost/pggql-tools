@@ -26,7 +26,11 @@ def run(*args, code=0):
     return json.loads(proc.stdout or "{}")
 
 
-def assert_edge_map_analyzed(job):
+def assert_edge_map_analyzed(job, *, expect_nodes):
+    phases = job["phaseNs"]
+    assert phases["analyzeEdgeMap"] > 0
+    assert sum(phases.values()) // 1_000_000 == job["durationMs"]
+    assert ("nodes" in phases) == ("finalizeNodes" in phases) == expect_nodes
     # This small fixture has three edges per successful job, so every such
     # job must appear in the most-common values after a full-table sample.
     assert sql(f"""select exists (
@@ -94,7 +98,7 @@ def test_contract():
     edges.write_text(valid)
     p = plan("valid", csv)
     load = run("load", *p)
-    assert_edge_map_analyzed(load)
+    assert_edge_map_analyzed(load, expect_nodes=True)
     shadow, target = load["storageSchema"], load["targetGraph"]
     assert shadow != target
     original = Path(p[1]).read_bytes()
@@ -103,6 +107,8 @@ def test_contract():
     run("load", *p, "--job", prefix + "_foreign", code=2)
     assert sql(f"select count(*) from gql.graphs where graph_name='{target}'") == "0"
     first = run("verify", *p)
+    assert first["phaseNs"]["targetEdges"] > 0
+    assert sum(first["phaseNs"].values()) // 1_000_000 == first["durationMs"]
     assert first["passed"] and first["tier1"]["mappedEdges"] == 3
     # Build a different, valid plan, then restore the original source. Even
     # when the current contents agree, the explicit job must match the plan.
@@ -208,7 +214,7 @@ def test_contract():
                 "ANALYZE pgt_meta.edge_map", lambda: run("publish", *p, code=3))
     assert run("status", *p)["state"] == "STAGE_EDGES"
     resumed = run("resume", *p)
-    assert_edge_map_analyzed(resumed)
+    assert_edge_map_analyzed(resumed, expect_nodes=False)
     run("verify", *p)
     assert sql(f"select count(*) from {shadow}.nodes n cross join lateral "
                f"gql.walk('{shadow}',n.id,1) w where w.depth=1") == "3"

@@ -16,6 +16,7 @@ import time
 from urllib.parse import urlsplit, unquote, parse_qsl
 
 from azure_metrics import disk_sample
+from target_stats import snapshot
 from evidence import (ROOTS, SCALES, SOURCES, checksum, identity, read, require, route,
                       save, scenarios, sha, threshold_rows, validate)
 
@@ -179,6 +180,7 @@ def interrupt(d, rec, command, cmd, event, index, env):
 
     if event == "F2" and Path(driver).name == "azure_fault.py" and rec["source"] in ("csv", "cosmos", "gremlin"):
         env = dict(env, PRODSIM_F2_JOB=job)
+    save(d / f"{event}-pg-before.json", snapshot(sql, rec, event, "before"))
     with progress_reader(job) as read_count:
         rec["faultStartNs"] = time.time_ns()
         rc, stats = measure(d, event + "-attempt", cmd, env, probe)
@@ -191,6 +193,7 @@ def interrupt(d, rec, command, cmd, event, index, env):
     rec["stages"].append(stats)
     proof.update(exit=rc, committed=checkpoint(job))
     save(d / (event + ".json"), proof)
+    save(d / f"{event}-pg-after.json", snapshot(sql, rec, event, "after"))
 
 
 def finish_reboot(d, job):
@@ -203,6 +206,7 @@ def finish_reboot(d, job):
     partial = pending["partial"] or dict(peakRSSBytes=None, peakTempBytes=None)
     rec["stages"].append(dict(stage="F4", startNs=pending["startNs"], endNs=end,
                               durationNs=end-pending["startNs"], **partial))
+    save(d / "F4-pg-after.json", snapshot(sql, rec, "F4", "after"))
     return rec
 
 
@@ -245,7 +249,7 @@ def execute(a, tmp):
                            "FROM pg_extension WHERE extname='pg_gql'").split("|")
         require(sync_commit == "on", "target must use synchronous_commit=on")
         require(version == a.target[2:] and ext == "1.0.0", "unexpected PostgreSQL or pg_gql version")
-        rec = dict(format=2, runId=run, routeId=name, wave=wave, pod=a.pod, scale=a.scale, source=a.source,
+        rec = dict(format=3, runId=run, routeId=name, wave=wave, pod=a.pod, scale=a.scale, source=a.source,
                    target=a.target, scenario=fault, targetGraph=graph, jobId=job, serverVersion=int(version),
                    extensionVersion=ext, synchronousCommit=sync_commit, cache="disabled", revision=revision, platform=platform.platform(),
                    workers=env.get("PGGQL_WRITER_WORKERS", "auto"), binaries=hashes, stages=[],
@@ -253,7 +257,12 @@ def execute(a, tmp):
                    startNs=time.time_ns())
 
     def stage(key, args, stage_env=env):
+        sample = key in ("load", "resume", "replay", "verify")
+        if sample:
+            save(d / f"{key}-pg-before.json", snapshot(sql, rec, key, "before"))
         rc, metrics = measure(d, key, args, stage_env)
+        if sample:
+            save(d / f"{key}-pg-after.json", snapshot(sql, rec, key, "after"))
         require(rc == 0, f"{name} {key} failed with {rc}")
         rec["stages"].append(metrics)
 

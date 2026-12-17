@@ -11,9 +11,76 @@ from unittest.mock import patch
 
 import evidence as ev
 import ownership
+import target_stats
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_phase_totals_and_skips(self):
+        names = ("prepare", "edges", *ev.FINAL_PHASES)
+        phases = dict.fromkeys(names, 1_500_001)
+        r = dict(phaseNs=phases, nodeRows=0, durationMs=16, finalizeMs=13)
+        self.assertEqual(ev.phase_times("resume", r)["edges"], 1.500001)
+        for stage in ("load", "replay"):
+            with self.assertRaisesRegex(ValueError, "phases"):
+                ev.phase_times(stage, r)
+        for changes in (dict(finalizeMs=12), dict(durationMs=15), dict(nodeRows=1),
+                        dict(phaseNs=dict(phases, edges=True))):
+            with self.assertRaises(ValueError):
+                ev.phase_times("resume", dict(r, **changes))
+        self.assertEqual(ev.phase_times("replay", dict(phaseNs={"prepare": 501},
+                                                      durationMs=0, finalizeMs=0)), {"prepare": .000501})
+
+    def test_counter_reset_and_restart(self):
+        before = dict(databaseOid=4, serverStart="first", settings=dict.fromkeys(target_stats.TRACKING, "on"))
+        for group, fields in target_stats.COUNTERS.items():
+            before[group] = dict.fromkeys(fields, 2)
+            before[group]["stats_reset"] = None
+        after = copy.deepcopy(before)
+        after["database"]["temp_bytes"] += 1024
+        after["checkpointer"]["stats_reset"] = "reset"
+        after["wal"]["wal_bytes"] -= 1
+        diff = target_stats.deltas(before, after)
+        self.assertEqual(diff["database"]["temp_bytes"], 1024)
+        self.assertIsNone(diff["checkpointer"])
+        self.assertIsNone(diff["wal"])
+        after["settings"]["track_io_timing"] = "off"
+        diff = target_stats.deltas(before, after)
+        self.assertIsNone(diff["relationIO"]["read_time"])
+        self.assertIsNone(diff["database"]["blk_write_time"])
+        self.assertEqual(diff["walIO"]["write_time"], 0)
+        self.assertEqual(diff["relationIO"]["write_bytes"], 0)
+        after["serverStart"] = "restarted"
+        self.assertTrue(all(x is None for x in target_stats.deltas(before, after).values()))
+        with self.assertRaisesRegex(ValueError, "database changed"):
+            target_stats.deltas(before, dict(after, databaseOid=5))
+
+    def test_trial_summary(self):
+        a = dict(routeId="test", format=3, revision="rev", platform="local", binaries={},
+                 workers=2, batchRows=10, stageMs={"resume": 60},
+                 phaseMs={"resume": {"edges": 20, "nodes": 30}},
+                 postgres={"resume": dict(settings=dict.fromkeys(target_stats.TRACKING, "on"), settingsChanged=False,
+                                          delta={"database": {}})})
+        b = copy.deepcopy(a)
+        b["phaseMs"]["resume"] = {"edges": 10}
+        result = ev.trial_summary([a, b], True)["phaseMs"]["resume"]
+        self.assertEqual(result["edges"], dict(count=2, median=15, min=10, max=20))
+        self.assertEqual(result["nodes"]["count"], 1)
+        with self.assertRaisesRegex(ValueError, "formats"):
+            ev.trial_summary([a, dict(b, format=2)], False)
+        with self.assertRaisesRegex(ValueError, "v3"):
+            ev.trial_summary([dict(a, format=2)] * 2, True)
+        pg = b["postgres"]["resume"]
+        pg["settings"]["track_wal_io_timing"] = "off"
+        with self.assertRaisesRegex(ValueError, "disabled PostgreSQL tracking"):
+            ev.trial_summary([b, b], True)
+        pg["settings"]["track_wal_io_timing"] = "on"
+        pg["settings"]["work_mem"] = "8MB"
+        with self.assertRaisesRegex(ValueError, "different PostgreSQL settings"):
+            ev.trial_summary([a, b], True)
+        pg["delta"]["database"] = None
+        with self.assertRaisesRegex(ValueError, "counters reset"):
+            ev.trial_summary([b, b], True)
+
     def test_matrix(self):
         self.assertEqual([len(set(ev.matrix(w))) for w in ev.SCALES], [9, 42, 28, 28, 28])
         self.assertEqual(sum("-fault-" in x for w in list(ev.SCALES)[1:] for x in ev.matrix(w)), 56)
@@ -41,6 +108,20 @@ class EvidenceTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "driver required"):
                         route.interrupt(d, dict(jobId="job", scale="p2", planHash="hash"), "load", [],
                                         event, 0, {})
+
+    def test_reboot_samples_target_after_recovery(self):
+        import route
+        with tempfile.TemporaryDirectory() as tmp, patch("route.boot", return_value="new"), \
+                patch("route.checkpoint", return_value=[160, 260]), \
+                patch("route.snapshot", return_value=dict(point="after")) as sample:
+            d = Path(tmp)
+            ev.save(d / "pending.json", dict(receipt=dict(jobId="job", stages=[]),
+                                            proof=dict(beforeBoot="old"), startNs=1, partial={}))
+            rec = route.finish_reboot(d, "job")
+            sample.assert_called_once_with(route.sql, rec, "F4", "after")
+            self.assertEqual(ev.read(d / "F4-pg-after.json"), dict(point="after"))
+            self.assertEqual(rec["stages"][0]["stage"], "F4")
+            self.assertEqual(ev.read(d / "F4.json")["afterBoot"], "new")
 
     @patch("ownership.az")
     def test_unowned_group_stops_all_deletions(self, az):
@@ -75,7 +156,9 @@ class ArtifactTest(unittest.TestCase):
             with self.subTest(route=name), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp) / name
                 shutil.copytree(folder / name, d)
-                ev.validate(d, run, wave, rec)
+                row = ev.validate(d, run, wave, rec)
+                self.assertGreater(row["phaseMs"]["verify"]["targetEdges"], 0)
+                self.assertIn("edge_map", row["postgres"]["verify"]["tables"])
                 with self.assertRaises(ValueError):
                     ev.validate(d, "another-run", wave, rec)
                 bad = copy.deepcopy(rec)
@@ -83,14 +166,25 @@ class ArtifactTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     ev.validate(d, run, wave, bad)
                 cases = [("verify", "tier1", "targetNodes", 0), ("verify", "tier1", "duplicateEdges", None),
+                         ("verify", "phaseNs", "targetEdges", None),
+                         ("verify-pg-before", "wal", "wal_bytes", -1),
+                         ("verify-pg-before", "settings", "server_version_num", "170000"),
+                         ("verify-pg-after", "tables", "edge_map", None),
+                         ("verify-pg-after", None, "sampleNs", rec["endNs"] + 1),
                          ("verify", None, "storageSchema", "foreign"),
                          ("rangedigest", None, "actualRoot", "0"*64), ("publish", None, "jobId", "wrong"),
                          ("plan", None, "createdAt", "2020-01-01T00:00:00Z")]
                 if rec["scenario"] == "F1":
                     cases += [("F1", None, "exit", 0), ("F1", None, "committed", [160,400]),
+                              ("F1-pg-before", None, "sampleNs", 0),
+                              ("resume-pg-after", None, "stage", "load"),
+                              ("resume", "phaseNs", "analyzeEdgeMap", 0),
                               ("resume", None, "command", "load"), ("resume", None, "edgeRows", 0)]
                 elif not rec["scenario"]:
-                    cases += [("load", None, "nodeRows", 0), ("load", None, "durationMs", 99999999)]
+                    cases += [("load", None, "nodeRows", 0), ("load", None, "durationMs", 99999999),
+                              ("load", "phaseNs", "analyzeEdgeMap", 999999999999999),
+                              ("load-pg-after", None, "jobId", "wrong"),
+                              ("replay", "phaseNs", "edges", 1)]
                 for stage, tier, field, value in cases:
                     f = d / (stage + ".json")
                     original = f.read_bytes()

@@ -102,3 +102,5 @@ Live quota inspection on subscription `MCAPS-Hybrid-REQ-51508-2023-rifujita` con
 Follow the [execution protocol](../production-simulation/README.md) and [matrix](../production-simulation/scripts/evidence.py). P0 and P1 use F1 on all routes. In P2, PG18 uses F2 for postgres, neo4j44 and cosmos, and F1 for the remaining sources. PG19 uses F4 for age, neo4j526 and gremlin, and F3 for the remaining sources. P3 chains F1 then F2 for PG18 and F3 then F4 for PG19. Synthetic HTTP 429 is a separate diagnostic.
 
 Record observed resource configuration for every wave. Timing comparisons require repeated trials and complete resource measurements. The archived results do not qualify this matrix.
+
+[Evidence v3](../production-simulation/README.md#2-evidence-v3) records load, resume and verification phases in `phaseNs` and samples target PostgreSQL statistics before and after each command. Exclude skipped phases from aggregates and treat reset counters as missing. As in the [P1 investigation](../production-simulation/results/load-timing-20261218/README.ja.md), distinguish the time spent refreshing statistics from the change in total load time.

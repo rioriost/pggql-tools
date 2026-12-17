@@ -50,6 +50,8 @@ type LoadReport struct {
 	WriterWorkers          int    `json:"writerWorkers"`
 	FinalizeMs             int64  `json:"finalizeMs"`
 	DurationMs             int64  `json:"durationMs"`
+
+	PhaseNs map[string]time.Duration `json:"phaseNs,omitempty"`
 }
 
 type StatusReport struct {
@@ -83,6 +85,8 @@ type VerifyReport struct {
 	Tier3         verify.Tier3Result `json:"tier3"`
 	Mismatches    []string           `json:"mismatches,omitempty"`
 	DurationMs    int64              `json:"durationMs"`
+
+	PhaseNs map[string]time.Duration `json:"phaseNs,omitempty"`
 }
 
 type PublishReport struct {
@@ -153,6 +157,7 @@ func NewLoadReport(command string, stats *pipeline.RunStats, planHash string) *L
 		CompactedAdjacencyRows: stats.CompactedAdjacencyRows,
 		WriterWorkers:          stats.WriterWorkers,
 		FinalizeMs:             stats.FinalizeDuration.Milliseconds(),
+		PhaseNs:                stats.PhaseNs,
 		DurationMs:             stats.Duration.Milliseconds(),
 	}
 }
@@ -203,6 +208,7 @@ func NewVerifyReport(res *verify.Result) *VerifyReport {
 		Tier2:         res.Tier2,
 		Tier3:         res.Tier3,
 		Mismatches:    res.Mismatches,
+		PhaseNs:       res.PhaseNs,
 		DurationMs:    res.Duration.Milliseconds(),
 	}
 }
