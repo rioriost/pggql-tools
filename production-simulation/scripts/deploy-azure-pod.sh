@@ -211,7 +211,7 @@ DURATION_MS=$((END_MS - START_MS))
 
 export PRODSIM_SUBSCRIPTION="$subscription"
 PRODSIM_ENVIRONMENT="$(az vm list --subscription "$subscription" -g "$RG_NAME" --query '[].{id:id,size:hardwareProfile.vmSize}' -o json)"
-PRODSIM_DISKS="$(az disk list --subscription "$subscription" -g "$RG_NAME" --query '[].{id:id,sizeGiB:diskSizeGb,iops:diskIopsReadWrite,mbps:diskMbpsReadWrite}' -o json)"
+PRODSIM_DISKS="$(az disk list --subscription "$subscription" -g "$RG_NAME" --query '[].{id:id,vm:managedBy,sizeGiB:diskSizeGB || diskSizeGb,iops:diskIOPSReadWrite || diskIopsReadWrite,mbps:diskMBpsReadWrite || diskMbpsReadWrite}' -o json)"
 export PRODSIM_ENVIRONMENT PRODSIM_DISKS
 RECEIPT_JSON="$(python3 - "$RAW_DEPLOY_JSON" "$POD" "$WAVE" "$RG_NAME" "$LOCATION" "$STARTED_AT" "$COMPLETED_AT" "$DURATION_MS" <<'PY'
 import json
@@ -223,7 +223,7 @@ import os
 props = deploy_doc["properties"]
 vms = json.loads(os.environ["PRODSIM_ENVIRONMENT"])
 disks = json.loads(os.environ["PRODSIM_DISKS"])
-if props["provisioningState"] != "Succeeded" or len(vms) != 3 or not disks:
+if props["provisioningState"] != "Succeeded" or len(vms) != 3 or not disks or not all(d["sizeGiB"] and d["iops"] and d["mbps"] for d in disks):
     raise SystemExit("Incomplete deployment inventory")
 outputs = props.get("outputs", {})
 

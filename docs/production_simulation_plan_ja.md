@@ -164,7 +164,7 @@ Azure 上で P1〜P3（560万〜5億6,000万レコード）を実行する前に
   ├─ Pod A (japaneast): csv, neo4j44, neo4j526  ──► Target PG18 & PG19 (並列)
   ├─ Pod B (eastus2)  : postgres, age           ──► Target PG18 & PG19 (並列)
   └─ Pod C (westus2)  : cosmos, gremlin         ──► Target PG18 & PG19 (並列)
-       │  (全28ケース PASS、59リーフ Range Digest 一致、P2 係数確認)
+       │  (全28ケース PASS、64リーフ Range Digest 一致、P2 係数確認)
        ▼
 [Wave 3: P2 (5,600万レコード / 10% スケール) 並列検証 (14ルート × Clean/4種障害 = 28ケース)]
   ├─ Pod A (japaneast): csv, neo4j44, neo4j526  ──► Target PG18 & PG19 (Clean + F1..F4 障害復旧)

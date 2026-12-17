@@ -92,7 +92,7 @@ Live quota inspection on subscription `MCAPS-Hybrid-REQ-51508-2023-rifujita` con
 ## 4. Parallel Execution Waves & Automated Resource Teardown
 
 1. **Wave 1 (`tiny` + `P0`, 42 cases)**: Parallel deployment of Pods A, B, C (8-vCPU VM tier) → execute all 14 `tiny` routes + all 28 `P0` Clean/Resume cases in parallel.
-2. **Wave 2 (`P1` — 5.6M records, 28 cases)**: Execute all 14 `P1` Clean + 14 `P1` `SIGKILL` Resume cases across Pods A, B, C in parallel; verify 59-leaf Range Digest parity.
+2. **Wave 2 (`P1` — 5.6M records, 28 cases)**: Execute all 14 `P1` Clean + 14 `P1` `SIGKILL` Resume cases across Pods A, B, C in parallel; verify 64-leaf Range Digest parity.
 3. **Wave 3 (`P2` — 56M records, 28 cases)**: Scale Pods A, B, C to 16-vCPU / 128 GiB RAM + 2 TiB Premium SSD v2 tier → execute all 14 `P2` Clean + 14 `P2` 4-fault recovery cases (`process`, `source`, `target`, `loader-reboot`); verify 561-leaf Range Digest parity.
 4. **Wave 4 (`P3` — 560M records, 28 cases)**: Attach 4 TiB Premium SSD v2 (`40,000` IOPS / `1,000` MB/s) → execute `P3` Clean + Chained 2-Fault Recovery across Pods A, B, C; verify 5,600-leaf Range Digest parity.
 5. **Teardown and verification**. Match the saved subscription, resource IDs and run-specific ownership tags before removing any groups. Query errors leave the result incomplete.

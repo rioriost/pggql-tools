@@ -111,7 +111,7 @@ def measure(directory, stage, cmd, env, probe=None):
                     require(time.monotonic() < deadline, stage + " timed out")
                     peak = max(peak, tmp_bytes(tmp))
                     if probe:
-                        probe(proc)
+                        probe(proc, disk, peak)
                     time.sleep(0.003 if probe else 0.01)
             except BaseException:
                 proc.kill()
@@ -134,7 +134,7 @@ def interrupt(d, rec, command, cmd, event, index, env):
     deadline = time.monotonic() + int(os.getenv("PRODSIM_FAULT_TIMEOUT", "86400"))
 
     next_sample = 0.0
-    def probe(proc):
+    def probe(proc, disk, peak):
         nonlocal next_sample
         require(time.monotonic() < deadline, "fault not observed in time")
         if "observed" in proof:
@@ -153,19 +153,32 @@ def interrupt(d, rec, command, cmd, event, index, env):
             return
         if event == "F4":
             proof["beforeBoot"] = boot()
-            save(d / "pending.json", dict(receipt=rec, proof=proof, startNs=rec["faultStartNs"]))
+            partial = {}
+            if disk:
+                status = Path(f"/proc/{proc.pid}/status").read_text().splitlines()
+                rss = next(int(line.split()[1])*1024 for line in status if line.startswith("VmHWM:"))
+                partial = dict(diskStart=disk, diskEnd=disk_sample(), peakRSSBytes=rss, peakTempBytes=peak)
+            save(d / "pending.json", dict(receipt=rec, proof=proof, startNs=rec["faultStartNs"],
+                                         partial=partial))
         # The site driver must observe the specified outage, restore service and
         # supply a probe result. Never restart arbitrary infrastructure by name.
         raw = subprocess.check_output([driver, event, rec["runId"], rec["source"], rec["target"], job],
-                                      timeout=900, text=True)
+                                      timeout=900, text=True, env=env)
         if event == "F4":
             # A reboot command can return before system shutdown starts.
             time.sleep(120)
             raise ValueError("loader did not reboot")
         obs = json.loads(raw)
         require(obs["jobId"] == job and obs["unavailable"] is True, "missing service outage")
+        if Path(driver).name == "azure_fault.py":
+            require(obs["runId"] == rec["runId"] and obs["event"] == event and obs["restored"] is True,
+                    "invalid outage proof")
+            save(d / (event + "-outage.json"), obs)
+            proof["method"] = obs["method"]
         proof.update(service=obs["service"], unavailable=obs["unavailable"], downMs=obs["downMs"])
 
+    if event == "F2" and Path(driver).name == "azure_fault.py" and rec["source"] in ("csv", "cosmos", "gremlin"):
+        env = dict(env, PRODSIM_F2_JOB=job)
     with progress_reader(job) as read_count:
         rec["faultStartNs"] = time.time_ns()
         rc, stats = measure(d, event + "-attempt", cmd, env, probe)
@@ -187,8 +200,9 @@ def finish_reboot(d, job):
     proof.update(afterBoot=boot(), committed=checkpoint(job))
     save(d / "F4.json", proof)
     end = time.time_ns()
+    partial = pending["partial"] or dict(peakRSSBytes=None, peakTempBytes=None)
     rec["stages"].append(dict(stage="F4", startNs=pending["startNs"], endNs=end,
-                              durationNs=end-pending["startNs"], peakRSSBytes=None, peakTempBytes=None))
+                              durationNs=end-pending["startNs"], **partial))
     return rec
 
 
@@ -203,6 +217,7 @@ def execute(a, tmp):
     plan, cfg = d / "plan.json", d / "config.yaml"
     env = dict(os.environ, TMPDIR=tmp, PGGQL_TEMP_DIR=tmp)
     env["PRODSIM_ROUTE_DIR"] = str(d)
+    env.pop("PRODSIM_F2_JOB", None)
     env.pop("PGGQL_COSMOS_RU_LOG", None)
     if Path(env.get("PRODSIM_METRICS_DRIVER", "")).name == "azure_metrics.py":
         env["PRODSIM_AZURE_METRICS"] = "1"
@@ -216,6 +231,8 @@ def execute(a, tmp):
     if a.continue_reboot:
         require(fault.endswith("F4"), "not a reboot scenario")
         require(hashes == read(d / "pending.json")["receipt"]["binaries"], "binaries changed during reboot")
+        revision = read(d / "pending.json")["receipt"]["revision"]
+        require(revision == os.getenv("PRODSIM_REVISION", revision), "reboot revision changed")
         rec = finish_reboot(d, job)
     else:
         d.mkdir(parents=True)
@@ -256,6 +273,8 @@ def execute(a, tmp):
         stage("plan-report", [cli, "plan", "--config", str(cfg), "--out", str(plan)])
         rec["stages"][-1]["stage"] = "plan"
         rec["planHash"] = read(plan)["planHash"]
+        if Path(env.get("PRODSIM_FAULT_DRIVER", "")).name == "azure_fault.py":
+            rec["faultDriver"] = "azure-v1"
         if fault and fault != "429":
             for i, event in enumerate(fault.split("+")):
                 op = "resume" if i else "load"

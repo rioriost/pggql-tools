@@ -7,11 +7,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from azure_metrics import summarize
 import re
 import statistics
 import sys
 import uuid
+
+from azure_metrics import summarize
 
 ROOTS = json.loads(Path(__file__).with_name("roots.json").read_text())
 SOURCES = {"pod-a": ("csv", "neo4j44", "neo4j526"), "pod-b": ("postgres", "age"),
@@ -175,7 +176,27 @@ def validate(directory, run, wave, rec):
         elif event in ("F2", "F3"):
             require(proof["exit"] != 0 and proof["unavailable"] is True and proof["downMs"] >= 45000 and
                     proof["service"] == ("source" if event == "F2" else "target"), "outage not observed")
+            if rec.get("faultDriver") == "azure-v1":
+                obs = report(event + "-outage")
+                require(obs["restored"] is True and obs["runId"] == run and obs["failedProbes"] >= 2 and
+                        all(obs[k] == proof[k] for k in ("method", "jobId", "event", "unavailable", "service", "downMs")),
+                        "service did not recover")
+                if event == "F2" and src in ("csv", "cosmos", "gremlin"):
+                    require(proof["method"] == "reader-offline" and artifact("F2.blocked").decode() == job
+                            and "F2.offline" not in files, "reader did not observe outage")
+                else:
+                    expected_container = {"age": "sim-age-src", "postgres": "sim-postgres-src",
+                                          "neo4j44": "sim-neo4j44", "neo4j526": "sim-neo4j526"}
+                    container = "sim-target-pg19" if event == "F3" else expected_container[src]
+                    require(obs["container"] == container and proof["method"] == "docker-stop", "wrong service")
         elif event == "F4":
+            pending = report("pending")
+            require(pending["receipt"]["jobId"] == job and pending["receipt"]["binaries"] == rec["binaries"]
+                    and pending["proof"]["beforeBoot"] == proof["beforeBoot"], "wrong pending job")
+            if rec.get("faultDriver") == "azure-v1":
+                request = report("F4-request")
+                require((request["runId"], request["jobId"], request["beforeBoot"]) ==
+                        (run, job, proof["beforeBoot"]), "missing reboot request")
             require(proof["beforeBoot"] and proof["afterBoot"] and proof["beforeBoot"] != proof["afterBoot"],
                     "reboot not observed")
         else:
@@ -250,7 +271,7 @@ def collect(folder, wave, run):
     route_dirs = {p.name for p in folder.iterdir() if p.is_dir() and p.name.startswith(("pod-", "local-"))}
     require(actual == expected, f"matrix missing {sorted(expected-actual)}, extra {sorted(actual-expected)}")
     require(route_dirs == expected, "incomplete or extra route directories")
-    rows, versions = [], set()
+    rows, versions, hardware = [], set(), {}
     if wave != "wave0":
         for pod in SOURCES:
             dep = read(folder / (pod + "-deployment.json"))
@@ -259,6 +280,22 @@ def collect(folder, wave, run):
                     dep["provisioningState"] == "Succeeded" and len(dep["vms"]) == 3 and
                     all(vm["size"] for vm in dep["vms"]) and dep["disks"] and dep["subscription"],
                     "invalid deployment receipt")
+            inventory = dep["disks"]
+            if any(not d.get("sizeGiB") or not d.get("mbps") or not d.get("iops") for d in inventory):
+                observed = read(folder / (pod + "-inventory.json"))
+                require(observed.pop("receiptSHA256") == checksum(observed) and
+                        (observed["runId"], observed["pod"], observed["wave"], observed["deploymentSHA256"]) ==
+                        (run, pod, wave, checksum(dep)), "unbound inventory")
+                inventory = observed["disks"]
+            hardware[pod] = {"region": dep["location"], "maxRU": dep["cosmosMaxAutoscaleThroughput"]}
+            for role in ("sourceVm", "targetPg18Vm", "targetPg19Vm"):
+                vm = dep[role]
+                matches = [d for d in inventory if d["id"].lower() == vm["dataDiskId"].lower()]
+                require(len(matches) == 1 and all(matches[0][k] > 0 for k in ("sizeGiB", "iops", "mbps"))
+                        and matches[0]["vm"].lower() == vm["vmId"].lower(), "disk inventory mismatch")
+                sizes = [v["size"] for v in dep["vms"] if v["id"].lower() == vm["vmId"].lower()]
+                require(len(sizes) == 1, "VM not in inventory")
+                hardware[pod][role] = dict(size=sizes[0], **{k: matches[0][k] for k in ("iops", "sizeGiB", "mbps")})
             start, end = (datetime.datetime.fromisoformat(dep[k].replace("Z", "+00:00")).timestamp()
                           for k in ["startedAt", "completedAt"])
             require(0 < dep["durationMs"] and abs((end-start)*1000-dep["durationMs"]) < 1000 and
@@ -268,6 +305,8 @@ def collect(folder, wave, run):
         require(rec.pop("receiptSHA256") == checksum(rec), "receipt checksum " + name)
         require(rec["routeId"] == name, "wrong filename")
         rows.append(validate(folder / name, run, wave, rec))
+        if wave != "wave0":
+            rows[-1]["hardware"] = hardware[rec["pod"]]
         require(wave == "wave0" or rows[-1]["metrics"], "missing Azure telemetry")
         versions.add((rec["revision"], rec["binaries"]["cli"], rec["binaries"]["sim"]))
     require(len(versions) == 1, "mixed revisions or binaries")
@@ -302,14 +341,14 @@ def main():
         require(len(trials) >= 2, "performance comparisons need repeated independent runs")
         for rows in trials:
             for row in rows:
-                require(row["metrics"] and max(row["peakRSSBytes"],row["metrics"]["loaderPeakBytes"]) < 2**31,
+                require(row["metrics"] and not row["metrics"].get("rebootSampled") and max(row["peakRSSBytes"],row["metrics"]["loaderPeakBytes"]) < 2**31,
                         "missing telemetry or memory budget exceeded")
     summary = {"performanceChecked": args.performance, "wave": args.wave, "runIds": runs, "trials": trials, "status": "PASS"}
     md = ["# " + args.wave + " · " + ", ".join(runs), "", "|Route|Load or resume (ms)|Peak RSS (bytes)|",
           "|---|---:|---:|"]
     for group in zip(*trials):
         if args.performance:
-            require(len({(x["revision"], x["platform"], checksum(x["binaries"]), x["workers"], x["batchRows"])
+            require(len({(x["revision"], x["platform"], checksum(x["binaries"]), checksum(x.get("hardware")), x["workers"], x["batchRows"])
                          for x in group}) == 1, "different performance trial conditions")
         times = [x["stageMs"].get("load", x["stageMs"].get("resume")) for x in group]
         md.append(f"|{group[0]['routeId']}|{statistics.median(times):.2f} [{min(times):.2f}, {max(times):.2f}]|"

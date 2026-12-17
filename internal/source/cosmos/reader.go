@@ -30,6 +30,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/data/azcosmos"
 	"github.com/rioriost/pggql-tools/internal/config"
 	"github.com/rioriost/pggql-tools/internal/model"
+	"github.com/rioriost/pggql-tools/internal/simfault"
 	"github.com/rioriost/pggql-tools/internal/source"
 	"golang.org/x/sync/errgroup"
 )
@@ -74,6 +75,9 @@ func newShardedCosmosRoundTripper(n int) http.RoundTripper {
 }
 
 func (s *shardedCosmosRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := simfault.Check(); err != nil {
+		return nil, err
+	}
 	idx := (s.seq.Add(1) - 1) % uint64(len(s.shards))
 	resp, err := s.shards[idx].RoundTrip(req)
 	if err == nil {

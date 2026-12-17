@@ -21,6 +21,7 @@ ADMIN_USER="azureuser"
 SKIP_BOOTSTRAP="false"
 SKIP_FAULT="false"
 CONTINUE_REBOOT=false
+ALLOW_REBOOT=""
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -30,6 +31,7 @@ while [ "$#" -gt 0 ]; do
         --ssh-key) SSH_KEY_PATH="$2"; shift 2 ;;
         --skip-bootstrap) SKIP_BOOTSTRAP="true"; shift 1 ;;
         --continue-reboot) SKIP_BOOTSTRAP=true; CONTINUE_REBOOT=true; shift ;;
+        --allow-loader-reboot) ALLOW_REBOOT="${PRODSIM_RUN_ID:-}"; shift ;;
         --skip-fault) SKIP_FAULT="true"; shift 1 ;;
         *) die "Unknown argument: $1" ;;
     esac
@@ -46,12 +48,24 @@ DEPLOY_RECEIPT="${RUN_ROOT}/${WAVE}/${POD}-deployment.json"
 [ -f "$DEPLOY_RECEIPT" ] || die "Deployment receipt not found: ${DEPLOY_RECEIPT}"
 [ -f "$SSH_KEY_PATH" ] || die "SSH private key not found: ${SSH_KEY_PATH}"
 
-LINUX_TOOLS_BIN="${REPO_ROOT}/bin/linux-amd64/pggql-tools"
-LINUX_SIM_BIN="${REPO_ROOT}/bin/linux-amd64/pggql-sim"
+SIM_TAGS=""
+if [[ "$WAVE" =~ ^wave[34]$ ]] && [ "$SKIP_FAULT" != true ] && [ -z "${PRODSIM_FAULT_DRIVER:-}" ]; then
+    [ "$ALLOW_REBOOT" = "$PRODSIM_RUN_ID" ] || die "Recovery wave requires --allow-loader-reboot"
+    SIM_TAGS=simfault
+    PRODSIM_FAULT_DRIVER=/etc/pggql-sim/azure_fault.py
+fi
+REVISION="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+BUILD_DIR="$(mktemp -d "$WORK_ROOT/${POD}-build.XXXXXXXX")"
+LINUX_TOOLS_BIN="$BUILD_DIR/pggql-tools"
+LINUX_SIM_BIN="$BUILD_DIR/pggql-sim"
+cleanup_build() {
+    rm -f "$LINUX_TOOLS_BIN" "$LINUX_SIM_BIN"
+    rmdir "$BUILD_DIR"
+}
+trap cleanup_build EXIT
 (
     log_step "Cross-compiling linux/amd64 binaries"
-    mkdir -p "${REPO_ROOT}/bin/linux-amd64"
-    (cd "$REPO_ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$LINUX_TOOLS_BIN" ./cmd/pggql-tools)
+    (cd "$REPO_ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags "$SIM_TAGS" -o "$LINUX_TOOLS_BIN" ./cmd/pggql-tools)
     (cd "$REPO_ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$LINUX_SIM_BIN" ./cmd/pggql-sim)
 )
 
@@ -90,35 +104,16 @@ if [ "$COSMOS_ENDPOINT" = "none" ]; then
     COSMOS_ENDPOINT=""
 fi
 
-ensure_pod_ssh_nsg() {
-    if [ -z "${POD_RG:-}" ] || ! command -v az >/dev/null 2>&1; then
-        return 0
-    fi
-    local cidr
-    cidr="$(curl -4 -s --max-time 5 --noproxy '*' https://checkip.amazonaws.com 2>/dev/null | tr -d '[:space:]')"
-    if [ -z "$cidr" ]; then
-        return 0
-    fi
-    local nsg_name
-    nsg_name="$(az network nsg list -g "$POD_RG" --query '[0].name' -o tsv 2>/dev/null || true)"
-    if [ -n "$nsg_name" ]; then
-        az network nsg rule create \
-            --resource-group "$POD_RG" \
-            --nsg-name "$nsg_name" \
-            --name Allow-Admin-SSH \
-            --priority 100 \
-            --direction Inbound \
-            --access Allow \
-            --protocol Tcp \
-            --source-address-prefixes "${cidr}/32" \
-            --source-port-ranges '*' \
-            --destination-address-prefixes '*' \
-            --destination-port-ranges 22 \
-            --output none >/dev/null 2>&1 || true
-    fi
-}
-
-ensure_pod_ssh_nsg
+# Deployment already configured the SSH /32. Recheck ownership before
+# uploading executables or enabling any service interruption.
+PYTHONPATH="$SCRIPT_DIR" python3 - "$RUN_ROOT/owners/$POD.json" "$POD_RG" <<'PY'
+import os, sys
+from pathlib import Path
+from ownership import account, existing, read, require
+owner = read(Path(sys.argv[1]))
+require(owner["name"] == sys.argv[2] and existing(owner, os.environ["PRODSIM_RUN_ID"], account()),
+        "group ownership mismatch")
+PY
 
 SSH_OPTS=(
     -i "$SSH_KEY_PATH"
@@ -196,6 +191,11 @@ else
     ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "chmod +x ~/pggql-sim/bin/* ~/pggql-sim/production-simulation/scripts/*.sh ~/pggql-sim/production-simulation/scripts/azure_*.py && cp -f ~/pggql-sim/bin/pggql-tools ~/pggql-sim/bin/pggql-sim /data/bin/ && sudo install -m 0755 ~/pggql-sim/bin/pggql-tools /usr/local/bin/pggql-tools && sudo install -m 0755 ~/pggql-sim/bin/pggql-sim /usr/local/bin/pggql-sim"
 fi
 
+if [ "$SIM_TAGS" = simfault ]; then
+    source "$SCRIPT_DIR/fault-setup.sh"
+    setup_fault_driver
+fi
+
 PG18_REMOTE_DSN="postgres://postgres:postgres@${PG18_PRIV_IP}:5432/postgres?sslmode=disable"
 PG19_REMOTE_DSN="postgres://postgres:postgres@${PG19_PRIV_IP}:5432/postgres?sslmode=disable"
 SRC_PG_DSN="postgres://postgres:postgres@127.0.0.1:5432/sim_src?sslmode=disable"
@@ -214,15 +214,8 @@ if [ -n "$COSMOS_ENDPOINT" ]; then
     MATRIX_EXTRA_ARGS+=(--cosmos-endpoint "$COSMOS_ENDPOINT" --cosmos-database "$COSMOS_DB")
 fi
 
-COSMOS_ENV_BLOCK=""
-if [ "$POD" = "pod-c" ] && [ "$WAVE" = "wave4" ]; then
-    COSMOS_ENV_BLOCK='export COSMOS_NOSQL_CONTAINERS="nosql_graph,nosql_graph_1,nosql_graph_2,nosql_graph_3,nosql_graph_4,nosql_graph_5,nosql_graph_6,nosql_graph_7"
-    export COSMOS_GREMLIN_CONTAINERS="gremlin_graph,gremlin_graph_1,gremlin_graph_2,gremlin_graph_3,gremlin_graph_4,gremlin_graph_5,gremlin_graph_6,gremlin_graph_7"
-    export COSMOS_SEED_WORKERS=384'
-fi
-
-ensure_pod_ssh_nsg
-
+# The template provisions one partitioned container per layout.
+# Never select additional containers that weren't deployed.
 run_remote_resilient() {
     local step_tag="$1"
     local remote_body="$2"
@@ -232,10 +225,9 @@ run_remote_resilient() {
     local remote_rc="${remote_prefix}.rc"
     local remote_pid="${remote_prefix}.pid"
 
-    ensure_pod_ssh_nsg
     printf '%s\n' "$remote_body" | ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "sudo tee '${remote_script}' >/dev/null && sudo chmod 0700 '${remote_script}' && sudo rm -f '${remote_rc}' '${remote_pid}' && sudo bash -c 'nohup '${remote_script}' > '${remote_log}' 2>&1 </dev/null & echo \$! > '${remote_pid}''"
 
-    local printed_lines=0
+    local printed_lines=0 missed=0
     while true; do
         local status_out=""
         status_out="$(ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "
@@ -253,7 +245,11 @@ run_remote_resilient() {
             fi
         " 2>/dev/null || true)"
 
-        if [ -n "$status_out" ]; then
+        if [ -z "$status_out" ]; then
+            missed=$((missed + 1))
+            [ "$missed" -lt 30 ] || die "Lost SSH for 15 minutes. Check the running job before retrying"
+        else
+            missed=0
             printf '%s\n' "$status_out" | grep -vE '^__ORCH_(META|RC|RUNNING|EXITED_NO_RC)__' >&2 || true
             local new_lines
             new_lines="$(printf '%s\n' "$status_out" | sed -n 's/^__ORCH_META__ lines=\([0-9]*\).*/\1/p' | tail -n 1)"
@@ -274,7 +270,8 @@ run_remote_resilient() {
     done
 }
 
-log_step "[${POD}] Running clean matrix on source-vm (${SRC_PUB_IP}) for wave=${WAVE}"
+[ "$REVISION" = "$(git -C "$REPO_ROOT" rev-parse HEAD)" ] || die "Revision changed during bootstrap"
+log_step "[${POD}] Running matrix on source-vm (${SRC_PUB_IP}) for wave=${WAVE}"
 run_remote_resilient "clean-matrix" "#!/usr/bin/env bash
 set -euo pipefail
 trap '' PIPE
@@ -282,13 +279,14 @@ rc=0
 (
     export PATH=/usr/local/bin:\$PATH
     export PRODSIM_RUN_ID=${PRODSIM_RUN_ID}
-    export PRODSIM_REVISION=$(git -C "$REPO_ROOT" rev-parse HEAD)
+    export PRODSIM_REVISION=$REVISION
     export PRODSIM_FAULT_DRIVER=${PRODSIM_FAULT_DRIVER:-}
     export PRODSIM_METRICS_DRIVER=${PRODSIM_METRICS_DRIVER:-}
+    export PRODSIM_ALLOW_REBOOT=$ALLOW_REBOOT
     export PGGQL_WRITER_WORKERS=4
+    export PRODSIM_FORCE_SEED=1 PRODSIM_FORCE_COSMOS_CLEAR=1
     export TMPDIR=/data/tmp
     export PGGQL_TEMP_DIR=/data/tmp
-    ${COSMOS_ENV_BLOCK}
     cd /home/${ADMIN_USER}/pggql-sim
     ./production-simulation/scripts/run-pod-matrix.sh \
         --pod ${POD} \
@@ -307,5 +305,31 @@ exit \"\$rc\"
 ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "sudo chown -R ${ADMIN_USER}:${ADMIN_USER} '/home/${ADMIN_USER}/pggql-sim/production-simulation/results/runs/${PRODSIM_RUN_ID}/${WAVE}' && sudo chmod -R u+r '/home/${ADMIN_USER}/pggql-sim/production-simulation/results/runs/${PRODSIM_RUN_ID}/${WAVE}'"
 if compgen -G "$RUN_ROOT/$WAVE/$POD-*-receipt.json" >/dev/null; then die "Refusing to overwrite local receipts"; fi
 mkdir -p "$RUN_ROOT/$WAVE"
-scp -r "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}:/home/${ADMIN_USER}/pggql-sim/production-simulation/results/runs/${PRODSIM_RUN_ID}/${WAVE}/"* "${RUN_ROOT}/${WAVE}/" >/dev/null
+# One stream avoids a network round-trip per report on distant regions.
+# Extract only this pod's directories and plain files into a fresh folder.
+archive_dir="$(mktemp -d "$WORK_ROOT/${POD}-sync.XXXXXXXX")"
+ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "cd ~/pggql-sim/production-simulation/results/runs/${PRODSIM_RUN_ID}/${WAVE} && tar -czf - ${POD}-*" > "$archive_dir/reports.tar.gz"
+python3 - "$archive_dir" "$RUN_ROOT/$WAVE" "$POD" <<'PY'
+from pathlib import Path
+import shutil, sys, tarfile
+stage, dest = map(Path, sys.argv[1:3])
+with tarfile.open(stage / 'reports.tar.gz', 'r:gz') as archive:
+    for entry in archive:
+        path = Path(entry.name)
+        if (not path.parts or not path.parts[0].startswith(sys.argv[3] + '-') or '..' in path.parts
+                or len(path.parts) > 2 or not (entry.isfile() or entry.isdir())):
+            raise SystemExit("Unexpected artifact name or type")
+        if entry.isdir():
+            (stage / path).mkdir()
+        else:
+            with archive.extractfile(entry) as src, (stage / path).open('xb') as out:
+                shutil.copyfileobj(src, out)
+files = list(stage.glob(sys.argv[3] + '-*'))
+if not files or any((dest / f.name).exists() for f in files):
+    raise SystemExit("Missing or conflicting artifacts")
+for f in files:
+    shutil.move(str(f), dest)
+PY
+rm "$archive_dir/reports.tar.gz"
+rmdir "$archive_dir"
 log_info "[${POD}] Orchestration complete for wave=${WAVE}"

@@ -18,6 +18,7 @@ import (
 
 	"github.com/rioriost/pggql-tools/internal/config"
 	"github.com/rioriost/pggql-tools/internal/model"
+	"github.com/rioriost/pggql-tools/internal/simfault"
 	"github.com/rioriost/pggql-tools/internal/source"
 )
 
@@ -305,7 +306,7 @@ func (it *nodeIterator) openCurrentFile() error {
 	if err != nil {
 		return fmt.Errorf("open node csv[%d] %q: %w", it.fileIndex, spec.Path, err)
 	}
-	cr := stdcsv.NewReader(f)
+	cr := stdcsv.NewReader(simfault.Wrap(f))
 	cr.Comma = it.reader.delimiter
 	cr.FieldsPerRecord = -1
 
@@ -500,7 +501,7 @@ func (it *edgeIterator) openCurrentFile() error {
 	if err != nil {
 		return fmt.Errorf("open edge csv[%d] %q: %w", it.fileIndex, spec.Path, err)
 	}
-	cr := stdcsv.NewReader(f)
+	cr := stdcsv.NewReader(simfault.Wrap(f))
 	cr.Comma = it.reader.delimiter
 	cr.FieldsPerRecord = -1
 
