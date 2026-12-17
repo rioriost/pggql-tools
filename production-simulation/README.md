@@ -104,6 +104,21 @@ The [local P1 investigation](results/load-timing-20261218/README.ja.md) includes
 
 The simulator uses seed 20260829. The shard counts are 4, 4, 4, 4 and 8. The corresponding leaf counts are 18, 18, 64, 561 and 5600. Each label or edge type starts a new sequence of 100,000-row leaves. The range root hashes the ordered leaf metadata and digests. It differs from the CSV fixture hash. Gremlin includes partition and document IDs. Recompute [reference values](scripts/roots.json) with `go run ./production-simulation/reference tiny 4` and `GREMLIN=1 go run ./production-simulation/reference tiny 4`. The reference implementation shares fixture generation with the simulator.
 
+#### Azure P1 follow-up on 18 December 2026
+
+The [targeted revalidation](results/azure-p1-20261218/README.ja.md) used v3 evidence for the eight P1 routes where verification slowed down after bounding prefetch. Both trials on each route passed all three verification tiers and the independent range digest. Peak RSS reached 856.1 MiB. These results cover a subset of Wave 2. Full-wave performance qualification remains open.
+
+| Source and scenario | PG18 verify (s) | PG19 verify (s) | PG18 load or resume change (s) | PG19 load or resume change (s) |
+|---|---:|---:|---:|---:|
+| PostgreSQL clean | 494.13 → 76.07 | 453.10 → 73.86 | −0.95 | −1.42 |
+| Neo4j 4.4 F1 | 525.65 → 120.82 | 480.95 → 116.89 | +7.64 | +6.26 |
+| Neo4j 5.26 clean | 541.68 → 131.07 | 495.59 → 125.94 | +16.20 | +12.75 |
+| Neo4j 5.26 F1 | 537.30 → 132.21 | 498.35 → 127.03 | +5.41 | +4.96 |
+
+Arrows compare the [previous single observation](results/azure-20261217/memory-recheck.csv) with the new two-run mean. Changes subtract the previous observation from that mean. F1 timings exclude the interrupted attempt. The [individual trials](results/azure-p1-20261218/trials.csv) and [PostgreSQL counters](results/azure-p1-20261218/postgres.csv) separate the cost of updating statistics from the total load time.
+
+In a [separate experiment](results/azure-p1-20261218/diagnostic.csv), both targets rescanned 155 of 256 ranges when the planner only had statistics for the preceding job. After `ANALYZE pgt_meta.edge_map`, neither target rescanned a range. The earlier campaign did not capture plans, so the precise contribution to its delays remains unknown.
+
 ### 3. Azure execution and fault drivers
 
 Use a fresh campaign ID and resource groups per wave. Use one campaign ID for deployment, orchestration, collection and teardown. Run `deploy-azure-pod.sh --pod pod-a --wave wave1` and `orchestrate-pod.sh --pod pod-a --wave wave1` for each pod, then `collect-evidence.sh --wave wave1`. The shell scripts operate on dedicated test resources. Compare actual VM and disk inventory with the sizing plan before running a larger wave. Partial runs with `--skip-fault` are diagnostic only.

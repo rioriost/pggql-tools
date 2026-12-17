@@ -1,0 +1,112 @@
+{
+  "revision": "0af16f39fd911d3e1ff9bdcef3e4ead6d1d18a54",
+  "diagnosticLoadRevision": "4e4e178544bf5d4da2ed902fdb3c919ca1e03a1f",
+  "priorVerifyRevision": "026e72d0cfb941011c0c530c3a22fc501fb30149",
+  "binaries": {
+    "pggql-sim": "5aba3995aaec226fbefb5cb7b1ebac8fb43e2917f79b8a371e65faeb0ce57166",
+    "pggql-tools": "2c747c38c5f6e19588eb50a113d7f5478ee4f57ccb34542f92d214e27e9b9a0e",
+    "pre-tools": "8ac9397aa868e5ea51d271e5517ce4eaefa435752be4ab5bc8c847e3ea021907",
+    "trace-tools": "5fe30f8e29efb254be426427afefbb8e2d602afc911620f933de1be502042ea8"
+  },
+  "diagnosticVerify": "0af16f3 + pgx OnNotice for edge SELECT, auto_explain log_analyze=on, log_buffers=on, log_timing=off, log_format=json, log_min_duration=0",
+  "trialScope": "8 selected P1 routes, two trials each",
+  "loader": "linux/amd64",
+  "goVersion": "1.27.5",
+  "campaigns": [
+    {
+      "imageSHA256": {
+        "source": [
+          "80a5bfc22582c8a9c68692868dfc78eb6628d05a3bc0844c0df8d9c6947d096f",
+          "11840c0d05d796e092205eea604aec64d447e3f259fb7bde105d0adc14c8dd4f"
+        ],
+        "pg18": [
+          "d044cb78fc7e6c4f179edf99b8cf2ac188a88c9ce8bc994f7642d4a5e4962518"
+        ],
+        "pg19": [
+          "024caddfd08df0452059411560ff39ebcac6df51bc278a0fbf12085379cb16ca"
+        ]
+      },
+      "campaign": "p1v320261217224317a",
+      "runs": [
+        "p1v320261217224317av1",
+        "p1v320261217224317av2"
+      ],
+      "hardware": {
+        "region": "japaneast",
+        "sourceVm": {
+          "size": "Standard_E8ds_v5",
+          "sizeGiB": 512,
+          "iops": 10000,
+          "mbps": 500
+        },
+        "targetPg18Vm": {
+          "size": "Standard_E8ds_v5",
+          "sizeGiB": 512,
+          "iops": 10000,
+          "mbps": 500
+        },
+        "targetPg19Vm": {
+          "size": "Standard_E8ds_v5",
+          "sizeGiB": 512,
+          "iops": 10000,
+          "mbps": 500
+        }
+      },
+      "deploymentReceiptSHA256": "24d6700abb19d5bd8f0eacb06abd155a2949972842d347777c16bf1d05cabbe3",
+      "teardownReceiptSHA256": "36a3455257a4e2e9cbd06986dcc154a5c0261accc54d0c2913aa86aa4935b9db",
+      "residualResources": 0
+    },
+    {
+      "imageSHA256": {
+        "source": [
+          "d044cb78fc7e6c4f179edf99b8cf2ac188a88c9ce8bc994f7642d4a5e4962518"
+        ],
+        "pg18": [
+          "d044cb78fc7e6c4f179edf99b8cf2ac188a88c9ce8bc994f7642d4a5e4962518"
+        ],
+        "pg19": [
+          "024caddfd08df0452059411560ff39ebcac6df51bc278a0fbf12085379cb16ca"
+        ]
+      },
+      "campaign": "p1v320261217224317b",
+      "runs": [
+        "p1v320261217224317bv1",
+        "p1v320261217224317bv2"
+      ],
+      "hardware": {
+        "region": "eastus2",
+        "sourceVm": {
+          "size": "Standard_E8ds_v5",
+          "sizeGiB": 512,
+          "iops": 10000,
+          "mbps": 500
+        },
+        "targetPg18Vm": {
+          "size": "Standard_E8ds_v5",
+          "sizeGiB": 512,
+          "iops": 10000,
+          "mbps": 500
+        },
+        "targetPg19Vm": {
+          "size": "Standard_E8ds_v5",
+          "sizeGiB": 512,
+          "iops": 10000,
+          "mbps": 500
+        }
+      },
+      "deploymentReceiptSHA256": "65b0364fd4d9980afac04b8a2c05eab47b2d09313a44c27e99ba81bf6e9fce26",
+      "teardownReceiptSHA256": "62b1968ed15eca3855f437d70641e4420cbbfd1f418439fcbf6162be9773e72b",
+      "residualResources": 0
+    }
+  ],
+  "neo4j526Trial2CheckpointLog": {
+    "18": [
+      "2026-12-17 23:09:56.695 UTC [82] LOG:  checkpoint complete: wrote 653035 buffers (31.1%), wrote 5 SLRU buffers; 0 WAL file(s) added, 1 removed, 537 recycled; write=318.611 s, sync=0.267",
+      "2026-12-17 23:10:09.948 UTC [82] LOG:  checkpoint starting: wal"
+    ],
+    "19": [
+      "2026-12-17 23:09:56.581 UTC [80] LOG:  checkpoint complete: wal: wrote 659786 buffers (31.5%), wrote 5 SLRU buffers; 0 WAL file(s) added, 0 removed, 538 recycled; write=316.442 s, sync=",
+      "2026-12-17 23:10:08.917 UTC [80] LOG:  checkpoint starting: wal"
+    ]
+  }
+}

@@ -692,7 +692,9 @@ Lean checks properties of the abstract model. Shared wire vectors, database regr
 
 ## Production simulation evidence
 
-The [December 2026 Azure revalidation](production-simulation/results/azure-20261217/README.ja.md) verified data and job state in all 70 tiny, P0 and P1 cases. All 16 cases that initially exceeded 2 GiB stayed below that threshold when rerun with bounded prefetch. The remaining 56 P2 and P3 cases and repeated Azure performance trials are pending.
+The [December 2026 Azure revalidation](production-simulation/results/azure-20261217/README.ja.md) verified data and job state in all 70 tiny, P0 and P1 cases. All 16 cases that initially exceeded 2 GiB stayed below that threshold when rerun with bounded prefetch. The remaining 56 P2 and P3 cases and repeated performance trials across the full matrix are pending.
+
+The [Azure P1 follow-up](production-simulation/results/azure-p1-20261218/README.ja.md) repeated each of the eight routes where verification had slowed down. All 16 published graphs matched their expected range digests. Mean verification time fell by 74.5–84.6% against the previous single observations. Clean Neo4j 5.26 loads took 16.20 s longer on PG18 and 12.75 s longer on PG19 on average.
 
 In the [local P1 investigation](production-simulation/results/load-timing-20261218/README.ja.md), refreshing edge mapping statistics eliminated the observed rescans during verification. The refresh cost averaged 0.219 s on PG18 and 0.167 s on PG19. Six paired comparisons per version did not reproduce the initial 10–13 s increase in load time.
 
