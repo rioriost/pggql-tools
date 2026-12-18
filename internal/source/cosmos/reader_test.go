@@ -804,3 +804,64 @@ func TestRecordCharge(t *testing.T) {
 		t.Fatalf("%q %v", data, err)
 	}
 }
+
+func TestRESTTruncatedPageRetriesSameCursor(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("x-ms-continuation") != "cursor-secret" {
+			t.Error("changed cursor")
+		}
+		if calls.Add(1) == 1 {
+			w.Header().Set("Content-Length", "100")
+			w.Header().Set("x-ms-continuation", "untrusted")
+			w.Write([]byte("partial"))
+			return
+		}
+		w.Header().Set("x-ms-continuation", "next")
+		w.Write([]byte("complete"))
+	}))
+	defer srv.Close()
+	r := &Reader{rawHTTPClient: srv.Client(), key: "dGVzdA=="}
+	body, hdr, err := r.doCosmosREST(context.Background(), "POST", "docs", "test", srv.URL, nil,
+		func(h http.Header) { h.Set("x-ms-continuation", "cursor-secret") })
+	if err != nil || string(body) != "complete" || hdr.Get("x-ms-continuation") != "next" || calls.Load() != 2 {
+		t.Fatalf("body=%q calls=%d err=%v", body, calls.Load(), err)
+	}
+}
+
+func TestHTTPThrottleTrace(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "trace")
+	t.Setenv("PGGQL_COSMOS_RETRY_LOG", log)
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("x-ms-activity-id", "secret-id")
+		if calls.Add(1) == 1 {
+			w.Header().Set("x-ms-retry-after-ms", "50")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	r := &Reader{rawHTTPClient: srv.Client(), key: "dGVzdA=="}
+	_, _, err := r.doCosmosREST(context.Background(), "POST", "docs", "test", srv.URL+"/secret-container", []byte("secret-query"),
+		func(h http.Header) { h.Set("x-ms-continuation", "secret-cursor") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	trace, err := os.ReadFile(log)
+	if err != nil || strings.Contains(string(trace), "secret") {
+		t.Fatal("invalid trace", err)
+	}
+	var first, last struct {
+		Call, Attempt, Status, WaitNs, RetryAfterMs int64
+		Request, Activity                           string
+		Synthetic                                   bool
+	}
+	d := json.NewDecoder(strings.NewReader(string(trace)))
+	if d.Decode(&first) != nil || d.Decode(&last) != nil || first.Status != 429 || first.Synthetic ||
+		first.Attempt != 1 || first.RetryAfterMs != 50 || first.WaitNs < 50000000 || first.Activity == "" ||
+		last.Call != first.Call || first.Request == "" || first.Request != last.Request || last.Attempt != 2 || last.Status != 200 {
+		t.Fatalf("wrong trace %s", trace)
+	}
+}

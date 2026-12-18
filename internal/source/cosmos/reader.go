@@ -2131,6 +2131,7 @@ func (r *Reader) doCosmosREST(
 	setHeaders func(h http.Header),
 ) ([]byte, http.Header, error) {
 	const maxRetries = 32
+	trace := newPageTrace(resourceType)
 	for attempt := 0; ; attempt++ {
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
@@ -2171,10 +2172,19 @@ func (r *Reader) doCosmosREST(
 		if resp != nil {
 			statusCode = resp.StatusCode
 			respHdr = resp.Header
-			respBody, _ = io.ReadAll(resp.Body)
+			var bodyErr error
+			respBody, bodyErr = io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
+			// Never hand a partial page or its next cursor to the caller.
+			// Keep HTTP error statuses authoritative, even with a broken error body.
+			if bodyErr != nil && reqErr == nil && statusCode/100 == 2 {
+				reqErr = fmt.Errorf("read Cosmos page: %w", bodyErr)
+			}
 		}
 		if reqErr == nil && statusCode >= 200 && statusCode < 300 {
+			if err := trace.record(req, bodyBytes, respHdr, statusCode, attempt, nil, time.Time{}, synthetic); err != nil {
+				return nil, nil, err
+			}
 			return respBody, respHdr, nil
 		}
 		if reqErr == nil && statusCode == http.StatusUnauthorized && r.key == "" && attempt < 2 {
@@ -2197,6 +2207,9 @@ func (r *Reader) doCosmosREST(
 		waitStart := time.Now()
 		if sErr := sleepWithContext(ctx, delay); sErr != nil {
 			return nil, nil, sErr
+		}
+		if err := trace.record(req, bodyBytes, respHdr, statusCode, attempt, reqErr, waitStart, synthetic); err != nil {
+			return nil, nil, err
 		}
 		if synthetic {
 			f, err := os.OpenFile(r.injectLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
