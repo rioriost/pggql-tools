@@ -2,7 +2,7 @@
 
 2026年12月18日 JST　Azure Japan East　P1　pggql-tools `b1f30e3`　検証記録 v4
 
-[前回のロード調査](../azure-neo4j526-load-20261218/README.ja.md) ・ [検証基盤の実行手順](../../README.md#target-scheduling)
+[前回のロード調査](../azure-neo4j526-load-20261218/README.ja.md) ・ [その後のP1全28ケースの性能比較](../azure-p1-solo-20261218/README.ja.md) ・ [検証基盤の実行手順](../../README.md#target-scheduling)
 
 **通常移行は12件すべて合格した。** 両PGとも WAL 圧縮は zstd。単独実行のロードは同時実行よりPG18で29.76秒、PG19で28.61秒短かった。両PGで公開後の照合まで終える時間は同時実行が平均324.23秒、単独実行の合計が455.00秒だった。1件あたりのロード時間差の約99%が最終処理前に生じ、移行元VMでのCPU待ちと対応した。
 

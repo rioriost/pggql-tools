@@ -17,6 +17,54 @@ import target_stats
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_p1_full_wave_comparison(self):
+        root = Path(__file__).resolve().parents[1] / "results" / "azure-p1-solo-20261218"
+
+        def rows(name):
+            with (root / name).open(newline="") as f:
+                return list(csv.DictReader(f))
+
+        trials = rows("current-trials.csv") + rows("historical.csv")
+        cases = set(ev.matrix("wave2"))
+        self.assertEqual(len(trials), 4 * len(cases))
+        for label in ("solo1", "solo2", "parallel", "historical"):
+            group = [r for r in trials if r["trial"] == label]
+            self.assertCountEqual([r["routeId"] for r in group], cases)
+            # Infer the schedule from actual intervals, independently of the labels.
+            routes = [dict(r, startNs=int(r["startNs"]), endNs=int(r["endNs"]), targetExecution=None)
+                      for r in group]
+            ev.classify_execution(routes)
+            mode = "solo" if label.startswith("solo") else "parallel"
+            for r, observed in zip(group, routes):
+                self.assertEqual((r["targetExecution"], observed["targetExecution"]), (mode, mode))
+                self.assertEqual(r["status"], "PASS")
+                self.assertEqual(int(r["committed"]) + int(r["written"]), 5_600_000)
+                digest = "gremlin" if r["source"] == "gremlin" else "range"
+                self.assertEqual(r["rangeRoot"], ev.ROOTS["p1"][digest])
+
+        for stat in rows("aggregates.csv"):
+            if stat["baseline"] not in ("parallel", "historical"):
+                continue
+            subset = [r for r in trials if stat["source"] in ("all", r["source"])
+                      and stat["target"] in ("both", r["target"])
+                      and stat["scenario"] in ("all", r["scenario"])]
+            before = [r for r in subset if r["trial"] == stat["baseline"]]
+            solo = [r for r in subset if r["trial"].startswith("solo")]
+            self.assertEqual(len(before), int(stat["cases"]))
+            self.assertEqual(len(solo), 2 * len(before))
+            for key in ("loadOrResume_s", "writeTotal_s", "verify_s", "loadPSI_pct", "verifyPSI_pct"):
+                if stat["baseline"] == "historical" and key.endswith("PSI_pct"):
+                    self.assertEqual(stat["before_" + key], "")
+                    self.assertEqual(stat["reduction_" + key], "")
+                    continue
+                a = statistics.mean(float(r[key]) for r in before)
+                b = statistics.mean(float(r[key]) for r in solo)
+                self.assertAlmostEqual(float(stat["before_" + key]), a, delta=1e-6)
+                self.assertAlmostEqual(float(stat["solo_" + key]), b, delta=1e-6)
+                self.assertAlmostEqual(float(stat["reduction_" + key]), a - b, delta=1e-6)
+                if key.endswith("_s"):
+                    self.assertAlmostEqual(float(stat["gain_" + key[:-2] + "_pct"]), 100 * (a - b) / a, delta=1e-6)
+
     def test_neo4j_zstd_trial_groups(self):
         root = Path(__file__).resolve().parents[1] / "results" / "azure-neo4j526-zstd-20261218"
 

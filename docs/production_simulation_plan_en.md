@@ -93,6 +93,8 @@ Live quota inspection on subscription `MCAPS-Hybrid-REQ-51508-2023-rifujita` con
 
 The [Azure Neo4j 5.26 P1 follow-up](../production-simulation/results/azure-neo4j526-zstd-20261218/README.ja.md) measured mean solo load times 29.76 s shorter on PG18 and 28.61 s shorter on PG19. About 99% of the difference occurred before graph finalization.
 
+The [full Wave 2 benchmark](../production-simulation/README.md#azure-p1-results-for-all-28-cases) qualified two solo runs of all 28 P1 cases. Against one concurrent run on the same build, solo verification averaged 80.5 s instead of 116.1 s. For scheduling, allow for both targets to finish. The mean elapsed time per source and scenario rose from 294.2 s to 442.1 s. These P1 observations do not establish P2 or P3 timings.
+
 Use the [default target schedule](../production-simulation/README.md#target-scheduling) for performance comparisons. Seed each source once, complete PG18 through the post-publication digest, then run PG19 on the same immutable source. Repeat that order for recovery on P0 through P3. Independent pods may run concurrently. Reserve `--parallel-targets` for separate diagnostics. P2 and P3 recovery stays sequential. The collector rejects parallel or overlapping routes within a pod for `--performance`.
 
 ## 4. Parallel Execution Waves & Automated Resource Teardown

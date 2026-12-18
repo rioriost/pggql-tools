@@ -126,9 +126,27 @@ The [local P1 investigation](results/load-timing-20261218/README.ja.md) includes
 
 The simulator uses seed 20260829. The shard counts are 4, 4, 4, 4 and 8. The corresponding leaf counts are 18, 18, 64, 561 and 5600. Each label or edge type starts a new sequence of 100,000-row leaves. The range root hashes the ordered leaf metadata and digests. It differs from the CSV fixture hash. Gremlin includes partition and document IDs. Recompute [reference values](scripts/roots.json) with `go run ./production-simulation/reference tiny 4` and `GREMLIN=1 go run ./production-simulation/reference tiny 4`. The reference implementation shares fixture generation with the simulator.
 
+#### Azure P1 results for all 28 cases
+
+On 18 December 2026, the [full Wave 2 revalidation](results/azure-p1-solo-20261218/README.ja.md) ran 14 clean migrations and 14 F1 recoveries on each of three independent Azure deployments of `d57ce09`. Each used seven sources, PG18.7 and PG19.0, four workers, 10,000-row batches and `wal_compression=zstd`. All [84 trials](results/azure-p1-solo-20261218/current-trials.csv) passed verification and the post-publication digest across 64 ranges covering 1.6 million nodes and 4 million edges. Peak RSS stayed below 2 GiB.
+
+Both solo runs passed `collect-evidence.sh --performance` across all 28 cases. A separate run with `--parallel-targets` measured contention. The collector rejected mixed schedules. The table compares that single concurrent observation per case with the mean of the two solo observations. CPU pressure is the percentage of time at least one task waited for CPU on the shared loader VM (Linux CPU PSI `some`).
+
+| Command | Cases | Concurrent (s) | Solo (s) | Time saved | CPU pressure, concurrent → solo |
+|---|---:|---:|---:|---:|---:|
+| Clean load | 14 | 118.5 | 99.8 | 15.8% | 29.3% → 2.6% |
+| F1 resume | 14 | 92.3 | 84.0 | 9.0% | 21.6% → 1.7% |
+| Verify after load or resume | 28 | 116.1 | 80.5 | 30.7% | 38.8% → 6.0% |
+
+Clean loads averaged 14.5% less time on PG18 and 17.1% less on PG19. Including the interrupted attempt, F1 writes fell from 121.1 s to 102.4 s on average. Resume alone took slightly longer on average for CSV and PostgreSQL sources targeting PG18. Both solo trials verified faster in every case. The [source snapshot phase](results/azure-p1-solo-20261218/phase-comparison.csv) accounted for about 95% of verification time saved. Verification excludes the post-publication digest.
+
+Use solo trials for per-route comparisons. Budget separately for [elapsed time to finish both targets](results/azure-p1-solo-20261218/pairs.csv), which rose from 294.2 s to 442.1 s on average (+50.3%). The small sample and separate VMs limit conclusions about causality.
+
+The [earlier full P1 run](results/azure-20261217/README.ja.md) used `753213f` and v2 receipts without CPU pressure. Against that baseline, the new solo means were 24.3% lower for clean loads, 18.2% lower for resume and 46.0% lower for verification. These differences also include code and configuration changes. The [aggregates](results/azure-p1-solo-20261218/aggregates.csv) identify this baseline as `historical` and the same-build control as `parallel`. Repeating P1 leaves coverage at 70 of 126 Azure cases. P2 and P3 remain pending.
+
 #### Azure P1 follow-up on 18 December 2026
 
-The [targeted revalidation](results/azure-p1-20261218/README.ja.md) used v3 evidence for the eight P1 routes where verification slowed down after bounding prefetch. Both trials on each route passed all three verification tiers and the independent range digest. Peak RSS reached 856.1 MiB. These results cover a subset of Wave 2. Full-wave performance qualification remains open.
+The [targeted revalidation](results/azure-p1-20261218/README.ja.md) used v3 evidence for the eight P1 routes where verification slowed down after bounding prefetch. Both trials on each route passed all three verification tiers and the independent range digest. Peak RSS reached 856.1 MiB. This earlier experiment covered a subset of Wave 2.
 
 | Source and scenario | PG18 verify (s) | PG19 verify (s) | PG18 load or resume change (s) | PG19 load or resume change (s) |
 |---|---:|---:|---:|---:|

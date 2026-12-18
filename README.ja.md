@@ -690,7 +690,9 @@ Lean は抽象モデルの性質を検証します。実装との対応は Go �
 
 ## 本番規模試験の記録と再検証
 
-[2026年12月のAzure再検証](production-simulation/results/azure-20261217/README.ja.md)では、tiny・P0・P1の全70件でデータとジョブ状態が一致しました。初回に2 GiBを超えた16件は先読み量を制限して再検証し、すべて2 GiB未満でした。P2・P3の56件と全経路の反復性能試験は未実施です。
+[2026年12月のAzure再検証](production-simulation/results/azure-20261217/README.ja.md)では、tiny・P0・P1の全70件でデータとジョブ状態が一致しました。初回に2 GiBを超えた16件は先読み量を制限して再検証し、すべて2 GiB未満でした。P2・P3の56件は未実施です。
+
+[P1全28ケースの性能比較](production-simulation/results/azure-p1-solo-20261218/README.ja.md)では、PG18・PG19の単独実行を各2回、同時実行を各1回行い、全84試行が合格しました。同じ版で比べると、単独実行では**通常ロードが平均15.8%、障害復旧時の再開が9.0%、検証が30.7%短縮**しました。両PGが完了するまでの時間は順次実行で50.3%延びました。[工程別の時間と移行元VMのCPU待ち](production-simulation/README.md#azure-p1-results-for-all-28-cases)も記録しています。
 
 [Azure P1の追加試験](production-simulation/results/azure-p1-20261218/README.ja.md)では、検証が遅くなった8経路を各2回測定しました。全16試行で公開後の全件ハッシュが一致し、検証時間の平均は前回の単発値から74.5〜84.6%短縮しました。Neo4j 5.26の通常移行ではロードがPG18で平均16.20秒、PG19で12.75秒延びました。
 

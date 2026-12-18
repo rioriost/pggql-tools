@@ -692,7 +692,9 @@ Lean checks properties of the abstract model. Shared wire vectors, database regr
 
 ## Production simulation evidence
 
-The [December 2026 Azure revalidation](production-simulation/results/azure-20261217/README.ja.md) verified data and job state in all 70 tiny, P0 and P1 cases. All 16 cases that initially exceeded 2 GiB stayed below that threshold when rerun with bounded prefetch. The remaining 56 P2 and P3 cases and repeated performance trials across the full matrix are pending.
+The [December 2026 Azure revalidation](production-simulation/results/azure-20261217/README.ja.md) verified data and job state in all 70 tiny, P0 and P1 cases. All 16 cases that initially exceeded 2 GiB stayed below that threshold when rerun with bounded prefetch. The 56 P2 and P3 cases remain pending.
+
+The [full P1 comparison](production-simulation/results/azure-p1-solo-20261218/README.ja.md) repeated all 28 cases twice with PG18 and PG19 running one at a time and once with both running concurrently. All 84 trials passed. On the same build, solo runs averaged **15.8% less time for clean loads, 9.0% less for resume and 30.7% less for verification**. Running the two targets in sequence took 50.3% longer to finish both. See the [timings and loader CPU pressure](production-simulation/README.md#azure-p1-results-for-all-28-cases).
 
 The [Azure P1 follow-up](production-simulation/results/azure-p1-20261218/README.ja.md) repeated each of the eight routes where verification had slowed down. All 16 published graphs matched their expected range digests. Mean verification time fell by 74.5–84.6% against the previous single observations. Clean Neo4j 5.26 loads took 16.20 s longer on PG18 and 12.75 s longer on PG19 on average.
 
