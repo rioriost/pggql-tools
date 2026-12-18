@@ -213,6 +213,45 @@ The [December drill](results/azure-p2-p3-plan-202701/drill.csv) passed all eight
 
 Use a fresh `PRODSIM_RUN_ID` beginning with `drill-`, group `rg-pggql-$PRODSIM_RUN_ID-pod-b`, and `--wave drill --pod pod-b`. Deploy with a dedicated SSH key, a single administrator IPv4 /32 and Cosmos disabled. The rehearsal uses P0 and 500-row batches for PostgreSQL and AGE. Supply `--allow-loader-reboot` to the orchestrator only on this disposable group. Expect two loader reboots and two interruptions of each database role. Check all eight receipts with `collect-evidence.sh --wave drill` and tear down the owned group. This diagnostic cannot qualify P2 or P3. The normal Wave 3 and 4 default is 10,000 rows and four workers. Use `--batch-rows` for separate experiments.
 
+#### P0 through Azure Bastion
+
+The [18 December 2026 report](results/azure-p0-bastion-20261218/README.ja.md) and [20 validated routes](results/azure-p0-bastion-20261218/drill.csv) cover Pod A and the full Pod C rerun. All five loader reboots resumed automatically. The first Pod C attempt was excluded because retries masked the injected reader error. In the drill build only, this error now bypasses SDK and REST retries. Real throttles and transient service errors retain their normal retry policy.
+
+The template provisions Bastion for `drill-a` and `drill-c` only. For Wave 3 and Wave 4, plan the network and tunnels separately.
+
+Use `--wave drill-a --pod pod-a` for the 12 CSV and Neo4j cases, or `--wave drill-c --pod pod-c` for the eight Cosmos cases. Each wave is complete on its own. Neither is part of the 126-case qualification matrix. Keep the same isolated run ID, matching `drill-*`, and private work directory through teardown. The group name is `rg-pggql-$PRODSIM_RUN_ID-$POD`. A fresh deployment creates three VMs, a Standard Bastion host with tunneling, and a dedicated Bastion subnet. The admin SSH rule is omitted. Pod C accepts Cosmos traffic from the source VM through its network security perimeter.
+
+From the repository root, set `PRODSIM_RUN_ID`, `WAVE`, `POD` and `KEY` (the path to a dedicated SSH private key). Export `PRODSIM_RUN_ID` and keep `WORK_ROOT` private. Review the deployment preview before provisioning.
+
+```sh
+scripts=production-simulation/scripts
+"$scripts/deploy-azure-pod.sh" --wave "$WAVE" --pod "$POD" --ssh-public-key "$KEY.pub" --dry-run
+"$scripts/deploy-azure-pod.sh" --wave "$WAVE" --pod "$POD" --ssh-public-key "$KEY.pub"
+```
+
+If ARM succeeded but receipt creation was interrupted, repeat the original live command with `--recover-deployment`. This reads the original deployment, checks ownership, matches the parameters including the SSH public key, verifies the resources and records ARM duration. An existing receipt is never overwritten. Normal deployment timing also includes client work.
+
+Use the [Azure Bastion native client](https://learn.microsoft.com/en-us/azure/bastion/native-client-linux) for all three hosts. For example, with `WAVE`, `POD` and `PRODSIM_RUN_ID` set as above, start each tunnel in its own terminal using the corresponding role and a distinct available local port. Keep the tunnels open until the final collection.
+
+```sh
+receipt="production-simulation/results/runs/$PRODSIM_RUN_ID/$WAVE/$POD-deployment.json"
+# ROLE is sourceVm, targetPg18Vm or targetPg19Vm.
+az network bastion tunnel -g "$(jq -r .resourceGroup "$receipt")" \
+  -n "bastion-$WAVE" --target-resource-id "$(jq -r --arg role "$ROLE" '.[$role].vmId' "$receipt")" \
+  --resource-port 22 --port "$PORT"
+```
+
+Set `SRC_PORT`, `PG18_PORT` and `PG19_PORT` to the three tunnel ports.
+
+```sh
+"$scripts/orchestrate-pod.sh" --wave "$WAVE" --pod "$POD" --ssh-key "$KEY" \
+  --bastion-port "$SRC_PORT" --pg18-bastion-port "$PG18_PORT" --pg19-bastion-port "$PG19_PORT" \
+  --allow-loader-reboot
+"$scripts/collect-evidence.sh" --wave "$WAVE"
+```
+
+The drill reboots only the dedicated loader, once per source. The service verifies both databases on Pod A, or reads the metadata for both Cosmos containers with the VM identity on Pod C. The collector binds `F4-ready.json` to the job, boot and systemd invocation. Duplicate boots or invocations, missing checks and wrong response codes fail the wave. If you collect again with `collect-azure-pod.sh`, supply `--bastion-port "$SRC_PORT"` even after a reboot. Keep the original host key file. Teardown applies to every group owned by the run ID, so finish collection for all pods sharing it first.
+
 ### 4. Teardown
 
 Preserve the local `owners/` directory. `teardown-azure.sh --dry-run` lists the recorded scope in a dry-run file. `teardown-azure.sh --wave all` checks every recorded group against the active subscription, saved resource ID and unique creation tags before deletion. A failed query, timeout, remaining group or matching resource fails the run. Resolve deletion blockers in the dedicated environment and rerun the checks.

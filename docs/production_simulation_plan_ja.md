@@ -78,6 +78,8 @@ Azure 上で P1〜P3（560万〜5億6,000万レコード）を実行する前に
 
 ## 3. Azure サブスクリプションクォータとマルチリージョン並列実行アーキテクチャ
 
+[Pod A・CのAzure P0障害復旧試験](../production-simulation/results/azure-p0-bastion-20261218/README.ja.md)では、Pod Cの再試験を含む20件が合格した。Azure Bastion経由で接続し、5回のVM再起動から自動再開した。Pod CではマネージドIDで両コンテナを確認した。これらの小規模試験は本試験126件の集計から除外する。
+
 [2027年1月以降のP2・P3見積もり](../production-simulation/results/azure-p2-p3-plan-202701/README.ja.md)は、1地域あたり移行元兼ローダー1台、PG18とPG19の移行先各1台を想定する。各VMは `Standard_E16bs_v5`（16 vCPU、128 GiB）。3地域で9台、各地域48 vCPUを使う。ポッド間は並列、各ポッド内では移行先を順番に処理する。
 
 |ポッド|地域|移行元|1回の件数|

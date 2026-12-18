@@ -174,3 +174,42 @@ class TunnelTests(unittest.TestCase):
         self.assertGreater(interval, 0)
         self.assertLessEqual(interval * (1 + int(config["serveralivecountmax"])), 20)
         self.assertEqual(config["batchmode"], "yes")
+
+class PublishedDrillTests(unittest.TestCase):
+    def test_verified_recovery_results(self):
+        import csv
+        path = HERE.parent/"results"/"azure-p0-bastion-20261218"/"drill.csv"
+        with path.open(newline="") as f:
+            rows = list(csv.DictReader(f))
+        self.assertCountEqual([r["route"] for r in rows], [*ev.matrix("drill-a"), *ev.matrix("drill-c")])
+        self.assertEqual(len({r["receiptSHA256"] for r in rows}), 20)
+        p0 = ev.ROOTS["p0"]
+        for r in rows:
+            with self.subTest(route=r["route"]):
+                self.assertEqual(r["route"], ev.route(r["pod"], "p0", r["source"], r["target"], r["scenario"]))
+                self.assertRegex(r["receiptSHA256"], r"^[a-f0-9]{64}$")
+                self.assertEqual((r["status"], r["replayed"], r["batch"], r["workers"]), ("PASS", "0", "500", "4"))
+                self.assertEqual(int(r["verified"]), p0["rows"])
+                self.assertEqual(int(r["leaves"]), p0["leaves"])
+                self.assertEqual(r["rangeRoot"], p0["gremlin" if r["source"] == "gremlin" else "range"])
+                committed = int(r["committedBeforeFinalLoad"])
+                self.assertEqual(committed + int(r["written"]), p0["rows"])
+                self.assertGreater(int(r["written"]), 0)
+                reboot = r["scenario"] == "F3+F4"
+                self.assertEqual(r["bootChanged"], str(reboot))
+                self.assertEqual(r["serviceType"], "exec" if reboot else "")
+                code = "200" if reboot and r["pod"] == "pod-c" else ""
+                self.assertEqual((r["nosqlHTTP"], r["gremlinHTTP"]), (code, code))
+                if reboot:
+                    self.assertGreater(float(r["gapMs"]), float(r["readinessMs"]))
+                    self.assertGreater(float(r["readinessMs"]), 0)
+                if not r["scenario"]:
+                    self.assertEqual(committed, 0)
+                    continue
+                self.assertGreaterEqual(int(r["downMs"]), 45000)
+                self.assertNotEqual(int(r["failedExit"]), 0)
+                self.assertGreater(int(r["firstCommitted"]), 0)
+                self.assertLess(int(r["firstCommitted"]), committed)
+                reader_fault = not reboot and r["source"] in ("csv", "cosmos", "gremlin")
+                self.assertEqual(r["method"], "reader-offline" if reader_fault else "docker-stop")
+                self.assertEqual(r["killExit"], "" if reboot else "-9")

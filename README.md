@@ -696,6 +696,8 @@ The [December 2026 Azure revalidation](production-simulation/results/azure-20261
 
 The [full P1 comparison](production-simulation/results/azure-p1-solo-20261218/README.ja.md) repeated all 28 cases twice with PG18 and PG19 running one at a time and once with both running concurrently. All 84 trials passed. On the same build, solo runs averaged **15.8% less time for clean loads, 9.0% less for resume and 30.7% less for verification**. Running the two targets in sequence took 50.3% longer to finish both. See the [timings and loader CPU pressure](production-simulation/README.md#azure-p1-results-for-all-28-cases).
 
+The [Azure P0 recovery drill](production-simulation/results/azure-p0-bastion-20261218/README.ja.md) passed all 12 Pod A cases and all eight cases in the Pod C rerun. SSH connections went through Azure Bastion. All five loader reboots resumed automatically. Pod C checked both Cosmos DB containers with its managed identity after each reboot.
+
 The [P2 and P3 Azure plan for January 2027 onward](production-simulation/results/azure-p2-p3-plan-202701/README.ja.md) projects about 193 hours and USD 6,515 for two independent runs of each 28-case wave, based on P1. Recalculate the P3 budget after the first P2 run.
 
 The [Azure P1 follow-up](production-simulation/results/azure-p1-20261218/README.ja.md) repeated each of the eight routes where verification had slowed down. All 16 published graphs matched their expected range digests. Mean verification time fell by 74.5–84.6% against the previous single observations. Clean Neo4j 5.26 loads took 16.20 s longer on PG18 and 12.75 s longer on PG19 on average.

@@ -75,6 +75,8 @@ Before provisioning large Azure waves, three components are implemented and unit
 
 ## 3. Multi-Region Parallel Pod Topology Within Subscription Quotas
 
+The [P0 recovery drill for Pods A and C](../production-simulation/results/azure-p0-bastion-20261218/README.ja.md) validated 20 routes including the Pod C rerun. SSH went through Azure Bastion. The loader resumed automatically after all five reboots. On Pod C it authenticated with its managed identity and checked both Cosmos DB containers before resuming. These drills are separate from the 126 qualification cases.
+
 The [January 2027 P2 and P3 plan](../production-simulation/results/azure-p2-p3-plan-202701/README.ja.md) assumes three concurrent pods with one shared source/loader VM and two dedicated targets per pod. Each region needs 48 vCPUs across three `Standard_E16bs_v5` VMs with 128 GiB each. Pod A in Japan East handles CSV and both Neo4j versions (12 cases). Pod B in East US 2 handles PostgreSQL and AGE (8). Pod C in West US 2 handles the two Cosmos layouts (8), each with a separate 100,000 RU/s autoscale maximum.
 
 |Wave|Premium SSD v2 per VM|IOPS|MB/s|Projected hours per run|USD per run|

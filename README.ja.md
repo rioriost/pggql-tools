@@ -694,6 +694,8 @@ Lean は抽象モデルの性質を検証します。実装との対応は Go �
 
 [P1全28ケースの性能比較](production-simulation/results/azure-p1-solo-20261218/README.ja.md)では、PG18・PG19の単独実行を各2回、同時実行を各1回行い、全84試行が合格しました。同じ版で比べると、単独実行では**通常ロードが平均15.8%、障害復旧時の再開が9.0%、検証が30.7%短縮**しました。両PGが完了するまでの時間は順次実行で50.3%延びました。[工程別の時間と移行元VMのCPU待ち](production-simulation/README.md#azure-p1-results-for-all-28-cases)も記録しています。
 
+[Azure P0障害復旧試験](production-simulation/results/azure-p0-bastion-20261218/README.ja.md)では、Pod Aの12件とPod C再試験の8件が合格しました。Azure Bastion経由で接続し、5回のVM再起動でsystemdによる自動再開を確認しました。Pod Cでは再起動後もマネージドIDで両コンテナを照合しました。
+
 [2027年1月以降のP2・P3検証計画](production-simulation/results/azure-p2-p3-plan-202701/README.ja.md)では、P1実測から各28件を2回ずつ実行する場合の合計を約193時間、6,515米ドルと見積もりました。P2の実測後にP3の予算を見直します。
 
 [Azure P1の追加試験](production-simulation/results/azure-p1-20261218/README.ja.md)では、検証が遅くなった8経路を各2回測定しました。全16試行で公開後の全件ハッシュが一致し、検証時間の平均は前回の単発値から74.5〜84.6%短縮しました。Neo4j 5.26の通常移行ではロードがPG18で平均16.20秒、PG19で12.75秒延びました。
