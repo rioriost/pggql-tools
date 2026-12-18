@@ -40,6 +40,9 @@ jobs:
       - name: Run tests with race detector
         run: go test -race -v ./...
 
+      - name: Test source outages in the recovery drill build
+        run: go test -race -tags=simfault ./internal/simfault ./internal/source/cosmos
+
       - name: Build bin/pggql-tools
         run: |
           make build

@@ -14,6 +14,7 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
+	"github.com/rioriost/pggql-tools/internal/simfault"
 )
 
 // Model the next retry falling after the F2 window. No network request is made.
@@ -58,7 +59,7 @@ func TestReaderOutageEscapesRetryLoops(t *testing.T) {
 			if readErr != nil || string(ack) != "trial" {
 				t.Fatal("reader missed F2")
 			}
-			if err == nil || simulated.attempts != 1 {
+			if !simfault.IsReaderOffline(err) || simulated.attempts != 1 {
 				t.Fatalf("outage masked by retry: %d requests, err=%v", simulated.attempts, err)
 			}
 			if _, ok := cosmosRetryDelay(err, 0); ok {

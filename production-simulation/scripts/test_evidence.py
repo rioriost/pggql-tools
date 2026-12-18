@@ -276,6 +276,19 @@ class EvidenceTest(unittest.TestCase):
         self.assertFalse(any(c.args[:2] == ("group", "delete") for c in az.call_args_list))
 
     @patch("ownership.az")
+    def test_group_disappears_between_exists_and_show(self, az):
+        # ARM finished deleting the group during the final inventory poll.
+        doc = dict(name="a")
+        missing = subprocess.CalledProcessError(3, "az group show")
+        az.side_effect = [True, missing, False]
+        self.assertFalse(ownership.existing(doc, "run", "s"))
+        self.assertEqual(az.call_args_list[-1], az.call_args_list[0])
+        for status, responses in [(3, [True]), (3, [None]), (1, [False])]:
+            az.side_effect = [True, subprocess.CalledProcessError(status, "az group show"), *responses]
+            with self.assertRaises(subprocess.CalledProcessError):
+                ownership.existing(doc, "run", "s")
+
+    @patch("ownership.az")
     def test_inventory_errors_never_mean_zero(self, az):
         az.side_effect = [False, False, False, subprocess.CalledProcessError(1, "az")]
         with self.assertRaises(subprocess.CalledProcessError):

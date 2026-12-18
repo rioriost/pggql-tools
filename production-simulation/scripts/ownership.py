@@ -39,7 +39,15 @@ def existing(doc, run, sub):
     exists = az("group", "exists", *args)
     require(type(exists) is bool, "indeterminate group lookup")
     if exists:
-        verify(doc, run, sub, az("group", "show", *args))
+        try:
+            group = az("group", "show", *args)
+        except subprocess.CalledProcessError as exc:
+            # An asynchronous delete can finish between the two CLI calls.
+            # Only a fresh, explicit negative lookup confirms disappearance.
+            if exc.returncode == 3 and az("group", "exists", *args) is False:
+                return False
+            raise
+        verify(doc, run, sub, group)
     return exists
 
 
