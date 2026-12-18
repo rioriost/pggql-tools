@@ -126,7 +126,7 @@ if [ "$COSMOS_ENDPOINT" = "none" ]; then
     COSMOS_ENDPOINT=""
 fi
 
-# Deployment already configured the SSH /32. Recheck ownership before
+# Recheck ownership before
 # uploading executables or enabling any service interruption.
 PYTHONPATH="$SCRIPT_DIR" python3 - "$RUN_ROOT/owners/$POD.json" "$POD_RG" <<'PY'
 import os, sys

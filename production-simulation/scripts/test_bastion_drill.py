@@ -77,6 +77,11 @@ class BastionDrillTests(unittest.TestCase):
                                     text=True, env=env)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("requires the Bastion tunnels", result.stderr)
+            for pod in ("a", "c"):
+                result = subprocess.run(["bash", HERE/"collect-azure-pod.sh", "--wave", "drill-"+pod,
+                                         "--pod", "pod-"+pod], capture_output=True, text=True, env=env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("requires the Bastion tunnel", result.stderr)
 
     def test_postboot_proof(self):
         checks = {"verticesContainer": 200, "gremlinContainer": 200}

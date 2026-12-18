@@ -23,6 +23,9 @@ while [ "$#" -gt 0 ]; do
 done
 pod_default_sources "$pod" >/dev/null
 [[ "$wave" =~ ^(wave[1-4]|drill|drill-[ac])$ ]] || die "Invalid wave"
+if [[ "$wave" = drill-[ac] && -z "$port" ]]; then
+    die "This drill requires the Bastion tunnel to the source VM (--bastion-port)"
+fi
 folder="$RUN_ROOT/$wave"
 ip="$(PYTHONPATH="$SCRIPT_DIR" python3 - "$folder" "$pod" <<'PY'
 import ipaddress, os, sys
