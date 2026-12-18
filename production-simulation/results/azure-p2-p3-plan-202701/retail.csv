@@ -1,0 +1,34 @@
+region,productName,armSkuName,skuName,meterName,unitOfMeasure,currencyCode,retailPrice,effectiveStartDate,meterId
+japaneast,Virtual Machines Ebdsv5 Series,Standard_E16bds_v5,Standard_E16bds_v5,E16bds v5,1 Hour,USD,1.624,2022-04-01T00:00:00+00:00,194ee576-3318-5a2c-a002-155739b52f46
+japaneast,Virtual Machines Ebdsv5 Series,Standard_E32bds_v5,Standard_E32bds_v5,E32bds v5,1 Hour,USD,3.248,2022-04-01T00:00:00+00:00,238ce6f8-d65c-5b9c-b829-b30146ad20e2
+japaneast,Virtual Machines Ebsv5 Series,Standard_E16bs_v5,Standard_E16bs_v5,E16bs v5,1 Hour,USD,1.448,2022-04-01T00:00:00+00:00,bd38a1e1-ff46-5bcc-b8b8-e9932a241c2b
+japaneast,Virtual Machines Edsv5 Series,Standard_E16ds_v5,E16ds v5,E16ds v5,1 Hour,USD,1.392,2021-11-01T00:00:00+00:00,e75438b6-181e-523c-ab40-3049685d2d45
+japaneast,Azure Premium SSD v2,,Premium LRS,Premium LRS Provisioned Throughput (MBps),1/Hour,USD,0.000066,2023-12-01T00:00:00+00:00,229e5207-e8fe-55e9-829e-5572f9bd2bc1
+japaneast,Premium SSD Managed Disks,Premium_SSD_Managed_Disk_P6,P6 LRS,P6 LRS Disk,1/Month,USD,11.7399,2018-05-01T00:00:00+00:00,46b91882-bc18-4f44-8649-c403ad871e28
+japaneast,Azure Premium SSD v2,,Premium LRS,Premium LRS Provisioned IOPS,1/Hour,USD,0.000008,2023-12-01T00:00:00+00:00,a621ba89-21c7-537c-b98f-1f0b3b0eeb98
+japaneast,Azure Premium SSD v2,,Premium LRS,Premium LRS Provisioned Capacity,1 GiB/Hour,USD,0.000132,2023-04-01T00:00:00+00:00,fdda2ba9-544e-50ba-a44c-904f9e02d6fb
+japaneast,IP Addresses,,Standard,Standard IPv4 Static Public IP,1 Hour,USD,0.005,2018-06-01T00:00:00+00:00,9c150bf9-2bad-430e-a53c-c213804f49ef
+japaneast,Azure Bastion,,Standard,Standard Gateway,1 Hour,USD,0.29,2021-07-01T00:00:00+00:00,4836590f-078a-5184-b23a-63ad1c7979cc
+japaneast,Virtual Machines Ebsv5 Series,Standard_E16bs_v5,Standard_E16bs_v5,E16bs v5,1 Hour,JPY,230.3696,2022-04-01T00:00:00+00:00,bd38a1e1-ff46-5bcc-b8b8-e9932a241c2b
+eastus2,Virtual Machines Ebdsv5 Series,Standard_E16bds_v5,Standard_E16bds_v5,E16bds v5,1 Hour,USD,1.336,2022-04-01T00:00:00+00:00,1f6799fe-3134-510c-a69b-2a0a4aebb937
+eastus2,Virtual Machines Edsv5 Series,Standard_E16ds_v5,E16ds v5,E16ds v5,1 Hour,USD,1.152,2021-12-01T00:00:00+00:00,35a67de5-3a85-5d6c-b494-13435a0d3b7c
+eastus2,Virtual Machines Ebdsv5 Series,Standard_E32bds_v5,Standard_E32bds_v5,E32bds v5,1 Hour,USD,2.672,2022-04-01T00:00:00+00:00,a391c7a7-4cb1-5928-b4fe-7dbfc742cd4d
+eastus2,Virtual Machines Ebsv5 Series,Standard_E16bs_v5,Standard_E16bs_v5,E16bs v5,1 Hour,USD,1.192,2022-04-01T00:00:00+00:00,cc643d0f-16d7-5653-810b-4ee729a59a92
+eastus2,Azure Premium SSD v2,,Premium LRS,Premium LRS Provisioned Capacity,1 GiB/Hour,USD,0.00011,2023-03-01T00:00:00+00:00,49521633-9f11-5dfc-8ddf-f26aa7f47b1c
+eastus2,Azure Premium SSD v2,,Premium LRS,Premium LRS Provisioned IOPS,1/Hour,USD,0.000007,2023-03-01T00:00:00+00:00,82c0fe05-4793-5668-a980-f636ba84316a
+eastus2,Premium SSD Managed Disks,Premium_SSD_Managed_Disk_P6,P6 LRS,P6 LRS Disk,1/Month,USD,9.2801,2018-05-01T00:00:00+00:00,8b8ea5c2-3db4-4e90-9c45-e591e316a2ad
+eastus2,Azure Premium SSD v2,,Premium LRS,Premium LRS Provisioned Throughput (MBps),1/Hour,USD,0.000055,2023-03-01T00:00:00+00:00,bd8ed25e-cc05-5255-9b21-3a30de6ee476
+eastus2,IP Addresses,,Standard,Standard IPv4 Static Public IP,1 Hour,USD,0.005,2018-06-01T00:00:00+00:00,9c150bf9-2bad-430e-a53c-c213804f49ef
+eastus2,Azure Bastion,,Standard,Standard Gateway,1 Hour,USD,0.29,2021-07-01T00:00:00+00:00,4836590f-078a-5184-b23a-63ad1c7979cc
+westus2,Virtual Machines Edsv5 Series,Standard_E16ds_v5,E16ds v5,E16ds v5,1 Hour,USD,1.152,2021-11-01T00:00:00+00:00,0b563708-d548-5764-b6c5-407800bb801d
+westus2,Virtual Machines Ebdsv5 Series,Standard_E32bds_v5,Standard_E32bds_v5,E32bds v5,1 Hour,USD,2.672,2022-04-01T00:00:00+00:00,2ce475c4-b7f8-5a8a-ab7c-35e2b25cd0e2
+westus2,Virtual Machines Ebsv5 Series,Standard_E16bs_v5,Standard_E16bs_v5,E16bs v5,1 Hour,USD,1.192,2022-04-01T00:00:00+00:00,326ad318-82e1-59a5-95b0-c7f7a6d201da
+westus2,Virtual Machines Ebdsv5 Series,Standard_E16bds_v5,Standard_E16bds_v5,E16bds v5,1 Hour,USD,1.336,2022-04-01T00:00:00+00:00,4464385a-a5d1-5ae0-951a-8e66d9541d15
+westus2,Azure Premium SSD v2,,Premium LRS,Premium LRS Provisioned Throughput (MBps),1/Hour,USD,0.000055,2023-03-01T00:00:00+00:00,3c7e7d24-4a03-5d5e-9af4-aadeed4a7488
+westus2,Azure Premium SSD v2,,Premium LRS,Premium LRS Provisioned Capacity,1 GiB/Hour,USD,0.00011,2023-03-01T00:00:00+00:00,86bd86ed-c813-5cf3-a509-e7c97c505a1b
+westus2,Premium SSD Managed Disks,Premium_SSD_Managed_Disk_P6,P6 LRS,P6 LRS Disk,1/Month,USD,9.2801,2018-05-01T00:00:00+00:00,a5f91c0a-dc94-4051-9b5a-194e89cbd6d8
+westus2,Azure Premium SSD v2,,Premium LRS,Premium LRS Provisioned IOPS,1/Hour,USD,0.000007,2023-03-01T00:00:00+00:00,b951a52d-f151-572f-a26c-b1e0f5fe6403
+westus2,IP Addresses,,Standard,Standard IPv4 Static Public IP,1 Hour,USD,0.005,2018-06-01T00:00:00+00:00,9c150bf9-2bad-430e-a53c-c213804f49ef
+westus2,Azure Bastion,,Standard,Standard Gateway,1 Hour,USD,0.29,2021-07-01T00:00:00+00:00,4836590f-078a-5184-b23a-63ad1c7979cc
+westus2,Azure Cosmos DB,,RUs,Data Stored,1 GB/Month,USD,0.25,2016-04-01T00:00:00+00:00,56f07b6a-c7d9-490f-a196-a7ee08e28712
+westus2,Azure Cosmos DB,,RUs,100 RU/s,1/Hour,USD,0.008,2016-04-01T00:00:00+00:00,65d4ded2-41ae-43a8-bb68-3c200e1ba864

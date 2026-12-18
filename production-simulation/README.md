@@ -31,13 +31,22 @@ production-simulation/
 
 ---
 
-## Regional Pod Architecture (Within 100 vCPU / Region Quota)
+## Regional pods and P2/P3 sizing
 
-| Pod | Resource Group | Azure Region | Assigned Sources | Targets (in order) | VM Allocation (48 vCPU / 100 vCPU Cap) |
-| --- | --- | --- | --- | --- | --- |
-| **`pod-a`** | `rg-pggql-sim-pod-a-jpe` | `japaneast` | `csv`, `neo4j44`, `neo4j526` | `pg18`, `pg19` | `source-vm` (`Standard_E16bds_v5`) + `target-pg18-vm` (`Standard_E16ds_v5`) + `target-pg19-vm` (`Standard_E16ds_v5`) |
-| **`pod-b`** | `rg-pggql-sim-pod-b-eus2` | `eastus2` | `postgres`, `age` | `pg18`, `pg19` | `source-vm` (`Standard_E16ds_v5`) + `target-pg18-vm` (`Standard_E16ds_v5`) + `target-pg19-vm` (`Standard_E16ds_v5`) |
-| **`pod-c`** | `rg-pggql-sim-pod-c-wus2` | `westus2` | `cosmos`, `gremlin` | `pg18`, `pg19` | `source-vm` (`Standard_D16ds_v5`) + `target-pg18-vm` (`Standard_E16ds_v5`) + `target-pg19-vm` (`Standard_E16ds_v5`) + Cosmos DB |
+|Pod|Azure region|Sources on the shared loader|Dedicated targets|Cases per wave|
+|---|---|---|---|---:|
+|A|Japan East|CSV, Neo4j 4.4 and 5.26|PG18, PG19|12|
+|B|East US 2|PostgreSQL and AGE|PG18, PG19|8|
+|C|West US 2|NoSQL and Gremlin backing documents in Cosmos DB|PG18, PG19|8|
+
+The [P2/P3 plan](results/azure-p2-p3-plan-202701/README.ja.md) includes [adjustable estimates](results/azure-p2-p3-plan-202701/estimate.html), [P1 inputs](results/azure-p2-p3-plan-202701/P1.csv), [pricing](results/azure-p2-p3-plan-202701/retail.csv) and [quota observations](results/azure-p2-p3-plan-202701/capacity.csv) from 18 December 2026. All nine VMs default to `Standard_E16bs_v5` for these waves. Each region uses 48 vCPUs. Pod C provisions two containers with a maximum of 100,000 RU/s each. Recheck pricing, subscription limits and capacity before each deployment.
+
+|Wave|Premium SSD v2 per VM on LUN 0|IOPS|MB/s|Hours per trial|USD per trial|
+|---|---:|---:|---:|---:|---:|
+|3 (P2)|2 TiB|20,000|750|9.58|312.45|
+|4 (P3)|4 TiB|40,000|1,000|87.14|2,944.94|
+
+The baseline assumes sequential trials and concurrent pods. It bills all three pods through the end of the slowest pod, including a Bastion allowance. Two trials per wave total about 193.43 hours and USD 6,514.78. The [scenario range](results/azure-p2-p3-plan-202701/estimates.csv) is USD 4,346–12,832. Measure actual disk growth, RU usage, throttling and stage times in P2 before authorizing P3. Budget separately for reruns, rehearsals and monitoring.
 
 The deployment propagates these tags to taggable resources, including the run ID.
 - `runId`
@@ -182,16 +191,27 @@ In [16 separate diagnostic loads](results/azure-neo4j526-zstd-20261218/contrasts
 
 Use a fresh campaign ID and resource groups per wave. Use one campaign ID for deployment, orchestration, collection and teardown. Run `deploy-azure-pod.sh --pod pod-a --wave wave1` and `orchestrate-pod.sh --pod pod-a --wave wave1` for each pod, then `collect-evidence.sh --wave wave1`. The shell scripts operate on dedicated test resources. Compare actual VM and disk inventory with the sizing plan before running a larger wave. Partial runs with `--skip-fault` are diagnostic only.
 
-If the SSH monitor disconnects, keep the run ID, deployment receipt, SSH key, known hosts and work directory. Once the remote command finishes, use `collect-azure-pod.sh --pod pod-a --wave wave2 --ssh-key <key>` to recover completed artifacts without reseeding. The script checks the remote exit code, pinned host key, run ownership and raw reports. To use an established Azure Bastion tunnel to the loader, append `--bastion-port <local-port>`. The same option works on `orchestrate-pod.sh --continue-reboot` after F4. No new inbound SSH rule is required.
+For Wave 3 and 4, select a fresh group per pod. Use `deploy-azure-pod.sh --dry-run` to compile Bicep and save `<pod>-preview.json`. The resolved parameter file supplies the preview, ARM validation and creation. Explicit overrides take precedence. Public SSH keys are omitted from receipts. Live deployment checks zone and regional/family vCPU headroom before reserving a group. It verifies actual VM size, zone, disk assignment, LUN, tier, capacity, IOPS, throughput and both container autoscale maxima. A failed deployment can still incur charges. Keep the ownership files for teardown.
+
+`orchestrate-pod.sh` starts the matrix as a systemd service. Use one campaign per fresh environment. Keep the run ID, deployment receipt, SSH key, host key file and work directory. For established Bastion tunnels use `--bastion-port` for the loader and `--pg18-bastion-port` and `--pg19-bastion-port` for the targets, including during bootstrap. Use distinct local ports. The tunnels must already be open. During a disconnect, the service continues. Use `--reattach` with the original options to follow it without uploading or seeding again.
+
+The monitor copies completed routes as their receipts appear. To recover work separately, use `collect-azure-pod.sh --pod pod-a --wave wave3 --ssh-key <key> --partial` with the same run ID. The final pass requires a successful remote exit and every pod receipt. Local and remote files are checked against receipt hashes and never replaced with conflicting content. The optional `--subset` transfer is for a successful diagnostic run. Use `collect-evidence.sh --clean-only` only for an explicitly clean matrix across all pods. The default collector always requires the full matrix.
 
 - F1 kills the loader at the first observed checkpoint at or above 25%. F2 interrupts the source at 40%, F3 interrupts the target at 60% and F4 reboots the loader at 75%. Overshoot above ten percentage points fails. Each interruption must leave committed rows and remaining work. Recovery must use the same job, plan and physical graph. See the [per-route assignments](../docs/production_simulation_plan_en.md).
 - For Wave 3 and 4 use `orchestrate-pod.sh --allow-loader-reboot` with the dedicated deployment. The bundled `azure_fault.py` checks Azure instance metadata, resource ID, run tags, role, route and job. The controller gives the loader a restricted key for the PG19 stop/start command on the private network. The key is generated on the loader and never leaves it. The operator key stays on the workstation.
 - F2 for PostgreSQL, AGE and Neo4j stops the source container. F3 stops the dedicated PG19 container. Both check reachability before injection, require at least 45 seconds of refused connections, restart in a finally block with a separate systemd recovery timer, and check service readiness. For CSV and both Cosmos layouts, F2 instead blocks the job's source reads for 45 seconds in a `-tags simfault` build. The collector requires an acknowledgement from the failing reader. This tests reader failure only. It does not establish recovery from a regional or managed service outage.
-- F4 persists `pending.json` and the reboot request before restarting the loader VM. After it boots, rerun `orchestrate-pod.sh` for the same run, pod, SSH key and wave with `--allow-loader-reboot --continue-reboot`. Repeat at every F4. The script checks the changed boot ID and binary digests, resumes the pending job without reseeding and proceeds to the next source. Missing SSH status by itself cannot prove a reboot. The interrupted process has a pre-reboot high-water sample only. F4 is excluded from performance qualification.
+- Before F4, the bundled driver persists `pending.json` and the reboot request. The enabled unit waits for the data mount and Docker. It checks the filesystem UUID, original software, run, VM and job identities, a changed boot ID, DB readiness and fixture hashes before resuming the one unfinished job without seeding again. A failed continuation can be retried from a completed stage boundary using `--allow-loader-reboot --continue-reboot`. A different boot, changed files or ambiguous partial command output requires investigation. Keep those artifacts and start a fresh trial if the interrupted command cannot be verified. A custom driver needs its own boot supervisor.
+- Wave 3, Wave 4 and the rehearsal require a second resume with zero rows after fault recovery. Performance mode checks every route for correctness, telemetry, observed RSS below 2 GiB and consistent trial conditions. `distributions` covers 25 P2 or 21 P3 routes. `recoveryOnly` reports all 3 or 7 F4 routes, with pre-reboot observation bounds, the unsampled gap and the resume duration. The gap includes readiness and input verification. Peak measurements cannot rule out a spike during the gap.
 - A site can override `PRODSIM_FAULT_DRIVER` with an executable on the loader accepting event, run ID, source, target and job UUID. F2/F3 return JSON with `jobId`, `service` (source or target), `unavailable: true` and measured `downMs` ≥ 45000. The interrupted load must also fail.
 - `inject-fault.sh --scenario 429` is a separate Cosmos REST diagnostic. It supplies three synthetic throttles and measures actual retry waits with hashed request positions. It cannot establish the frequency of real throttling. Use a separate run ID for this diagnostic.
 - A stage timeout defaults to 86400 seconds. Override `PRODSIM_STAGE_TIMEOUT` and `PRODSIM_FAULT_TIMEOUT` for long trials. The stage runner records wall-clock boundaries, monotonic durations, process peak RSS, block transfers and sampled temporary disk usage. Finalization is included in load or resume and reported separately as `finalizeMs`. Generation and seeding are outside those intervals. Cache reuse by the application is disabled. OS caches may be warm.
 - Pass `--compare-run <other-id>` to collect repeated trials and report the median and range by stage. For a performance verdict use `--performance`. The default `azure_metrics.py` reads Linux completed read and write operations on the loader VM's dedicated `/data` mount across active stage windows. This includes other users of the disk, including parallel lanes. Do not sum lane IOPS. RSS covers all threads in each CLI process. Temporary space is sampled from the isolated job directory. Cosmos RU sums observed `x-ms-request-charge` response headers from the reader, including retries and checks. Seed traffic is separate. Preserve `charges.txt` with the stage counters. Override with a `PRODSIM_METRICS_DRIVER` executable on the loader, accepting run ID, job UUID, source, target, start and end nanoseconds. Its JSON must include `runId`, `jobId`, `startNs`, `endNs`, `diskIOPS`, `loaderPeakBytes`, `tempPeakBytes` and, on Cosmos, `requestUnits`. Capture all loader workers. Performance qualification requires repeated trials, measured resource data and peak loader usage below 2 GiB.
+
+#### Isolated recovery drill
+
+The [December drill](results/azure-p2-p3-plan-202701/drill.csv) passed all eight P0 cases including two loader reboots. See the [observations and limits](results/azure-p2-p3-plan-202701/README.ja.md#azureでの小規模な復旧試験).
+
+Use a fresh `PRODSIM_RUN_ID` beginning with `drill-`, group `rg-pggql-$PRODSIM_RUN_ID-pod-b`, and `--wave drill --pod pod-b`. Deploy with a dedicated SSH key, a single administrator IPv4 /32 and Cosmos disabled. The rehearsal uses P0 and 500-row batches for PostgreSQL and AGE. Supply `--allow-loader-reboot` to the orchestrator only on this disposable group. Expect two loader reboots and two interruptions of each database role. Check all eight receipts with `collect-evidence.sh --wave drill` and tear down the owned group. This diagnostic cannot qualify P2 or P3. The normal Wave 3 and 4 default is 10,000 rows and four workers. Use `--batch-rows` for separate experiments.
 
 ### 4. Teardown
 

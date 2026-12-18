@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Incremental receipt transfer. The receipt is the last file published on both ends."""
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -49,7 +50,8 @@ def install(stage, dest, pod, mode):
     require(set(incoming) == {f.name for f in stage.iterdir() if f.is_dir()}, "missing directory or receipt")
     existing = receipts(dest, pod)
     combined = existing.keys() | incoming.keys()
-    require(combined <= expected and (mode != "full" or combined == expected), "incomplete or unexpected pod")
+    require(combined <= expected and (mode != "subset" or combined) and
+            (mode != "full" or combined == expected), "incomplete or unexpected pod")
     for name in existing:
         verify(dest, name, dest)
     for name, receipt in incoming.items():
@@ -89,7 +91,7 @@ def unpack(stream, dest, pod, mode):
         install(stage, dest, pod, mode)
 
 
-if __name__ == "__main__":
+def main():
     cmd, path, pod, mode = sys.argv[1:]
     folder = Path(path)
     if cmd == "index":
@@ -101,3 +103,11 @@ if __name__ == "__main__":
             unpack(stream, folder, pod, mode)
     else:
         sys.exit("invalid command")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyError, TypeError, ValueError, FileExistsError, tarfile.TarError) as exc:
+        print(f"Invalid archive: {exc}", file=sys.stderr)
+        sys.exit(os.EX_DATAERR)

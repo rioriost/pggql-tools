@@ -16,7 +16,7 @@ LIMITS = {"dataDiskSizeGiB": (32, 65536), "dataDiskIops": (3000, 80000),
 
 def resolve(base, overrides):
     p = {k: entry["value"] for k, entry in base["parameters"].items()}
-    p["availabilityZone"] = "1"
+    p.setdefault("availabilityZone", "1")
     if overrides["wave"] in ("wave3", "wave4"):
         p2 = overrides["wave"] == "wave3"
         p.update({role + "Sku": "Standard_E16bs_v5" for role in ROLES})

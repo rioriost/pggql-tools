@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Azure P2・P3　時間と予算の試算</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f7;color:#163044;font:15px/1.65 system-ui,"Hiragino Sans",sans-serif;font-variant-numeric:tabular-nums}main{max-width:1130px;margin:auto;padding:28px 20px 60px}h1{font-size:clamp(23px,3.2vw,34px);line-height:1.32;letter-spacing:-.03em;margin:.35em 0}h2{font-size:19px;margin:20px 0 10px}p{margin:6px 0 12px}small,.note{color:#4b6473;font-size:13px}header{border-top:4px solid #006c67;padding-top:12px}header>div,nav{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}a{color:#006660;font-weight:600}label{font-weight:650;font-size:13px}input,select,button{box-sizing:border-box;display:block;font:inherit;font-weight:500;border:1px solid #acbec6;border-radius:6px;width:100%;background:white;padding:8px;color:#142e40;margin-top:4px}button{background:#e8f5f3;width:auto;cursor:pointer;font-weight:600;padding:6px 12px}input[type=checkbox]{width:auto;display:inline-block;vertical-align:middle;accent-color:#00655d}form,section,.card{background:white;border:1px solid #d6e1e4;border-radius:12px;padding:16px 20px}form{margin-top:18px}.controls{display:grid;grid-template-columns:1.25fr 1fr 1fr 1fr 1fr;gap:12px}.metrics{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-top:18px}.card:first-child{color:white;background:#11394d}.card:first-child small{color:#cce6ee}.card strong{display:block;font-size:clamp(22px,3vw,32px);font-weight:700}details{margin:12px 0 0}summary{cursor:pointer;font-weight:600;font-size:14px}section{overflow-x:auto}table{min-width:620px;width:100%;border-collapse:collapse;text-align:right;font-size:14px}td,th{white-space:nowrap;padding:10px 8px;border-bottom:1px solid #dce6eb}td:first-child,th:first-child{text-align:left}th{font-size:13px;color:#4d6472}.bar{height:20px;background:#eef4f6;border-radius:4px;display:flex;overflow:hidden;align-items:center}.bar i{display:block;height:100%}.bars{display:grid;grid-template-columns:28px 1fr 77px;gap:12px;align-items:center;margin:13px 0}.dot{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 6px 0 12px}#warning{color:#904300;font-weight:600}.foot{margin-top:18px}li{margin:6px 0}.tag{font-size:12px;letter-spacing:.08em;font-weight:750;color:#0c6966}@media(max-width:800px){.controls{grid-template-columns:1fr 1fr}.metrics{grid-template-columns:1fr 1fr}.card:first-child{grid-column:1/-1}section,form,.card{padding:12px}main{padding:15px 10px}.bar{height:15px}}@media print{body{background:white}main{padding:0}form{break-inside:avoid}button{display:none}section{break-inside:avoid}*{print-color-adjust:exact}}
+</style></head><body><main>
+<header><div><span class="tag">PGGQL-TOOLS　/　AZURE　/　2027年1月以降</span><small>単価・利用枠の確認日　2026年12月18日</small></div>
+<h1>P2・P3の実行時間と費用</h1>
+<p>移行元7種 × PG18・PG19 × 通常・復旧の28ケースを各規模で実施。3地域を並行稼働し、同一ポッドではPG18、PG19の順で実行。反復と規模の切り替えは順次行う。</p>
+<nav><a href="README.ja.md">見積根拠と課題</a><a href="P1.csv">P1の投入と経路時間</a><a href="estimates.csv">試算一覧</a><a href="retail.csv">Azureの単価</a><a href="capacity.csv">クォータ</a></nav></header>
+<form id="settings" onsubmit="return false">
+<div class="controls">
+<label>想定負荷<select id="case"><option value="low">速い場合</option><option value="base" selected>基準</option><option value="high">長時間・高負荷</option></select></label>
+<label>P2 回数<input type="number" min="0" max="10" step="1" value="2" id="n2"></label>
+<label>P3 回数<input type="number" min="0" max="10" step="1" value="2" id="n3"></label>
+<label>最大RU/s・各コンテナ<input id="ru" type="number" min="10000" max="1000000" value="100000" step="1000"></label>
+<label>円 / USD<input id="yen" type="number" min="1" max="999" value="159.095" step="any"></label>
+</div>
+<details><summary>VM・投入時間・再起動・料金の仮定を調整する</summary>
+<div class="controls">
+<label>VM 9台のSKU<select id="sku"><option value="Standard_E16bs_v5">E16bs_v5</option><option value="Standard_E16bds_v5">E16bds_v5</option><option value="Standard_E32bds_v5">E32bds_v5</option><option value="Standard_E16ds_v5">E16ds_v5</option></select></label>
+<label>P2 処理係数<input id="k2" type="number" min=".1" max="10" step="any"></label>
+<label>P3 処理係数<input id="k3" type="number" min=".1" max="10" step="any"></label>
+<label>Cosmos投入係数<input id="seed" type="number" min=".1" max="10" step="any"></label>
+<label>2コンテナの合計倍率<input id="peak" type="number" min=".2" max="2" step="any"></label>
+<label>F2・F3 分 / 件<input id="down" type="number" min=".75" max="6000" step="any"></label>
+<label>F4 分 / 件<input id="boot" type="number" min="1" max="6000" step="any"></label>
+<label>準備撤収 分 / 回<input id="over" type="number" min="0" max="1200" step="any"></label>
+<label>予備費 %<input id="buffer" type="number" min="0" max="300" value="0" step="any"></label>
+<label>文書＋索引 バイト<input id="bytes" type="number" min="1" max="2000000" value="1000" step="any"></label>
+</div><p><label><input type="checkbox" id="gateway" checked> Bastion Standardを3地域に確保</label></p>
+<p class="note">係数はP1を行数比例で換算してから掛ける。合計倍率は各コンテナの課金ピークの合計を1コンテナの最大RU/sで割った値。基準1.1は稼働側100%＋待機側10%。切替1時間は両方100%として別途計算。想定負荷を選び直すと係数と時間の仮定が戻る。</p></details>
+<nav><small>VMやRU上限を変えたときの高速化は自動で仮定しない。回数0で片方の規模を除外できる。</small><button id="reset" type="button">初期値に戻す</button></nav>
+<p id="warning" role="status"></p></form>
+<div id="results" aria-live="polite">
+<div class="metrics" id="summary"></div>
+<h2>1回の所要時間と料金</h2>
+<section><table><thead><tr><th>規模</th><th>Japan East</th><th>East US 2</th><th>West US 2</th><th>最長時間</th><th>1回</th><th>指定回数計</th></tr></thead><tbody id="waves"></tbody></table><div id="timeline"></div><p class="note">棒の長さは1回の経過時間に比例。各ポッドの稼働時間は表を参照。先に終わったVMは最長ポッドの終了まで保持する想定。</p></section>
+<h2>1回の内訳　USD</h2>
+<section><table><thead><tr><th>規模</th><th>VM</th><th>ディスク</th><th>IPv4</th><th>Bastion</th><th>Cosmos RU</th><th>保管</th></tr></thead><tbody id="detail"></tbody></table><div id="bars"></div><div id="legend"></div></section>
+</div>
+<h2>実行前の判断</h2><section><ul><li>F4でVMを再起動する試験はP2で3件、P3で7件。全28件の整合性と復旧を検査し、F4の観測空白と再開時間を別に報告する。性能比較はP2で25件、P3で21件。</li>
+<li>予行結果と実構成を照合し、SCSIの永続ディスクと管理経路を確認。P2で実測したPGDATA・WAL・一時ファイル・RU使用量からP3を見直す。</li>
+<li>既定は1万行バッチ・4ワーカー。バッチを増やす前に2 GiBの上限を満たすか別の試行で確認する。</li></ul></section>
+<p class="note foot">参考見積もり。単価はAzureのオンデマンドLinux。作業費、追加の通信・監視費、再試験、税、契約割引は含まない。変更値はブラウザーに保存・送信しない。</p>
+</main><script>
+const model={
+  "retailUSD": {
+    "japaneast": {
+      "Standard_E16bds_v5": 1.624,
+      "Standard_E32bds_v5": 3.248,
+      "Standard_E16bs_v5": 1.448,
+      "Standard_E16ds_v5": 1.392,
+      "Premium LRS Provisioned Throughput (MBps)": 6.6e-05,
+      "P6 LRS Disk": 11.7399,
+      "Premium LRS Provisioned IOPS": 8e-06,
+      "Premium LRS Provisioned Capacity": 0.000132,
+      "Standard IPv4 Static Public IP": 0.005,
+      "Standard Gateway": 0.29
+    },
+    "eastus2": {
+      "Standard_E16bds_v5": 1.336,
+      "Standard_E16ds_v5": 1.152,
+      "Standard_E32bds_v5": 2.672,
+      "Standard_E16bs_v5": 1.192,
+      "Premium LRS Provisioned Capacity": 0.00011,
+      "Premium LRS Provisioned IOPS": 7e-06,
+      "P6 LRS Disk": 9.2801,
+      "Premium LRS Provisioned Throughput (MBps)": 5.5e-05,
+      "Standard IPv4 Static Public IP": 0.005,
+      "Standard Gateway": 0.29
+    },
+    "westus2": {
+      "Standard_E16ds_v5": 1.152,
+      "Standard_E32bds_v5": 2.672,
+      "Standard_E16bs_v5": 1.192,
+      "Standard_E16bds_v5": 1.336,
+      "Premium LRS Provisioned Throughput (MBps)": 5.5e-05,
+      "Premium LRS Provisioned Capacity": 0.00011,
+      "P6 LRS Disk": 9.2801,
+      "Premium LRS Provisioned IOPS": 7e-06,
+      "Standard IPv4 Static Public IP": 0.005,
+      "Standard Gateway": 0.29,
+      "Data Stored": 0.25,
+      "100 RU/s": 0.008
+    }
+  },
+  "soloMean": [
+    {
+      "region": "japaneast",
+      "sources": [
+        "csv",
+        "neo4j44",
+        "neo4j526"
+      ],
+      "cases": 12,
+      "fixture_s": 3.7984999999999998,
+      "seed_s": 86.197,
+      "route_s": 2704.7613816000003,
+      "writeTotal_s": 1215.7974812,
+      "verify_s": 976.19198695,
+      "range_s": 432.8418302,
+      "readRU": 0.0,
+      "total_s": 2794.7568816000003,
+      "p2": [
+        2,
+        1,
+        2,
+        1
+      ],
+      "p3": [
+        3,
+        3,
+        3,
+        3
+      ]
+    },
+    {
+      "region": "eastus2",
+      "sources": [
+        "age",
+        "postgres"
+      ],
+      "cases": 8,
+      "fixture_s": 3.8205,
+      "seed_s": 36.4725,
+      "route_s": 1561.5189671,
+      "writeTotal_s": 760.50742405,
+      "verify_s": 528.3696935,
+      "range_s": 264.6187304,
+      "readRU": 0.0,
+      "total_s": 1601.8119671,
+      "p2": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "p3": [
+        2,
+        2,
+        2,
+        2
+      ]
+    },
+    {
+      "region": "westus2",
+      "sources": [
+        "cosmos",
+        "gremlin"
+      ],
+      "cases": 8,
+      "fixture_s": 3.7505,
+      "seed_s": 1168.783,
+      "route_s": 1920.63994095,
+      "writeTotal_s": 854.3507961,
+      "verify_s": 748.962116,
+      "range_s": 309.80696075000003,
+      "readRU": 2842184.2,
+      "total_s": 3093.1734409500004,
+      "p2": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "p3": [
+        2,
+        2,
+        2,
+        2
+      ]
+    }
+  ],
+  "scenarios": {
+    "low": [
+      0.85,
+      0.85,
+      0.6,
+      2,
+      10,
+      45,
+      0.7
+    ],
+    "base": [
+      1,
+      1,
+      1,
+      2,
+      10,
+      45,
+      1.1
+    ],
+    "high": [
+      1.25,
+      1.5,
+      1.5,
+      5,
+      30,
+      60,
+      2.0
+    ]
+  },
+  "rates": [
+    {
+      "region": "japaneast",
+      "scale": "p2",
+      "Standard_E16bs_v5": 1.448,
+      "Standard_E16bds_v5": 1.624,
+      "Standard_E16ds_v5": 1.392,
+      "Standard_E32bds_v5": 3.248,
+      "data_gib": 2048,
+      "iops": 20000,
+      "mbps": 750,
+      "data_disk_USDph": 0.44758600000000004,
+      "os_disk_USDph": 0.01608205479452055,
+      "ip_USDph": 0.005,
+      "bastion_USDph": 0.29
+    },
+    {
+      "region": "eastus2",
+      "scale": "p2",
+      "Standard_E16bs_v5": 1.192,
+      "Standard_E16bds_v5": 1.336,
+      "Standard_E16ds_v5": 1.152,
+      "Standard_E32bds_v5": 2.672,
+      "data_gib": 2048,
+      "iops": 20000,
+      "mbps": 750,
+      "data_disk_USDph": 0.378655,
+      "os_disk_USDph": 0.012712465753424657,
+      "ip_USDph": 0.005,
+      "bastion_USDph": 0.29
+    },
+    {
+      "region": "westus2",
+      "scale": "p2",
+      "Standard_E16bs_v5": 1.192,
+      "Standard_E16bds_v5": 1.336,
+      "Standard_E16ds_v5": 1.152,
+      "Standard_E32bds_v5": 2.672,
+      "data_gib": 2048,
+      "iops": 20000,
+      "mbps": 750,
+      "data_disk_USDph": 0.378655,
+      "os_disk_USDph": 0.012712465753424657,
+      "ip_USDph": 0.005,
+      "bastion_USDph": 0.29
+    },
+    {
+      "region": "japaneast",
+      "scale": "p3",
+      "Standard_E16bs_v5": 1.448,
+      "Standard_E16bds_v5": 1.624,
+      "Standard_E16ds_v5": 1.392,
+      "Standard_E32bds_v5": 3.248,
+      "data_gib": 4096,
+      "iops": 40000,
+      "mbps": 1000,
+      "data_disk_USDph": 0.894422,
+      "os_disk_USDph": 0.01608205479452055,
+      "ip_USDph": 0.005,
+      "bastion_USDph": 0.29
+    },
+    {
+      "region": "eastus2",
+      "scale": "p3",
+      "Standard_E16bs_v5": 1.192,
+      "Standard_E16bds_v5": 1.336,
+      "Standard_E16ds_v5": 1.152,
+      "Standard_E32bds_v5": 2.672,
+      "data_gib": 4096,
+      "iops": 40000,
+      "mbps": 1000,
+      "data_disk_USDph": 0.7576849999999999,
+      "os_disk_USDph": 0.012712465753424657,
+      "ip_USDph": 0.005,
+      "bastion_USDph": 0.29
+    },
+    {
+      "region": "westus2",
+      "scale": "p3",
+      "Standard_E16bs_v5": 1.192,
+      "Standard_E16bds_v5": 1.336,
+      "Standard_E16ds_v5": 1.152,
+      "Standard_E32bds_v5": 2.672,
+      "data_gib": 4096,
+      "iops": 40000,
+      "mbps": 1000,
+      "data_disk_USDph": 0.7576849999999999,
+      "os_disk_USDph": 0.012712465753424657,
+      "ip_USDph": 0.005,
+      "bastion_USDph": 0.29
+    }
+  ],
+  "scenarioFields": [
+    "p2_factor",
+    "p3_factor",
+    "cosmos_seed_factor",
+    "F2_or_F3_min",
+    "F4_min",
+    "overhead_min",
+    "two_containers_RU_multiple"
+  ]
+}
+;
+const $=id=>document.getElementById(id),num=id=>Number($(id).value);
+const money=v=>v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const fields=['k2','k3','seed','down','boot','over','peak'];
+const colors=['#175677','#458cb1','#92bdd5','#9b799a','#008576','#dba452'];
+const labels=['VM','ディスク','IPv4','Bastion','Cosmos RU','保管'];
+function calc(i){
+ const scale='p'+i, f=i===2?10:100, k=num('k'+i);
+ const times=model.soloMean.map(v=>(f*((v.route_s+v.fixture_s)*k+v.seed_s*(v.region==='westus2'?num('seed'):k))/60+num('over')+num('down')*(v[scale][1]+v[scale][2])+num('boot')*v[scale][3])/60);
+ const h=Math.max(...times),c=Math.ceil(h)+1,g=Number($('gateway').checked),cost=[0,0,0,0,0,0];
+ for(const v of model.rates.filter(v=>v.scale===scale)){
+  cost[0]+=3*h*v[$('sku').value];cost[1]+=3*h*(v.os_disk_USDph+v.data_disk_USDph);
+  cost[2]+=(3+g)*h*v.ip_USDph;cost[3]+=g*c*v.bastion_USDph;
+ }
+ const rates=model.retailUSD.westus2;
+ cost[4]=((c-1)*num('peak')+2)*num('ru')/100*1.5*rates['100 RU/s'];
+ cost[5]=11200000*f*num('bytes')/1e9*rates['Data Stored']*c/730;
+ return {i,times,h,cost,total:cost.reduce((a,b)=>a+b,0),n:num('n'+i)}
+}
+function render(){
+ $('warning').textContent='';$('results').hidden=!$('settings').checkValidity();
+ if($('results').hidden){$('warning').textContent='入力値と単位を確認してください。';return}
+ const sku=$('sku').value;
+ if(sku.includes('16ds'))$('warning').textContent='E16ds_v5の持続帯域は600 MB/s。両方の規模で計画値を下回ります。';
+ if(sku.includes('32bds'))$('warning').textContent='各地域で96 vCPUを使うため、割当枠とOS・DBの設定変更を事前確認してください。';
+ const a=[calc(2),calc(3)],sum=k=>a.reduce((x,y)=>x+y.n*y[k],0),h=sum('h'),usd=sum('total'),plan=usd*(1+num('buffer')/100);
+ const card=(a,b,c)=>'<div class="card"><div>'+a+'</div><strong>'+b+'</strong><small>'+c+'</small></div>';
+ $('summary').innerHTML=card('概算費用　USD','$'+money(usd),'P2とP3で計 '+(num('n2')+num('n3'))*28+' 試行')+card('必要時間',h.toFixed(1)+' 時間','連続稼働で '+(h/24).toFixed(2)+' 日')+card('予算目安　予備費 '+num('buffer')+'% 込み',(plan*num('yen')/10000).toFixed(1)+' 万円','$'+money(plan));
+ const row=(i,data)=>'<tr><th>P'+i+'</th>'+data.map(d=>'<td>'+d+'</td>').join('')+'</tr>';
+ $('waves').innerHTML=a.map(v=>row(v.i,[...[...v.times,v.h].map(t=>t.toFixed(2)+' h'),'$'+money(v.total),'$'+money(v.total*v.n)])).join('');
+ $('detail').innerHTML=a.map(v=>row(v.i,v.cost.map(money))).join('');
+ const bar=(v,fill,end)=>'<div class="bars"><b>P'+v.i+'</b><div class="bar">'+fill+'</div><small>'+end+'</small></div>';
+ const part=(color,width)=>'<i style="background:'+color+';width:'+width+'%"></i>';
+ $('timeline').innerHTML=a.map(v=>bar(v,part('#175677',v.h/Math.max(...a.map(x=>x.h))*100),v.h.toFixed(1)+' h')).join('');
+ $('bars').innerHTML=a.map(v=>bar(v,v.cost.map((n,i)=>part(colors[i],n*100/v.total)).join(''),(v.cost[4]*100/v.total).toFixed(0)+'% RU')).join('');
+ $('legend').innerHTML=labels.map((n,i)=>'<span class="dot" style="background:'+colors[i]+'"></span>'+n).join(' ');
+}
+function preset(){fields.forEach((k,i)=>$(k).value=model.scenarios[$('case').value][i]);render()}
+$('reset').onclick=()=>{$('settings').reset();preset()};$('settings').oninput=render;$('case').onchange=preset;preset();
+</script></body></html>

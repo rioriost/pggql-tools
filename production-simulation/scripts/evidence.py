@@ -276,6 +276,9 @@ def validate(directory, run, wave, rec):
                     require(obs["container"] == container and proof["method"] == "docker-stop", "wrong service")
         elif event == "F4":
             pending = report("pending")
+            if "inputs" in pending:
+                require(all(pending["inputs"][k] == files[k]
+                            for k in ("manifest.json", "plan.json", "config.yaml")), "changed reboot inputs")
             require(pending["receipt"]["jobId"] == job and pending["receipt"]["binaries"] == rec["binaries"]
                     and pending["proof"]["beforeBoot"] == proof["beforeBoot"], "wrong pending job")
             if rec.get("faultDriver") == "azure-v1":
@@ -340,13 +343,12 @@ def validate(directory, run, wave, rec):
                 "missing resource telemetry")
         if metric.get("driver") == "azure-linux-v1":
             require(metric == summarize(rec, directory), "raw telemetry mismatch")
-            if "F4" in events:
-                proof = report("F4")
-                expected_boot = proof["beforeBoot"]
-                for stage in rec["stages"]:
-                    require(stage["diskStart"]["bootId"] == expected_boot, "wrong boot for disk window")
-                    if stage["stage"] == "F4":
-                        expected_boot = proof["afterBoot"]
+            proof = report("F4") if "F4" in events else None
+            expected_boot = proof["beforeBoot"] if proof else rec["stages"][0]["diskStart"]["bootId"]
+            for stage in rec["stages"]:
+                require(stage["diskStart"]["bootId"] == expected_boot, "wrong boot for disk window")
+                if stage["stage"] == "F4":
+                    expected_boot = proof["afterBoot"]
         if src in ("cosmos", "gremlin"):
             require(metric["requestUnits"] > 0, "missing Cosmos request units")
     written = report("resume" if events else "load")
@@ -373,13 +375,13 @@ def classify_execution(rows):
         row["targetExecution"] = "parallel" if overlaps or row["targetExecution"] == "parallel" else "solo"
 
 
-def collect(folder, wave, run):
-    expected = set(matrix(wave))
+def collect(folder, wave, run, clean_only=False):
+    expected = {n for n in matrix(wave) if not clean_only or "-fault-" not in n}
     actual = {p.name.removesuffix("-receipt.json") for p in folder.glob("*-receipt.json")}
     route_dirs = {p.name for p in folder.iterdir() if p.is_dir() and p.name.startswith(("pod-", "local-"))}
     require(actual == expected, f"matrix missing {sorted(expected-actual)}, extra {sorted(actual-expected)}")
     require(route_dirs == expected, "incomplete or extra route directories")
-    rows, versions, hardware = [], set(), {}
+    rows, versions, hardware, loaders = [], set(), {}, {}
     if wave != "wave0":
         for pod in wave_pods(wave):
             dep = read(folder / (pod + "-deployment.json"))
@@ -391,6 +393,7 @@ def collect(folder, wave, run):
             if wave in ("wave3", "wave4", "drill"):
                 from deployment import verify_inventory
                 verify_inventory(dep, dep["parameters"])
+                loaders[pod] = dep["sourceVm"]["vmId"]
             inventory = dep["disks"]
             if any(not d.get("sizeGiB") or not d.get("mbps") or not d.get("iops") for d in inventory):
                 observed = read(folder / (pod + "-inventory.json"))
@@ -416,6 +419,8 @@ def collect(folder, wave, run):
         require(rec.pop("receiptSHA256") == checksum(rec), "receipt checksum " + name)
         require(rec["routeId"] == name, "wrong filename")
         rows.append(validate(folder / name, run, wave, rec))
+        if rec.get("faultDriver") == "azure-v1" and rec["scenario"].endswith("F4"):
+            require(read(folder/name/"F4-request.json")["vmId"] == loaders[rec["pod"]], "wrong reboot VM")
         if wave != "wave0":
             rows[-1]["hardware"] = hardware[rec["pod"]]
         require(wave == "wave0" or rows[-1]["metrics"], "missing Azure telemetry")
@@ -474,6 +479,13 @@ def markdown(summary):
           "Durations in ms, median [min, max].", "",
           "|Route|Target execution|Load or resume|Verify|Peak RSS (bytes)|", "|---|---|---:|---:|---:|"]
     groups = {g[0]["routeId"]: g for g in zip(*summary["trials"])}
+    coverage = summary["coverage"]
+    md.insert(2, f"Validated {coverage['validated']} routes per trial. "
+                 f"Timing distributions cover {coverage['clean']} clean and "
+                 f"{coverage['recovered']} recovery routes. "
+                 f"{coverage['recoveryOnly']} reboot routes are reported separately.\n")
+    if summary["scope"] == "clean-only":
+        md.insert(2, "**Clean routes only. Recovery was not evaluated.**\\n")
     for row in summary["distributions"]:
         group = groups[row["routeId"]]
         times = row["stageMs"]
@@ -536,6 +548,7 @@ def main():
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--output-json", type=Path)
     parser.add_argument("--output-md", type=Path)
+    parser.add_argument("--clean-only", action="store_true", help="Require exactly the clean subset for diagnostics")
     parser.add_argument("--performance", action="store_true",
                         help="Require solo targets, platform telemetry, the 2 GiB budget and repeated trials")
     parser.add_argument("--compare-run", action="append", default=[])
@@ -547,11 +560,12 @@ def main():
         require(m["rootSha256"] == ROOTS[m["plan"]["phase"]]["fixture"], "fixture hash")
     runs = [args.run_id] + args.compare_run
     require(len(set(runs)) == len(runs), "duplicate trial")
+    require(not args.clean_only or args.wave != "drill", "a drill must include both chains")
     trials = []
     for i, run in enumerate(runs):
         identity(run, args.wave, "")
         folder = args.results_dir if i == 0 and args.results_dir else root / run / args.wave
-        trials.append(collect(folder, args.wave, run))
+        trials.append(collect(folder, args.wave, run, args.clean_only))
     if args.performance:
         require(args.wave != "drill", "rehearsals are excluded from performance comparisons")
         require(len(trials) >= 2, "performance comparisons need repeated independent runs")
@@ -562,18 +576,25 @@ def main():
                         and max(row["peakRSSBytes"], metric["loaderPeakBytes"]) < 2**31,
                         "missing telemetry or memory budget exceeded")
     summary = dict(performanceChecked=args.performance, wave=args.wave, runIds=runs, trials=trials,
-                   status="PASS", distributions=[], recoveryOnly=[])
+                   status="PASS", distributions=[], recoveryOnly=[],
+                   scope="clean-only" if args.clean_only else "full")
     for group in zip(*trials):
         result = trial_summary(group, args.performance)
         if "F4" in result["stageMs"]:
             observations = []
             for row in group:
                 trace = row["activity"].get("F4", {})
+                if args.performance:
+                    require(row.get("rebootGapMs") and row["rebootGapMs"] > 0 and
+                            row["stageMs"]["F4"] >= row["rebootGapMs"], "missing reboot sampling window")
                 observations.append(dict(startNs=trace.get("startNs"), endNs=trace.get("endNs"),
                                          gapMs=row.get("rebootGapMs"), resumeMs=row["stageMs"]["resume"]))
             summary["recoveryOnly"].append(dict(routeId=result["routeId"], reason="F4", observations=observations))
         else:
             summary["distributions"].append(result)
+    recovered = sum("-fault-" in x["routeId"] for x in summary["distributions"])
+    summary["coverage"] = dict(validated=len(trials[0]), clean=len(summary["distributions"])-recovered,
+                               recovered=recovered, recoveryOnly=len(summary["recoveryOnly"]))
     md = markdown(summary)
     summary["summarySHA256"] = checksum(summary)
     if args.output_json:

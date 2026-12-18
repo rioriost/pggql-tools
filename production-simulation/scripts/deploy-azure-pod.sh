@@ -91,7 +91,11 @@ done
 start_run cloud
 [[ "$WAVE" =~ ^(wave[1-4]|drill)$ ]] || die "Invalid wave"
 if [ -z "$RG_NAME" ]; then
-    RG_NAME="$(pod_resource_group "$POD")"
+    if [ "$WAVE" = drill ]; then
+        RG_NAME="rg-pggql-$PRODSIM_RUN_ID-pod-b"
+    else
+        RG_NAME="$(pod_resource_group "$POD")"
+    fi
 fi
 if [ -z "$LOCATION" ]; then
     LOCATION="$(pod_location "$POD")"

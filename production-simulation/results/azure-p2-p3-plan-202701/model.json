@@ -1,0 +1,259 @@
+{
+  "retailUSD": {
+    "japaneast": {
+      "Standard_E16bds_v5": 1.624,
+      "Standard_E32bds_v5": 3.248,
+      "Standard_E16bs_v5": 1.448,
+      "Standard_E16ds_v5": 1.392,
+      "Premium LRS Provisioned Throughput (MBps)": 6.6e-05,
+      "P6 LRS Disk": 11.7399,
+      "Premium LRS Provisioned IOPS": 8e-06,
+      "Premium LRS Provisioned Capacity": 0.000132,
+      "Standard IPv4 Static Public IP": 0.005,
+      "Standard Gateway": 0.29
+    },
+    "eastus2": {
+      "Standard_E16bds_v5": 1.336,
+      "Standard_E16ds_v5": 1.152,
+      "Standard_E32bds_v5": 2.672,
+      "Standard_E16bs_v5": 1.192,
+      "Premium LRS Provisioned Capacity": 0.00011,
+      "Premium LRS Provisioned IOPS": 7e-06,
+      "P6 LRS Disk": 9.2801,
+      "Premium LRS Provisioned Throughput (MBps)": 5.5e-05,
+      "Standard IPv4 Static Public IP": 0.005,
+      "Standard Gateway": 0.29
+    },
+    "westus2": {
+      "Standard_E16ds_v5": 1.152,
+      "Standard_E32bds_v5": 2.672,
+      "Standard_E16bs_v5": 1.192,
+      "Standard_E16bds_v5": 1.336,
+      "Premium LRS Provisioned Throughput (MBps)": 5.5e-05,
+      "Premium LRS Provisioned Capacity": 0.00011,
+      "P6 LRS Disk": 9.2801,
+      "Premium LRS Provisioned IOPS": 7e-06,
+      "Standard IPv4 Static Public IP": 0.005,
+      "Standard Gateway": 0.29,
+      "Data Stored": 0.25,
+      "100 RU/s": 0.008
+    }
+  },
+  "soloMean": [
+    {
+      "region": "japaneast",
+      "sources": [
+        "csv",
+        "neo4j44",
+        "neo4j526"
+      ],
+      "cases": 12,
+      "fixture_s": 3.7984999999999998,
+      "seed_s": 86.197,
+      "route_s": 2704.7613816000003,
+      "writeTotal_s": 1215.7974812,
+      "verify_s": 976.19198695,
+      "range_s": 432.8418302,
+      "readRU": 0.0,
+      "total_s": 2794.7568816000003,
+      "p2": [
+        2,
+        1,
+        2,
+        1
+      ],
+      "p3": [
+        3,
+        3,
+        3,
+        3
+      ]
+    },
+    {
+      "region": "eastus2",
+      "sources": [
+        "age",
+        "postgres"
+      ],
+      "cases": 8,
+      "fixture_s": 3.8205,
+      "seed_s": 36.4725,
+      "route_s": 1561.5189671,
+      "writeTotal_s": 760.50742405,
+      "verify_s": 528.3696935,
+      "range_s": 264.6187304,
+      "readRU": 0.0,
+      "total_s": 1601.8119671,
+      "p2": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "p3": [
+        2,
+        2,
+        2,
+        2
+      ]
+    },
+    {
+      "region": "westus2",
+      "sources": [
+        "cosmos",
+        "gremlin"
+      ],
+      "cases": 8,
+      "fixture_s": 3.7505,
+      "seed_s": 1168.783,
+      "route_s": 1920.63994095,
+      "writeTotal_s": 854.3507961,
+      "verify_s": 748.962116,
+      "range_s": 309.80696075000003,
+      "readRU": 2842184.2,
+      "total_s": 3093.1734409500004,
+      "p2": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "p3": [
+        2,
+        2,
+        2,
+        2
+      ]
+    }
+  ],
+  "scenarios": {
+    "low": [
+      0.85,
+      0.85,
+      0.6,
+      2,
+      10,
+      45,
+      0.7
+    ],
+    "base": [
+      1,
+      1,
+      1,
+      2,
+      10,
+      45,
+      1.1
+    ],
+    "high": [
+      1.25,
+      1.5,
+      1.5,
+      5,
+      30,
+      60,
+      2.0
+    ]
+  },
+  "rates": [
+    {
+      "region": "japaneast",
+      "scale": "p2",
+      "Standard_E16bs_v5": 1.448,
+      "Standard_E16bds_v5": 1.624,
+      "Standard_E16ds_v5": 1.392,
+      "Standard_E32bds_v5": 3.248,
+      "data_gib": 2048,
+      "iops": 20000,
+      "mbps": 750,
+      "data_disk_USDph": 0.44758600000000004,
+      "os_disk_USDph": 0.01608205479452055,
+      "ip_USDph": 0.005,
+      "bastion_USDph": 0.29
+    },
+    {
+      "region": "eastus2",
+      "scale": "p2",
+      "Standard_E16bs_v5": 1.192,
+      "Standard_E16bds_v5": 1.336,
+      "Standard_E16ds_v5": 1.152,
+      "Standard_E32bds_v5": 2.672,
+      "data_gib": 2048,
+      "iops": 20000,
+      "mbps": 750,
+      "data_disk_USDph": 0.378655,
+      "os_disk_USDph": 0.012712465753424657,
+      "ip_USDph": 0.005,
+      "bastion_USDph": 0.29
+    },
+    {
+      "region": "westus2",
+      "scale": "p2",
+      "Standard_E16bs_v5": 1.192,
+      "Standard_E16bds_v5": 1.336,
+      "Standard_E16ds_v5": 1.152,
+      "Standard_E32bds_v5": 2.672,
+      "data_gib": 2048,
+      "iops": 20000,
+      "mbps": 750,
+      "data_disk_USDph": 0.378655,
+      "os_disk_USDph": 0.012712465753424657,
+      "ip_USDph": 0.005,
+      "bastion_USDph": 0.29
+    },
+    {
+      "region": "japaneast",
+      "scale": "p3",
+      "Standard_E16bs_v5": 1.448,
+      "Standard_E16bds_v5": 1.624,
+      "Standard_E16ds_v5": 1.392,
+      "Standard_E32bds_v5": 3.248,
+      "data_gib": 4096,
+      "iops": 40000,
+      "mbps": 1000,
+      "data_disk_USDph": 0.894422,
+      "os_disk_USDph": 0.01608205479452055,
+      "ip_USDph": 0.005,
+      "bastion_USDph": 0.29
+    },
+    {
+      "region": "eastus2",
+      "scale": "p3",
+      "Standard_E16bs_v5": 1.192,
+      "Standard_E16bds_v5": 1.336,
+      "Standard_E16ds_v5": 1.152,
+      "Standard_E32bds_v5": 2.672,
+      "data_gib": 4096,
+      "iops": 40000,
+      "mbps": 1000,
+      "data_disk_USDph": 0.7576849999999999,
+      "os_disk_USDph": 0.012712465753424657,
+      "ip_USDph": 0.005,
+      "bastion_USDph": 0.29
+    },
+    {
+      "region": "westus2",
+      "scale": "p3",
+      "Standard_E16bs_v5": 1.192,
+      "Standard_E16bds_v5": 1.336,
+      "Standard_E16ds_v5": 1.152,
+      "Standard_E32bds_v5": 2.672,
+      "data_gib": 4096,
+      "iops": 40000,
+      "mbps": 1000,
+      "data_disk_USDph": 0.7576849999999999,
+      "os_disk_USDph": 0.012712465753424657,
+      "ip_USDph": 0.005,
+      "bastion_USDph": 0.29
+    }
+  ],
+  "scenarioFields": [
+    "p2_factor",
+    "p3_factor",
+    "cosmos_seed_factor",
+    "F2_or_F3_min",
+    "F4_min",
+    "overhead_min",
+    "two_containers_RU_multiple"
+  ]
+}

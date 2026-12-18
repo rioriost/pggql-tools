@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Run the original matrix once. Only an authorized, pending F4 can start a continuation."""
+from contextlib import closing
+from email.utils import formatdate
+from http.client import HTTPConnection, HTTPSConnection, HTTPException
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import azure_fault
 from evidence import file_sha, identity, matrix, read, require, save
@@ -58,6 +62,32 @@ def pending_job(folder, arm, dep, vm, current):
     return rec
 
 
+def cosmos_ready(cosmos):
+    """Check the deployed containers with the loader identity. Never follow redirects."""
+    host = urlsplit(cosmos["endpoint"]).hostname
+    require(host == cosmos["accountName"] + ".documents.azure.com", "unexpected Cosmos endpoint")
+    try:
+        with closing(HTTPConnection("169.254.169.254", timeout=5)) as imds:
+            imds.request("GET", "/metadata/identity/oauth2/token?api-version=2018-02-01"
+                         "&resource=https%3A%2F%2Fcosmos.azure.com", headers={"Metadata": "true"})
+            response = imds.getresponse()
+            if response.status != 200:
+                return False
+            token = json.loads(response.read())["access_token"]
+        headers = {"Authorization": quote("type=aad&ver=1.0&sig=" + token, safe=""),
+                   "x-ms-date": formatdate(usegmt=True), "x-ms-version": "2018-12-31"}
+        for key in ("verticesContainer", "gremlinContainer"):
+            path = "/dbs/{}/colls/{}".format(quote(cosmos["databaseName"], safe=""), quote(cosmos[key], safe=""))
+            with closing(HTTPSConnection(host, timeout=10)) as conn:
+                conn.request("GET", path, headers=headers)
+                response = conn.getresponse()
+                if response.status != 200 or json.loads(response.read())["id"] != cosmos[key]:
+                    return False
+    except (OSError, HTTPException, ValueError, KeyError):
+        return False
+    return True
+
+
 def ready(dep):
     probes = [["pg_isready", "-h", dep[k]["privateIp"], "-U", "postgres"]
               for k in ("targetPg18Vm", "targetPg19Vm")]
@@ -67,10 +97,11 @@ def ready(dep):
     if dep["pod"] == "pod-a":
         probes.extend(["docker", "exec", name, "cypher-shell", "-u", "neo4j", "-p", "password", "RETURN 1;"]
                       for name in ("sim-neo4j44", "sim-neo4j526"))
-    if dep["pod"] == "pod-c":
-        host = urlsplit(dep["cosmos"]["endpoint"]).hostname
-        probes.append(["curl", "--silent", "--max-time", "10", "-o", "/dev/null", "https://" + host])
     deadline = time.monotonic() + 600
+    if dep["pod"] == "pod-c":
+        while not cosmos_ready(dep["cosmos"]):
+            require(time.monotonic() < deadline, "Cosmos readiness timed out")
+            time.sleep(5)
     for probe in probes:
         while True:
             try:
@@ -97,8 +128,8 @@ Wants=network-online.target
 RequiresMountsFor=/data
 ConditionPathIsMountPoint=/data
 [Service]
-Type=oneshot
-TimeoutStartSec=infinity
+# Allow the boot target to finish while a long recovery runs.
+Type=exec
 UMask=0077
 ExecStart=/usr/bin/python3 {Path(__file__).resolve()} run
 StandardOutput=append:{SITE}/matrix.log

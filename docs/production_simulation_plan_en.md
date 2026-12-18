@@ -75,19 +75,14 @@ Before provisioning large Azure waves, three components are implemented and unit
 
 ## 3. Multi-Region Parallel Pod Topology Within Subscription Quotas
 
-Live quota inspection on subscription `MCAPS-Hybrid-REQ-51508-2023-rifujita` confirms **101 Regional vCPUs in `japaneast`**, **100 Regional vCPUs in `eastus2`**, and **100 Regional vCPUs in `westus2`** (`0` currently in use). To maximize parallelism without hitting per-region vCPU caps, three independent **Regional Execution Pods** run simultaneously:
+The [January 2027 P2 and P3 plan](../production-simulation/results/azure-p2-p3-plan-202701/README.ja.md) assumes three concurrent pods with one shared source/loader VM and two dedicated targets per pod. Each region needs 48 vCPUs across three `Standard_E16bs_v5` VMs with 128 GiB each. Pod A in Japan East handles CSV and both Neo4j versions (12 cases). Pod B in East US 2 handles PostgreSQL and AGE (8). Pod C in West US 2 handles the two Cosmos layouts (8), each with a separate 100,000 RU/s autoscale maximum.
 
-- **Pod A (`japaneast`, `rg-pggql-sim-pod-a-jpe`, up to 80 / 101 vCPUs)**:
-  - Sources: `csv`, `neo4j44` (Neo4j `4.4.48` VM), `neo4j526` (Neo4j `5.26.30` VM)
-  - Targets: Dedicated `pg18` VM + Dedicated `pg19` VM
-- **Pod B (`eastus2`, `rg-pggql-sim-pod-b-eus2`, up to 80 / 100 vCPUs)**:
-  - Sources: `postgres` (PostgreSQL 18 Relational VM), `age` (PostgreSQL 18 + Apache AGE 1.7 VM)
-  - Targets: Dedicated `pg18` VM + Dedicated `pg19` VM
-- **Pod C (`westus2`, `rg-pggql-sim-pod-c-wus2`, up to 48 / 100 vCPUs + Azure Cosmos DB)**:
-  - Sources: `cosmos` (Cosmos DB NoSQL `explicit_<phase>`) and `gremlin` (Cosmos DB Gremlin backing docs `gremlin_<phase>`)
-  - Targets: Dedicated `pg18` VM + Dedicated `pg19` VM
+|Wave|Premium SSD v2 per VM|IOPS|MB/s|Projected hours per run|USD per run|
+|---|---:|---:|---:|---:|---:|
+|P2|2 TiB|20,000|750|9.58|312.45|
+|P3|4 TiB|40,000|1,000|87.14|2,944.94|
 
----
+Use 10,000 rows and four workers for the baseline. Recheck the P3 budget and disk sizes after P2. Verify all 28 cases. Report the observation gap and resume duration separately on F4 routes, leaving 25 performance comparisons for P2 and 21 for P3. The dedicated P0 recovery drill stays outside the 126-case matrix.
 
 ### 3.1 One target at a time on each shared loader
 

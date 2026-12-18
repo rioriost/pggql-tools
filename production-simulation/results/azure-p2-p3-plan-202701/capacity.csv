@@ -1,0 +1,16 @@
+region,sku,vCPU,RAM_GiB,uncached_IOPS,uncached_MBps,controllers,zone1,regional_used,regional_quota,family,family_used,family_quota
+japaneast,Standard_E16bds_v5,16,128,48400,1370.0,"SCSI,NVMe",True,0,101,standardEBDSv5Family,0,100
+japaneast,Standard_E16bs_v5,16,128,48400,1370.0,"SCSI,NVMe",True,0,101,standardEBSv5Family,0,100
+japaneast,Standard_E16ds_v5,16,128,25600,600.0,,True,0,101,standardEDSv5Family,0,100
+japaneast,Standard_E32bds_v5,32,256,96800,2740.0,"SCSI,NVMe",True,0,101,standardEBDSv5Family,0,100
+japaneast,Standard_E32ds_v5,32,256,51200,865.0,,True,0,101,standardEDSv5Family,0,100
+eastus2,Standard_E16bds_v5,16,128,48400,1370.0,"SCSI,NVMe",True,0,100,standardEBDSv5Family,0,100
+eastus2,Standard_E16bs_v5,16,128,48400,1370.0,"SCSI,NVMe",True,0,100,standardEBSv5Family,0,100
+eastus2,Standard_E16ds_v5,16,128,25600,600.0,,True,0,100,standardEDSv5Family,0,100
+eastus2,Standard_E32bds_v5,32,256,96800,2740.0,"SCSI,NVMe",True,0,100,standardEBDSv5Family,0,100
+eastus2,Standard_E32ds_v5,32,256,51200,865.0,,True,0,100,standardEDSv5Family,0,100
+westus2,Standard_E16bds_v5,16,128,48400,1370.0,"SCSI,NVMe",True,0,100,standardEBDSv5Family,0,100
+westus2,Standard_E16bs_v5,16,128,48400,1370.0,"SCSI,NVMe",True,0,100,standardEBSv5Family,0,100
+westus2,Standard_E16ds_v5,16,128,25600,600.0,,True,0,100,standardEDSv5Family,0,100
+westus2,Standard_E32bds_v5,32,256,96800,2740.0,"SCSI,NVMe",True,0,100,standardEBDSv5Family,0,100
+westus2,Standard_E32ds_v5,32,256,51200,865.0,,True,0,100,standardEDSv5Family,0,100

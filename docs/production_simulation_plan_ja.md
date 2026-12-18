@@ -78,70 +78,22 @@ Azure 上で P1〜P3（560万〜5億6,000万レコード）を実行する前に
 
 ## 3. Azure サブスクリプションクォータとマルチリージョン並列実行アーキテクチャ
 
-### 3.1 サブスクリプション実測クォータ（`MCAPS-Hybrid-REQ-51508-2023-rifujita`）
+[2027年1月以降のP2・P3見積もり](../production-simulation/results/azure-p2-p3-plan-202701/README.ja.md)は、1地域あたり移行元兼ローダー1台、PG18とPG19の移行先各1台を想定する。各VMは `Standard_E16bs_v5`（16 vCPU、128 GiB）。3地域で9台、各地域48 vCPUを使う。ポッド間は並列、各ポッド内では移行先を順番に処理する。
 
-事前確認済みの Azure Compute クォータは以下の通り：
-- **`japaneast`**: リージョン総 vCPU 上限 **101 vCPU**（現在使用量 0）、各 VM ファミリ（`DSv5`, `DDSv5`, `ESv5`, `EDSv5`, `EBDSv5`, `DADSv5`, `EADSv5`）上限 **100 vCPU**
-- **`eastus2`**: リージョン総 vCPU 上限 **100 vCPU**（現在使用量 0）
-- **`westus2`**: リージョン総 vCPU 上限 **100 vCPU**（現在使用量 0）
+|ポッド|地域|移行元|1回の件数|
+|---|---|---|---:|
+|A|Japan East|CSV、Neo4j 4.4、5.26|12|
+|B|East US 2|PostgreSQL、AGE|8|
+|C|West US 2|Cosmos DB NoSQL、Gremlin格納形式|8|
 
-### 3.2 3リージョン並列実行ポッド（Regional Execution Pods）
+小規模試験の構成と実測値は[tiny・P0](../production-simulation/results/azure-20261217/README.ja.md)と[P1全件](../production-simulation/results/azure-p1-solo-20261218/README.ja.md)に記載した。P1は各VMが `Standard_E8ds_v5`、512 GiB、10,000 IOPS、500 MB/s、各コンテナの上限は60,000 RU/sだった。
 
-1リージョンあたりの 100 vCPU 上限を守りつつ最大並列度を得るため、ソースファミリー別に **3つの Azure リージョン（`japaneast`, `eastus2`, `westus2`）へ独立した検証ポッドを並列展開**する。各ポッドは閉域 VNet 内で完結し、リージョン間のデータ転送（クロスリージョン転送料・遅延）を一切発生させない。
+|規模|各VMのPremium SSD v2|IOPS|MB/s|1回の時間と概算費用|
+|---|---:|---:|---:|---:|
+|P2|2 TiB|20,000|750|9.58時間、312.45 USD|
+|P3|4 TiB|40,000|1,000|87.14時間、2,944.94 USD|
 
-```text
-+-----------------------------------------------------------------------------------+
-| Pod A: japaneast (最大 96 vCPU / 101 vCPU 枠)                                     |
-|   担当ソース: neo4j44, neo4j526, csv                                              |
-|   - Loader / CSV Generator VM (Standard_D16ds_v5: 16 vCPU, 64 GiB RAM)            |
-|   - Neo4j 4.4.48 Source VM    (Standard_E16bds_v5: 16 vCPU, 128 GiB RAM, SSD v2)  |
-|   - Neo4j 5.26.30 Source VM   (Standard_E16bds_v5: 16 vCPU, 128 GiB RAM, SSD v2)  |
-|   - Target PG18 + pggql VM    (Standard_E16ds_v5: 16 vCPU, 128 GiB RAM, SSD v2)   |
-|   - Target PG19 + pggql VM    (Standard_E16ds_v5: 16 vCPU, 128 GiB RAM, SSD v2)   |
-|   合計: 80 vCPU (クォータ 101 vCPU 以内で余裕をもって同時稼働)                     |
-+-----------------------------------------------------------------------------------+
-| Pod B: eastus2 (最大 80 vCPU / 100 vCPU 枠)                                       |
-|   担当ソース: postgres (PG18 リレーショナル), age (PG18 + Apache AGE 1.7)         |
-|   - Loader / Verifier VM      (Standard_D16ds_v5: 16 vCPU, 64 GiB RAM)            |
-|   - PG18 Relational Source VM (Standard_E16ds_v5: 16 vCPU, 128 GiB RAM, SSD v2)   |
-|   - PG18 + AGE 1.7 Source VM  (Standard_E16ds_v5: 16 vCPU, 128 GiB RAM, SSD v2)   |
-|   - Target PG18 + pggql VM    (Standard_E16ds_v5: 16 vCPU, 128 GiB RAM, SSD v2)   |
-|   - Target PG19 + pggql VM    (Standard_E16ds_v5: 16 vCPU, 128 GiB RAM, SSD v2)   |
-|   合計: 80 vCPU (クォータ 100 vCPU 以内)                                           |
-+-----------------------------------------------------------------------------------+
-| Pod C: westus2 (最大 48 vCPU / 100 vCPU 枠 + Azure Cosmos DB)                     |
-|   担当ソース: cosmos (NoSQL JSON Pointer), gremlin (Gremlin Backing Docs)         |
-|   - Loader / Cosmos Seeder VM (Standard_D16ds_v5: 16 vCPU, 64 GiB RAM)            |
-|   - Azure Cosmos DB Account   (NoSQL API, Autoscale / High-RU Partitioned)        |
-|     - Database: pggql_sim -> Containers: explicit_<phase>, gremlin_<phase>        |
-|   - Target PG18 + pggql VM    (Standard_E16ds_v5: 16 vCPU, 128 GiB RAM, SSD v2)   |
-|   - Target PG19 + pggql VM    (Standard_E16ds_v5: 16 vCPU, 128 GiB RAM, SSD v2)   |
-|   合計: 48 vCPU + Cosmos DB PaaS (クォータ 100 vCPU 以内)                          |
-+-----------------------------------------------------------------------------------+
-```
-
-### 3.3 フェーズ別の VM / ディスク / Cosmos DB サイジング
-
-コストとプロビジョニング時間を最小化するため、フェーズの規模に合わせて VM SKU とディスク容量を段階的にスケールさせる。
-
-| フェーズ | レコード数 | Pod A/B/C 構成・VM SKU | データディスク (Premium SSD v2) | Cosmos DB 構成 (Pod C) |
-| --- | ---: | --- | --- | --- |
-| **`tiny` & `P0`** | `560` / `458,000` | Pod 統合可（`japaneast` 単一 VM 群でも実行可）：Loader `Standard_D8ds_v5` (8 vCPU)、Source VM `Standard_D8ds_v5` (8 vCPU)、Target PG18/PG19 VM `Standard_D8ds_v5` (8 vCPU) | 256 GiB (`3,000` IOPS / `250` MB/s) | Serverless または Autoscale `4,000`〜`10,000` RU/s |
-| **`P1` (1%)** | `5,600,000` | 3 Pod 並列：Loader `Standard_D8ds_v5` (8 vCPU)、Source `Standard_E8ds_v5` (8 vCPU, 64 GiB)、Target PG18/PG19 `Standard_E8ds_v5` (8 vCPU, 64 GiB) | 512 GiB (`10,000` IOPS / `500` MB/s) | Autoscale / Provisioned `60,000` RU/s |
-| **`P2` (10%)** | `56,000,000` | 3 Pod 並列：Loader `Standard_D16ds_v5` (16 vCPU, 64 GiB)、Source `Standard_E16bds_v5` (16 vCPU, 128 GiB)、Target PG18/PG19 `Standard_E16ds_v5` (16 vCPU, 128 GiB) | 2 TiB (`20,000` IOPS / `750` MB/s) | Partitioned Container `100,000` RU/s（投入完了後・検証完了後に即削除） |
-| **`P3` (100%)** | `560,000,000` | 3 Pod 並列：Loader `Standard_D16ds_v5` (16 vCPU, 64 GiB)、Source `Standard_E16bds_v5` (16 vCPU, 128 GiB)、Target PG18/PG19 `Standard_E16ds_v5` (16 vCPU, 128 GiB) | 4 TiB (`40,000` IOPS / `1,000` MB/s) | 高スループット分散パーティション構成（注：下記 3.4 参照） |
-
-### 3.4 Cosmos DB ソース（`cosmos` / `gremlin`）の大規模フェーズ（P2 / P3）における扱い
-
-- **Tiny / P0 / P1 / P2**:
-  - Azure Cosmos DB for NoSQL アカウント上に `explicit_<phase>`（NoSQL JSON Pointer 用）と `gremlin_<phase>`（Gremlin Backing Document 用）の2コンテナを作成し、Loader VM から並列 Bulk 投入した上で、`pg18` と `pg19` の両ターゲット向けの移行で同じ読み取り専用コンテナを順に使用する。
-- **P3（5.6億ドキュメント）**:
-  - 5.6億ドキュメント×2レイアウト（NoSQL + Gremlin = 11.2億ドキュメント）を Cosmos DB に書き込む場合、100,000 RU/s でもシード投入に数時間および高い RU コストを要する（そのため AGEFreighter でも P3 は Neo4j 4.4 / 5.26 のみにスコープを絞っていた）。
-  - 本プランでは、P3 の Cosmos DB レーン（`cosmos` / `gremlin` × `pg18` / `pg19`）について：
-    1. デフォルトではサブスクリプションの Cosmos DB 総 RU クォータ上限内で最大並列 Bulk Seed を行い、`pg18`、`pg19` の順に移行する。
-    2. もし Azure サブスクリプションの Cosmos DB アカウントあたりの RU/s 上限またはストレージクォータ制限に達する場合は、コンテナ単位の段階投入＆即時削除（`explicit_p3` 検証完了→コンテナ削除→`gremlin_p3` 投入・検証）でクォータ内に収める。
-
----
+Pod Cの2コンテナは各最大100,000 RU/s。実行前に割当枠と実効上限を確認する。1万行・4ワーカーを基準とし、P2の初回実測でP3の予算とディスク容量を見直す。各試行の28件を検査し、F4を含む経路は観測空白と再開時間を別に記録する。性能分布はP2が25件、P3が21件。専用のP0復旧予行は126件に含めない。
 
 ## 4. 並列実行ウェーブ（Wave Schedule）と進行フロー
 

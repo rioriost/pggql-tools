@@ -269,7 +269,7 @@ run_remote_resilient() {
     fi
 
     local archived=0
-    local printed_lines=0 missed=0
+    local printed_lines=0 missed=0 inactive=0
     while true; do
         local status_out=""
         status_out="$(ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "
@@ -280,7 +280,10 @@ run_remote_resilient() {
             echo \"__ORCH_META__ lines=\$total\"
             echo \"__ORCH_COUNT__ \$(sudo find '$remote_folder' -maxdepth 1 -name '$POD-*-receipt.json' | wc -l)\"
             state=\$(systemctl show pggql-matrix.service -p ActiveState --value)
-            if [ \"\$state\" = failed ]; then
+            boot_state=\$(systemctl is-system-running 2>/dev/null || true)
+            if [ \"\$boot_state\" = stopping ]; then
+                echo '__ORCH_EXITED_NO_RC__'
+            elif [ \"\$state\" = failed ]; then
                 echo '__ORCH_RC__ 1'
             elif [ \"\$state\" = inactive ] && sudo test -f '$remote_rc'; then
                 echo \"__ORCH_RC__ \$(sudo cat '$remote_rc')\"
@@ -308,7 +311,13 @@ run_remote_resilient() {
             local completed
             completed="$(printf '%s\n' "$status_out" | awk '/^__ORCH_COUNT__ / {print $2}' | tail -1)"
             if [ "${completed:-0}" -gt "$archived" ]; then
-                if collect_pod --partial; then archived="$completed"; else
+                if collect_pod --partial; then
+                    archived="$completed"
+                else
+                    local transfer_rc=$?
+                    if [ "$transfer_rc" = 65 ]; then
+                        die "Archive conflict. Stopped collection. Remote evidence is preserved."
+                    fi
                     log_warn "Partial collection failed. Will retry and require full verification on completion."
                 fi
             fi
@@ -318,8 +327,14 @@ run_remote_resilient() {
                 return "${rc:-1}"
             fi
             if grep -q '^__ORCH_EXITED_NO_RC__' <<< "$status_out"; then
-                log_error "[${POD}] Remote step ${step_tag} exited without status file"
-                return 1
+                # SSH can return before docker and the matrix unit reach their startup jobs.
+                inactive=$((inactive + 1))
+                if [ "$inactive" -ge 12 ]; then
+                    log_error "[${POD}] Remote step ${step_tag} inactive for 12 polls without status"
+                    return 1
+                fi
+            else
+                inactive=0
             fi
         fi
         sleep 15
