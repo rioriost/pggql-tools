@@ -136,6 +136,8 @@ def validate(directory, run, wave, rec):
     require((rec["runId"], rec["wave"], rec["routeId"], rec["jobId"], rec["targetGraph"]) ==
             (run, wave, name, job, graph), "route identity")
     require(rec["format"] in (2, 3, 4) and rec["status"] == "PASS" and rec["cache"] == "disabled", name)
+    if "targetExecution" in rec:
+        require(rec["targetExecution"] in ("solo", "parallel"), "unknown target execution mode")
     require(rec["synchronousCommit"] == "on" and rec["serverVersion"] == int(target[2:]) and rec["extensionVersion"] == "1.0.0", "server")
     spec = ROOTS[scale]
     n, total = spec["nodes"], spec["rows"]
@@ -325,11 +327,24 @@ def validate(directory, run, wave, rec):
             require(metric["requestUnits"] > 0, "missing Cosmos request units")
     written = report("resume" if events else "load")
     return {"routeId": name, "format": rec["format"], "phaseMs": phases, "postgres": pg, "activity": traces,
+            "pod": pod, "startNs": rec["startNs"], "endNs": rec["endNs"],
+            "targetExecution": rec.get("targetExecution"),
             "metrics": metric, "workers": written["writerWorkers"],
             "batchRows": plan["config"]["limits"]["batchRows"], "finalizeMs": written["finalizeMs"],
             "platform": rec["platform"], "binaries": rec["binaries"], "revision": rec["revision"], "targetRootSHA256": d["actualRoot"], "nodes": a["targetNodes"],
             "edges": a["targetEdges"], "stageMs": {x["stage"]: x["durationNs"] / 1e6 for x in rec["stages"]},
             "peakRSSBytes": max(x["peakRSSBytes"] for x in rec["stages"] if x["peakRSSBytes"])}
+
+
+def classify_execution(rows):
+    """Check whole routes on each shared loader, including older receipts without a mode."""
+    for row in rows:
+        overlaps = [other["routeId"] for other in rows
+                    if other is not row and other["pod"] == row["pod"]
+                    and other["startNs"] < row["endNs"] and row["startNs"] < other["endNs"]]
+        row["overlappingRoutes"] = overlaps
+        # A requested diagnostic pair remains diagnostic even if one process started late.
+        row["targetExecution"] = "parallel" if overlaps or row["targetExecution"] == "parallel" else "solo"
 
 
 def collect(folder, wave, run):
@@ -377,6 +392,7 @@ def collect(folder, wave, run):
         require(wave == "wave0" or rows[-1]["metrics"], "missing Azure telemetry")
         versions.add((rec["revision"], rec["binaries"]["cli"], rec["binaries"]["sim"], rec["format"]))
     require(len(versions) == 1, "mixed revisions, binaries or receipt formats")
+    classify_execution(rows)
     return rows
 
 
@@ -389,8 +405,12 @@ def trial_summary(group, performance):
     first = group[0]
     require(all((row["routeId"], row["format"]) == (first["routeId"], first["format"])
                 for row in group), "different routes or receipt formats")
+    require(all(row["targetExecution"] == first["targetExecution"] for row in group),
+            "mixed solo and parallel trials for " + first["routeId"])
     if performance:
         require(first["format"] == 4, "performance comparisons require v4 telemetry")
+        require(first["targetExecution"] == "solo",
+                "performance comparisons require solo targets for " + first["routeId"])
         require(len({(x["revision"], x["platform"], checksum(x["binaries"]), checksum(x.get("hardware")),
                       x["workers"], x["batchRows"]) for x in group}) == 1, "different performance trial conditions")
         settings = set()
@@ -411,7 +431,7 @@ def trial_summary(group, performance):
         for stage, times in row["phaseMs"].items():
             for key, duration in times.items():
                 phases.setdefault(stage, {}).setdefault(key, []).append(duration)
-    return dict(routeId=first["routeId"],
+    return dict(routeId=first["routeId"], targetExecution=first["targetExecution"],
                 stageMs={s: distribution([x["stageMs"][s] for x in group]) for s in first["stageMs"]},
                 phaseMs={s: {k: distribution(v) for k, v in data.items()} for s, data in phases.items()})
 
@@ -423,10 +443,10 @@ def interval(d):
 def markdown(summary):
     md = ["# " + summary["wave"] + " · " + ", ".join(summary["runIds"]), "",
           "Durations in ms, median [min, max].", "",
-          "|Route|Load or resume|Verify|Peak RSS (bytes)|", "|---|---:|---:|---:|"]
+          "|Route|Target execution|Load or resume|Verify|Peak RSS (bytes)|", "|---|---|---:|---:|---:|"]
     for row, group in zip(summary["distributions"], zip(*summary["trials"])):
         times = row["stageMs"]
-        md.append(f"|{row['routeId']}|{interval(times.get('load') or times['resume'])}|"
+        md.append(f"|{row['routeId']}|{row['targetExecution']}|{interval(times.get('load') or times['resume'])}|"
                   f"{interval(times['verify'])}|{max(x['peakRSSBytes'] for x in group)}|")
     if not summary["distributions"][0]["phaseMs"]:
         return md
@@ -477,7 +497,7 @@ def main():
     parser.add_argument("--output-json", type=Path)
     parser.add_argument("--output-md", type=Path)
     parser.add_argument("--performance", action="store_true",
-                        help="Require platform telemetry, the 2 GiB budget and repeated trials")
+                        help="Require solo targets, platform telemetry, the 2 GiB budget and repeated trials")
     parser.add_argument("--compare-run", action="append", default=[])
     args = parser.parse_args()
     require(args.run_id, "provide --run-id or PRODSIM_RUN_ID")

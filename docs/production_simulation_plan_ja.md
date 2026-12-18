@@ -134,18 +134,18 @@ Azure 上で P1〜P3（560万〜5億6,000万レコード）を実行する前に
 ### 3.4 Cosmos DB ソース（`cosmos` / `gremlin`）の大規模フェーズ（P2 / P3）における扱い
 
 - **Tiny / P0 / P1 / P2**:
-  - Azure Cosmos DB for NoSQL アカウント上に `explicit_<phase>`（NoSQL JSON Pointer 用）と `gremlin_<phase>`（Gremlin Backing Document 用）の2コンテナを作成し、Loader VM から並列 Bulk 投入した上で、`pg18` と `pg19` の両ターゲット VM が**同一のイミュータブルな Cosmos コンテナから同時に並列読み取り**を行う（Cosmos DB へのデータ投入コスト・時間を半分に削減）。
+  - Azure Cosmos DB for NoSQL アカウント上に `explicit_<phase>`（NoSQL JSON Pointer 用）と `gremlin_<phase>`（Gremlin Backing Document 用）の2コンテナを作成し、Loader VM から並列 Bulk 投入した上で、`pg18` と `pg19` の両ターゲット向けの移行で同じ読み取り専用コンテナを順に使用する。
 - **P3（5.6億ドキュメント）**:
   - 5.6億ドキュメント×2レイアウト（NoSQL + Gremlin = 11.2億ドキュメント）を Cosmos DB に書き込む場合、100,000 RU/s でもシード投入に数時間および高い RU コストを要する（そのため AGEFreighter でも P3 は Neo4j 4.4 / 5.26 のみにスコープを絞っていた）。
   - 本プランでは、P3 の Cosmos DB レーン（`cosmos` / `gremlin` × `pg18` / `pg19`）について：
-    1. デフォルトではサブスクリプションの Cosmos DB 総 RU クォータ上限内で最大並列 Bulk Seed を行い、`pg18` / `pg19` への並列移行を実施する。
+    1. デフォルトではサブスクリプションの Cosmos DB 総 RU クォータ上限内で最大並列 Bulk Seed を行い、`pg18`、`pg19` の順に移行する。
     2. もし Azure サブスクリプションの Cosmos DB アカウントあたりの RU/s 上限またはストレージクォータ制限に達する場合は、コンテナ単位の段階投入＆即時削除（`explicit_p3` 検証完了→コンテナ削除→`gremlin_p3` 投入・検証）でクォータ内に収める。
 
 ---
 
 ## 4. 並列実行ウェーブ（Wave Schedule）と進行フロー
 
-全70ルート（126ケース）を以下の **5つの並列ウェーブ（Wave 0 〜 Wave 4）** で段階的かつ並列に実行する。各ウェーブで全ルートが並列に走り、ゲート通過後に次ウェーブへ進む。
+ローカルの Wave 0 を終えてから、Azure の全70ルート（126ケース）を Wave 1〜4 で段階的に実行する。独立したポッドは並列に動かし、同じポッド内では移行先を1つずつ検証する。各ウェーブの合格後に次へ進む。
 
 ```text
 [Phase 0: ローカル準備 (3サブエージェント並列)]
@@ -155,41 +155,41 @@ Azure 上で P1〜P3（560万〜5億6,000万レコード）を実行する前に
        │
        ▼
 [Wave 1: tiny + P0 統合並列検証 (14ルート tiny + 14ルート P0 = 42ケース)]
-  ├─ Pod A (japaneast): csv, neo4j44, neo4j526  ──► Target PG18 & PG19 (並列)
-  ├─ Pod B (eastus2)  : postgres, age           ──► Target PG18 & PG19 (並列)
-  └─ Pod C (westus2)  : cosmos, gremlin         ──► Target PG18 & PG19 (並列)
+  ├─ Pod A (japaneast): csv, neo4j44, neo4j526  ──► Target PG18 → PG19
+  ├─ Pod B (eastus2)  : postgres, age           ──► Target PG18 → PG19
+  └─ Pod C (westus2)  : cosmos, gremlin         ──► Target PG18 → PG19
        │  (全42ケース PASS & Range Digest 一致確認)
        ▼
 [Wave 2: P1 (560万レコード / 1% スケール) 並列検証 (14ルート × Clean/Resume = 28ケース)]
-  ├─ Pod A (japaneast): csv, neo4j44, neo4j526  ──► Target PG18 & PG19 (並列)
-  ├─ Pod B (eastus2)  : postgres, age           ──► Target PG18 & PG19 (並列)
-  └─ Pod C (westus2)  : cosmos, gremlin         ──► Target PG18 & PG19 (並列)
+  ├─ Pod A (japaneast): csv, neo4j44, neo4j526  ──► Target PG18 → PG19
+  ├─ Pod B (eastus2)  : postgres, age           ──► Target PG18 → PG19
+  └─ Pod C (westus2)  : cosmos, gremlin         ──► Target PG18 → PG19
        │  (全28ケース PASS、64リーフ Range Digest 一致、P2 係数確認)
        ▼
 [Wave 3: P2 (5,600万レコード / 10% スケール) 並列検証 (14ルート × Clean/4種障害 = 28ケース)]
-  ├─ Pod A (japaneast): csv, neo4j44, neo4j526  ──► Target PG18 & PG19 (Clean + F1..F4 障害復旧)
-  ├─ Pod B (eastus2)  : postgres, age           ──► Target PG18 & PG19 (Clean + F1..F4 障害復旧)
-  └─ Pod C (westus2)  : cosmos, gremlin         ──► Target PG18 & PG19 (Clean + F1..F4 障害復旧)
+  ├─ Pod A (japaneast): csv, neo4j44, neo4j526  ──► Target PG18 → PG19 (Clean + F1..F4 障害復旧)
+  ├─ Pod B (eastus2)  : postgres, age           ──► Target PG18 → PG19 (Clean + F1..F4 障害復旧)
+  └─ Pod C (westus2)  : cosmos, gremlin         ──► Target PG18 → PG19 (Clean + F1..F4 障害復旧)
        │  (全28ケース PASS、561リーフ Range Digest 一致)
        ▼
 [Wave 4: P3 (5.6億レコード / 100% フルスケール) 並列検証 (14ルート × Clean/連続2障害 = 28ケース)]
-  ├─ Pod A (japaneast): csv, neo4j44, neo4j526  ──► Target PG18 & PG19 (Clean + Chained 2-Fault)
-  ├─ Pod B (eastus2)  : postgres, age           ──► Target PG18 & PG19 (Clean + Chained 2-Fault)
-  └─ Pod C (westus2)  : cosmos, gremlin         ──► Target PG18 & PG19 (Clean + Chained 2-Fault)
+  ├─ Pod A (japaneast): csv, neo4j44, neo4j526  ──► Target PG18 → PG19 (Clean + Chained 2-Fault)
+  ├─ Pod B (eastus2)  : postgres, age           ──► Target PG18 → PG19 (Clean + Chained 2-Fault)
+  └─ Pod C (westus2)  : cosmos, gremlin         ──► Target PG18 → PG19 (Clean + Chained 2-Fault)
        │
        ▼
 [Teardown & Evidence Finalization: 全 Azure リソース削除 + 404 監査 + レポート確定]
 ```
 
-### 4.1 各ポッド内の並列実行パイプライン（Target PG18 / PG19 の同時実行）
+### 4.1 同じポッドではPG18とPG19を単独実行する
 
-各ポッドには **Target PG18 VM** と **Target PG19 VM** が独立して存在し、各ソースデータセットは生成・シード完了後に **読み取り専用（Immutable）** となる。したがって、1つのソースに対して **PG18 向け移行と PG19 向け移行を完全に同時並列（2並列）で実行**できる。
+移行先のVMが別々でも、同じポッドの両ジョブは移行元VMのCPUとディスクを共有する。[Neo4j 5.26のP1再検証](../production-simulation/results/azure-neo4j526-zstd-20261218/README.ja.md)では、単独実行にするとロードが同時実行よりPG18で平均29.76秒、PG19で28.61秒短くなった。差の約99%はグラフの最終処理より前に生じた。
 
-| ポッド | ステップ 1（データ生成・シード並列化） | ステップ 2（ターゲット PG18 / PG19 同時並列移行・検証） |
-| --- | --- | --- |
-| **Pod A (`japaneast`)** | Loader VM で `fixturegen` を実行し、同時に `neo4j44` VM と `neo4j526` VM へ `neo4j-admin database import` で並列バルクインポート＋インデックス構築 | ① `csv -> pg18` ‖ `csv -> pg19`<br>② `neo4j44 -> pg18` ‖ `neo4j44 -> pg19`<br>③ `neo4j526 -> pg18` ‖ `neo4j526 -> pg19` |
-| **Pod B (`eastus2`)** | Loader VM で `fixturegen` を実行し、`postgres` Source VM（`COPY`）と `age` Source VM（AGE バルクロード）へ同時並列シード | ① `postgres -> pg18` ‖ `postgres -> pg19`<br>② `age -> pg18` ‖ `age -> pg19` |
-| **Pod C (`westus2`)** | Loader VM で `fixturegen` を実行し、Cosmos DB の `explicit_<phase>` と `gremlin_<phase>` コンテナへ並列ワーカーで Bulk Seed | ① `cosmos -> pg18` ‖ `cosmos -> pg19`<br>② `gremlin -> pg18` ‖ `gremlin -> pg19` |
+1. ソースごとに一度だけデータを投入し、両PGの試験が終わるまで内容を固定する。
+2. 通常移行はPG18で公開後の全件照合まで終えてからPG19を開始する。
+3. P0〜P3では次に障害復旧試験をPG18、PG19の順で実行する。各移行内のワーカー数は維持する。
+
+[実行スクリプトの標準設定](../production-simulation/README.md#target-scheduling)で上記の順序になる。競合の診断には別の実行IDを使い、`--parallel-targets` を指定する。この場合もP2・P3の障害復旧試験は単独で実行する。性能比較の `--performance` は、同時実行を指定した経路や同じポッド内で実行時間が重なった経路を除外し、該当する試行があれば比較を不成立とする。
 
 ---
 

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Run clean PG18/PG19 lanes in parallel, then separate fault attempts.
-# Each attempt must produce fresh, validated v2 evidence.
+# Share the seeded source, but give each target exclusive use of the loader by default.
 
 set -euo pipefail
 
@@ -28,7 +27,8 @@ Options:
   --cosmos-endpoint <url>                 Source Cosmos DB endpoint URL
   --cosmos-database <name>                Source Cosmos DB database name (default: supplychain)
   --skip-fault                            Only clean routes (incomplete wave)
-  --batch-rows <int>                      Batch size for migration (default: 5000)
+  --parallel-targets                      Diagnostic only: overlap clean routes and P0/P1 F1 pairs
+  --batch-rows <int>                      Batch size for migration (default based on wave)
 EOF
 }
 
@@ -49,6 +49,7 @@ COSMOS_ENDPOINT="${PGGQL_COSMOS_ENDPOINT:-}"
 COSMOS_DATABASE="${PGGQL_COSMOS_DATABASE:-sim_cosmos_db}"
 BATCH_ROWS=""
 SKIP_FAULT=false
+PARALLEL_TARGETS=false
 CONTINUE_REBOOT=false
 
 while [ "$#" -gt 0 ]; do
@@ -68,6 +69,7 @@ while [ "$#" -gt 0 ]; do
         --cosmos-database) COSMOS_DATABASE="$2"; shift 2 ;;
         --continue-reboot) CONTINUE_REBOOT=true; shift ;;
         --skip-fault) SKIP_FAULT=true; shift ;;
+        --parallel-targets) PARALLEL_TARGETS=true; shift ;;
         --batch-rows) BATCH_ROWS="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) die "Unknown argument: $1" ;;
@@ -127,6 +129,23 @@ execute_single_target_lane() (
         --target "$3" --fixture "$FIXTURE_DIR" --batch "$BATCH_ROWS" "${@:5}"
 )
 
+run_pair() {
+    local pg18 pg19 failed=false
+    # F2–F4 can disrupt the shared source or loader. Always isolate P2/P3 recovery.
+    if [[ "$PARALLEL_TARGETS" != true || ( "${1:-}" == --scenario && "$NORM_SCALE" == p[23] ) ]]; then
+        execute_single_target_lane "$NORM_SCALE" "$src" pg18 "$PG18_DSN" "$@"
+        execute_single_target_lane "$NORM_SCALE" "$src" pg19 "$PG19_DSN" "$@"
+        return
+    fi
+    execute_single_target_lane "$NORM_SCALE" "$src" pg18 "$PG18_DSN" --parallel-targets "$@" &
+    pg18=$!
+    execute_single_target_lane "$NORM_SCALE" "$src" pg19 "$PG19_DSN" --parallel-targets "$@" &
+    pg19=$!
+    wait "$pg18" || failed=true
+    wait "$pg19" || failed=true
+    [ "$failed" = false ] || die "Matrix failed for $src, $scale $*"
+}
+
 for scale in "${SCALES[@]}"; do
     NORM_SCALE="$(printf '%s' "$scale" | tr '[:upper:]' '[:lower:]')"
     FIXTURE_DIR="${FIXTURE_ROOT}/${NORM_SCALE}"
@@ -157,24 +176,9 @@ for scale in "${SCALES[@]}"; do
             *) die "Unsupported source $src" ;;
         esac
         export PRODSIM_SEED_MS=$(( $(epoch_ms) - started ))
-        run_pair() {
-            local pg18 pg19 failed=false
-            execute_single_target_lane "$NORM_SCALE" "$src" pg18 "$PG18_DSN" "$@" &
-            pg18=$!
-            execute_single_target_lane "$NORM_SCALE" "$src" pg19 "$PG19_DSN" "$@" &
-            pg19=$!
-            wait "$pg18" || failed=true
-            wait "$pg19" || failed=true
-            [ "$failed" = false ] || die "Matrix failed for $src, $scale $*"
-        }
         run_pair
         if [ "$SKIP_FAULT" != true ] && [ "$NORM_SCALE" != tiny ]; then
-            if [ "$NORM_SCALE" = p0 ] || [ "$NORM_SCALE" = p1 ]; then
-                run_pair --scenario auto
-            else
-                execute_single_target_lane "$NORM_SCALE" "$src" pg18 "$PG18_DSN" --scenario auto
-                execute_single_target_lane "$NORM_SCALE" "$src" pg19 "$PG19_DSN" --scenario auto
-            fi
+            run_pair --scenario auto
         fi
     done
 done

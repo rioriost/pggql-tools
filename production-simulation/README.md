@@ -1,6 +1,6 @@
 # `pggql-tools` Production-Scale Simulation (`tiny` / `P0` / `P1` / `P2` / `P3`)
 
-This directory contains the Azure Infrastructure-as-Code (Bicep) templates and parallel wave orchestration scripts for qualifying `pggql-tools` across all combinations of **5 scales (`tiny`, `P0`, `P1`, `P2`, `P3`) × 7 sources (`csv`, `postgres`, `age`, `neo4j44`, `neo4j526`, `cosmos`, `gremlin`) × 2 targets (`pg18`, `pg19`)**.
+This directory contains the Azure Infrastructure-as-Code (Bicep) templates and wave orchestration scripts for qualifying `pggql-tools` across all combinations of **5 scales (`tiny`, `P0`, `P1`, `P2`, `P3`) × 7 sources (`csv`, `postgres`, `age`, `neo4j44`, `neo4j526`, `cosmos`, `gremlin`) × 2 targets (`pg18`, `pg19`)**.
 
 ---
 
@@ -23,7 +23,7 @@ production-simulation/
     ├── run-wave0-local.sh               # Local Wave 0 E2E smoke + fault-resume validation (tiny fixture)
     ├── deploy-azure-pod.sh              # Provisions a Pod in Azure and writes <pod>-deployment.json
     ├── bootstrap-vm.sh                  # Formats/mounts /data (XFS, noatime) and starts source/target containers
-    ├── run-pod-matrix.sh                # Runs (scale, source, target) routes in parallel across pg18 & pg19
+    ├── run-pod-matrix.sh                # Runs PG18 then PG19 per source and scale
     ├── inject-fault.sh                  # Deterministic fault injection (F1 SIGKILL, F2 source, F3 target, F4 reboot)
     ├── collect-evidence.sh              # Aggregates JSON receipts into SUMMARY.md and verifies RootSHA256 parity
     └── teardown-azure.sh                # Deletes all simulation resource groups, verifies 404/empty, writes receipt
@@ -33,7 +33,7 @@ production-simulation/
 
 ## Regional Pod Architecture (Within 100 vCPU / Region Quota)
 
-| Pod | Resource Group | Azure Region | Assigned Sources | Targets (Parallel) | VM Allocation (48 vCPU / 100 vCPU Cap) |
+| Pod | Resource Group | Azure Region | Assigned Sources | Targets (in order) | VM Allocation (48 vCPU / 100 vCPU Cap) |
 | --- | --- | --- | --- | --- | --- |
 | **`pod-a`** | `rg-pggql-sim-pod-a-jpe` | `japaneast` | `csv`, `neo4j44`, `neo4j526` | `pg18`, `pg19` | `source-vm` (`Standard_E16bds_v5`) + `target-pg18-vm` (`Standard_E16ds_v5`) + `target-pg19-vm` (`Standard_E16ds_v5`) |
 | **`pod-b`** | `rg-pggql-sim-pod-b-eus2` | `eastus2` | `postgres`, `age` | `pg18`, `pg19` | `source-vm` (`Standard_E16ds_v5`) + `target-pg18-vm` (`Standard_E16ds_v5`) + `target-pg19-vm` (`Standard_E16ds_v5`) |
@@ -104,11 +104,19 @@ Each stage with PostgreSQL snapshots also has a hashed `<stage>-activity.jsonl` 
 - **Target database.** Samples include the number of client VACUUM commands waiting on locks and progress on the two mapping tables and the job's node and edge tables. Each entry includes manual or automatic execution, phase, block counts and wait event. The sampler retains no SQL text, connection strings or keys. Compare observations with the CLI phases and the cumulative counts and timestamps in the table snapshots.
 - **Coverage.** Each trial's `activity[stage]` includes `sourceCPU`, sample count, maximum spacing and the number of samples that contained each kind of VACUUM activity. Counts refer to observations. Short operations can finish between probes. A zero here cannot rule out a vacuum. The JSON summary uses `null` for unavailable CPU measurements, such as a non-Linux loader, missing PSI or a counter reset. The Markdown report shows a dash. The extra queries and reads have a cost, so compare runs using the same format.
 
-To compare two complete trials, set `RUN_A` and `RUN_B` to their IDs and choose new output paths.
+#### Target scheduling
+
+For performance measurements, run **one target at a time per pod**. Both targets share the loader and its CPU and disk counters. Independent pods can still run concurrently. Within a pod, seed each source once. Complete the clean PG18 route through the post-publication range digest, then run PG19. For P0 through P3, run the two recovery routes in the same order before moving to the next source. This is the default in both `orchestrate-pod.sh` and `run-pod-matrix.sh`. It leaves the worker count within a migration unchanged.
+
+For a separate contention experiment, pass `--parallel-targets` to either script. This allows concurrent clean routes and P0/P1 F1 pairs. P2/P3 recovery remains sequential because a fault can disrupt the shared source or loader. Use a separate run ID for diagnostics.
+
+New receipts record `targetExecution` as `solo` or `parallel`. The collector checks the complete route intervals in each pod, including recovery and verification, and lists `overlappingRoutes` in the JSON. It infers the schedule of older receipts from their timestamps. A declared parallel pair or an observed overlap makes a route ineligible for `--performance`. The collector also refuses to pool solo and parallel measurements of the same route. This check covers routes in the submitted wave. Keep unrelated jobs off the loader.
+
+To compare two complete solo trials, set `RUN_A` and `RUN_B` to their IDs and choose new output paths.
 
 ```sh
 ./production-simulation/scripts/collect-evidence.sh --wave wave2 \
-  --run-id "$RUN_A" --compare-run "$RUN_B" \
+  --run-id "$RUN_A" --compare-run "$RUN_B" --performance \
   --output-json comparison.json --output-md comparison.md
 ```
 
@@ -138,6 +146,19 @@ In a [separate experiment](results/azure-p1-20261218/diagnostic.csv), both targe
 The [30 additional P1 loads](results/azure-neo4j526-load-20261218/README.ja.md) isolated the CLI, I/O timing, shared CPU and checkpoint effects. The same-VM mean differences between the new and old CLI were +0.18 s on PG18 and +0.38 s on PG19. Running each lane alone shortened its load by about 26 s. Both earlier campaigns ran the lanes concurrently and lack CPU pressure data, so the historical increase cannot be fully attributed.
 
 In the checkpoint experiment the previous `wal_compression=on` setting resolved to `pglz` on PG18 and `zstd` on PG19. Switching the codecs reversed the edge VACUUM times. PG18 fell from 9.20 to 3.56 s and PG19 rose from 3.48 to 9.04 s. These were diagnostic loads before standardizing on zstd. They do not count as additional qualification routes.
+
+#### Azure P1 results with zstd on both targets
+
+[All 12 clean Neo4j 5.26 migrations](results/azure-neo4j526-zstd-20261218/README.ja.md) passed verification and the post-publication range digest. Each cell below is a mean across three trials. CPU pressure is the share of time before graph finalization when at least one task on the shared VM waited for CPU.
+
+|Target|Solo load|Concurrent load|Extra time per load|Solo CPU pressure|Concurrent CPU pressure|
+|---|---:|---:|---:|---:|---:|
+|PG18|95.67 s|125.44 s|29.76 s|8.4%|53.3%|
+|PG19|96.70 s|125.31 s|28.61 s|8.3%|53.4%|
+
+About 99% of the extra time accrued before graph finalization. Concurrent execution finished both complete routes in 324.23 s on average, compared with 455.00 s for the sum of the solo routes. Track [time to finish both](results/azure-neo4j526-zstd-20261218/pair-times.csv) separately from per-route performance. Each trial started after a checkpoint. None completed another checkpoint during load. Manual VACUUM lock waits overlapped autovacuum on the edge table in three concurrent loads for approximately 0.75–1 s.
+
+In [16 separate diagnostic loads](results/azure-neo4j526-zstd-20261218/contrasts.csv), each target ran each combination of codec and mid-load checkpoint twice. With a checkpoint, switching from `pglz` to `zstd` cut mean edge VACUUM time by 5.47 s on PG18 and 5.76 s on PG19. Mean load time fell by about 6.2 s and 5.7 s respectively. With no extra checkpoint, the load differences changed sign between trials. PG19 already used `zstd` in the earlier campaign. Its `pglz` runs here serve as controls.
 
 ### 3. Azure execution and fault drivers
 

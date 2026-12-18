@@ -17,6 +17,42 @@ import target_stats
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_neo4j_zstd_trial_groups(self):
+        root = Path(__file__).resolve().parents[1] / "results" / "azure-neo4j526-zstd-20261218"
+
+        def rows(name):
+            with (root / name).open(newline="") as f:
+                return list(csv.DictReader(f))
+
+        normal = rows("normal.csv")
+        self.assertEqual(len(normal), 12)
+        # Reconstruct the schedule using only the original receipt timestamps.
+        routes = [dict(routeId=r["round"] + r["target"], pod="pod-a", targetExecution=None,
+                       startNs=int(r["startNs"]), endNs=int(r["endNs"])) for r in normal]
+        ev.classify_execution(routes)
+        for route, raw in zip(routes, normal):
+            self.assertEqual(route["targetExecution"], raw["mode"])
+            self.assertEqual((raw["codec"], raw["status"], raw["root"]), ("zstd", "PASS", ev.ROOTS["p1"]["range"]))
+
+        controls = [r for r in rows("control.csv") if r["mode"] != "warm"]
+        self.assertEqual(len(controls), 16)
+        for row in controls:
+            self.assertEqual(int(row["cpDone"]), int(row["mode"] == "cp"))
+        trials = {(r["target"], r["round"]): r for r in normal + controls}
+        self.assertEqual(len(trials), 28)
+        for stat in rows("statistics.csv"):
+            key = stat["measure"]
+            values = [float(r[key]) for r in trials.values()
+                      if all(r[k] == stat[k] for k in ("target", "mode", "codec")) and r.get(key)]
+            self.assertEqual(len(values), int(stat["n"]))
+            self.assertAlmostEqual(statistics.mean(values), float(stat["mean"]), delta=1e-6)
+            self.assertAlmostEqual(statistics.median(values), float(stat["median"]), delta=1e-6)
+
+        for pair in rows("contrasts.csv"):
+            base, change = (trials[pair["target"], pair[k]] for k in ("baseline", "comparison"))
+            for key in ("wall_s", "pre_s", "pre_psi_pct", "vacuum.edges_s"):
+                self.assertAlmostEqual(float(change[key]) - float(base[key]), float(pair[key]), delta=1e-6)
+
     def test_neo4j_load_statistics_include_zero_differences(self):
         root = Path(__file__).resolve().parents[1] / "results" / "azure-neo4j526-load-20261218"
 
@@ -82,8 +118,20 @@ class EvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "database changed"):
             target_stats.deltas(before, dict(after, databaseOid=5))
 
+    def test_target_execution_uses_whole_routes_within_each_pod(self):
+        def row(name, start, end, pod="pod-a", mode=None):
+            return dict(routeId=name, pod=pod, startNs=start, endNs=end, targetExecution=mode)
+
+        rows = [row("pg19", 10, 20), row("pg18", 0, 10), row("independent", 0, 40, "pod-b"),
+                row("recovery", 19, 30, mode="solo"), row("delayed", 30, 40, mode="parallel")]
+        ev.classify_execution(rows)
+        self.assertEqual([r["targetExecution"] for r in rows],
+                         ["parallel", "solo", "solo", "parallel", "parallel"])
+        self.assertEqual([r["overlappingRoutes"] for r in rows],
+                         [["recovery"], [], [], ["pg19"], []])
+
     def test_trial_summary(self):
-        a = dict(routeId="test", format=4, revision="rev", platform="local", binaries={},
+        a = dict(routeId="test", format=4, targetExecution="solo", revision="rev", platform="local", binaries={},
                  workers=2, batchRows=10, stageMs={"resume": 60},
                  phaseMs={"resume": {"edges": 20, "nodes": 30}},
                  activity={"resume": dict(startNs=0, endNs=500000000, sourceCPU=dict(busyPct=32, pressurePct=6))},
@@ -95,6 +143,13 @@ class EvidenceTest(unittest.TestCase):
         result = ev.trial_summary([a, b], True)["phaseMs"]["resume"]
         self.assertEqual(result["edges"], dict(count=2, median=15, min=10, max=20))
         self.assertEqual(result["nodes"]["count"], 1)
+        parallel = dict(a, targetExecution="parallel")
+        self.assertEqual(ev.trial_summary([parallel, parallel], False)["targetExecution"], "parallel")
+        with self.assertRaisesRegex(ValueError, "require solo targets"):
+            ev.trial_summary([parallel, parallel], True)
+        for performance in (True, False):
+            with self.assertRaisesRegex(ValueError, "mixed solo and parallel"):
+                ev.trial_summary([a, parallel], performance)
         with self.assertRaisesRegex(ValueError, "formats"):
             ev.trial_summary([a, dict(b, format=2)], False)
         for old in (2, 3):

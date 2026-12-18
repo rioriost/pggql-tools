@@ -261,6 +261,7 @@ def execute(a, tmp):
         require(codec == "zstd", "target must use wal_compression=zstd")
         require(version == a.target[2:] and ext == "1.0.0", "unexpected PostgreSQL or pg_gql version")
         rec = dict(format=4, runId=run, routeId=name, wave=wave, pod=a.pod, scale=a.scale, source=a.source,
+                   targetExecution="parallel" if a.parallel_targets else "solo",
                    target=a.target, scenario=fault, targetGraph=graph, jobId=job, serverVersion=int(version),
                    extensionVersion=ext, synchronousCommit=sync_commit, cache="disabled", revision=revision, platform=platform.platform(),
                    workers=env.get("PGGQL_WRITER_WORKERS", "auto"), binaries=hashes, stages=[],
@@ -336,6 +337,7 @@ def main():
     p.add_argument("--source", choices=sum(SOURCES.values(), ()), required=True)
     p.add_argument("--scale", choices=ROOTS, required=True)
     p.add_argument("--target", choices=("pg18", "pg19"), required=True)
+    p.add_argument("--parallel-targets", action="store_true", help="Mark a concurrent diagnostic pair")
     p.add_argument("--fixture", type=Path, required=True)
     p.add_argument("--batch", type=int, default=5000)
     p.add_argument("--scenario", default="", choices=("", "auto", "F1", "F2", "F3", "F4", "F1+F2", "F3+F4", "429"))

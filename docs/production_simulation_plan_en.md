@@ -79,20 +79,26 @@ Live quota inspection on subscription `MCAPS-Hybrid-REQ-51508-2023-rifujita` con
 
 - **Pod A (`japaneast`, `rg-pggql-sim-pod-a-jpe`, up to 80 / 101 vCPUs)**:
   - Sources: `csv`, `neo4j44` (Neo4j `4.4.48` VM), `neo4j526` (Neo4j `5.26.30` VM)
-  - Targets: Dedicated `pg18` VM + Dedicated `pg19` VM (migrations to `pg18` and `pg19` run concurrently against each immutable source)
+  - Targets: Dedicated `pg18` VM + Dedicated `pg19` VM
 - **Pod B (`eastus2`, `rg-pggql-sim-pod-b-eus2`, up to 80 / 100 vCPUs)**:
   - Sources: `postgres` (PostgreSQL 18 Relational VM), `age` (PostgreSQL 18 + Apache AGE 1.7 VM)
-  - Targets: Dedicated `pg18` VM + Dedicated `pg19` VM (concurrent `pg18` & `pg19` execution)
+  - Targets: Dedicated `pg18` VM + Dedicated `pg19` VM
 - **Pod C (`westus2`, `rg-pggql-sim-pod-c-wus2`, up to 48 / 100 vCPUs + Azure Cosmos DB)**:
   - Sources: `cosmos` (Cosmos DB NoSQL `explicit_<phase>`) and `gremlin` (Cosmos DB Gremlin backing docs `gremlin_<phase>`)
-  - Targets: Dedicated `pg18` VM + Dedicated `pg19` VM (concurrent `pg18` & `pg19` reads from each seeded Cosmos container)
+  - Targets: Dedicated `pg18` VM + Dedicated `pg19` VM
 
 ---
 
+### 3.1 One target at a time on each shared loader
+
+The [Azure Neo4j 5.26 P1 follow-up](../production-simulation/results/azure-neo4j526-zstd-20261218/README.ja.md) measured mean solo load times 29.76 s shorter on PG18 and 28.61 s shorter on PG19. About 99% of the difference occurred before graph finalization.
+
+Use the [default target schedule](../production-simulation/README.md#target-scheduling) for performance comparisons. Seed each source once, complete PG18 through the post-publication digest, then run PG19 on the same immutable source. Repeat that order for recovery on P0 through P3. Independent pods may run concurrently. Reserve `--parallel-targets` for separate diagnostics. P2 and P3 recovery stays sequential. The collector rejects parallel or overlapping routes within a pod for `--performance`.
+
 ## 4. Parallel Execution Waves & Automated Resource Teardown
 
-1. **Wave 1 (`tiny` + `P0`, 42 cases)**: Parallel deployment of Pods A, B, C (8-vCPU VM tier) → execute all 14 `tiny` routes + all 28 `P0` Clean/Resume cases in parallel.
-2. **Wave 2 (`P1` — 5.6M records, 28 cases)**: Execute all 14 `P1` Clean + 14 `P1` `SIGKILL` Resume cases across Pods A, B, C in parallel; verify 64-leaf Range Digest parity.
+1. **Wave 1 (`tiny` + `P0`, 42 cases)**: Parallel deployment of Pods A, B, C (8-vCPU VM tier) → execute 14 `tiny` routes and 28 `P0` Clean/Resume cases in pod order.
+2. **Wave 2 (`P1` — 5.6M records, 28 cases)**: Execute all 14 `P1` Clean + 14 `P1` `SIGKILL` Resume cases across independent pods and verify 64-leaf Range Digest parity.
 3. **Wave 3 (`P2` — 56M records, 28 cases)**: Scale Pods A, B, C to 16-vCPU / 128 GiB RAM + 2 TiB Premium SSD v2 tier → execute all 14 `P2` Clean + 14 `P2` 4-fault recovery cases (`process`, `source`, `target`, `loader-reboot`); verify 561-leaf Range Digest parity.
 4. **Wave 4 (`P3` — 560M records, 28 cases)**: Attach 4 TiB Premium SSD v2 (`40,000` IOPS / `1,000` MB/s) → execute `P3` Clean + Chained 2-Fault Recovery across Pods A, B, C; verify 5,600-leaf Range Digest parity.
 5. **Teardown and verification**. Match the saved subscription, resource IDs and run-specific ownership tags before removing any groups. Query errors leave the result incomplete.

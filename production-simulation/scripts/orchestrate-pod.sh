@@ -20,6 +20,7 @@ SSH_KEY_PATH="${REPO_ROOT}/production-simulation/results/.work/ssh/id_ed25519"
 ADMIN_USER="azureuser"
 SKIP_BOOTSTRAP="false"
 SKIP_FAULT="false"
+PARALLEL_TARGETS=false
 CONTINUE_REBOOT=false
 ALLOW_REBOOT=""
 BASTION_PORT=""
@@ -35,6 +36,7 @@ while [ "$#" -gt 0 ]; do
         --bastion-port) BASTION_PORT="$2"; shift 2 ;;
         --allow-loader-reboot) ALLOW_REBOOT="${PRODSIM_RUN_ID:-}"; shift ;;
         --skip-fault) SKIP_FAULT="true"; shift 1 ;;
+        --parallel-targets) PARALLEL_TARGETS=true; shift ;;
         *) die "Unknown argument: $1" ;;
     esac
 done
@@ -214,6 +216,7 @@ SRC_PG_DSN="postgres://postgres:postgres@127.0.0.1:5432/sim_src?sslmode=disable"
 SRC_AGE_DSN="postgres://postgres:postgres@127.0.0.1:5433/sim_age?sslmode=disable"
 
 MATRIX_EXTRA_ARGS=()
+if [ "$PARALLEL_TARGETS" = true ]; then MATRIX_EXTRA_ARGS+=(--parallel-targets); fi
 if [ "$CONTINUE_REBOOT" = true ]; then MATRIX_EXTRA_ARGS+=(--continue-reboot); fi
 [[ "$SCALES_OVERRIDE" =~ ^[A-Za-z0-9,]*$ ]] || die "Invalid scales"
 if [ "$SKIP_FAULT" = true ]; then MATRIX_EXTRA_ARGS+=(--skip-fault); fi
@@ -268,12 +271,12 @@ run_remote_resilient() {
             if [ -n "$new_lines" ]; then
                 printed_lines="$new_lines"
             fi
-            if printf '%s\n' "$status_out" | grep -q '^__ORCH_RC__ '; then
+            if grep -q '^__ORCH_RC__ ' <<< "$status_out"; then
                 local rc
                 rc="$(printf '%s\n' "$status_out" | sed -n 's/^__ORCH_RC__ \([0-9]*\).*/\1/p' | tail -n 1)"
                 return "${rc:-1}"
             fi
-            if printf '%s\n' "$status_out" | grep -q '^__ORCH_EXITED_NO_RC__'; then
+            if grep -q '^__ORCH_EXITED_NO_RC__' <<< "$status_out"; then
                 log_error "[${POD}] Remote step ${step_tag} exited without status file"
                 return 1
             fi
