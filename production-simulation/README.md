@@ -217,7 +217,7 @@ Use a fresh `PRODSIM_RUN_ID` beginning with `drill-`, group `rg-pggql-$PRODSIM_R
 
 The [18 December 2026 report](results/azure-p0-bastion-20261218/README.ja.md) and [20 validated routes](results/azure-p0-bastion-20261218/drill.csv) cover Pod A and the full Pod C rerun. All five loader reboots resumed automatically. The first Pod C attempt was excluded because retries masked the injected reader error. In the drill build only, this error now bypasses SDK and REST retries. Real throttles and transient service errors retain their normal retry policy.
 
-The template provisions Bastion for `drill-a` and `drill-c` only. For Wave 3 and Wave 4, plan the network and tunnels separately.
+The template provisions Bastion for `drill-a`, `drill-c` and `drill-live` only. For Wave 3 and Wave 4, plan the network and tunnels separately.
 
 Use `--wave drill-a --pod pod-a` for the 12 CSV and Neo4j cases, or `--wave drill-c --pod pod-c` for the eight Cosmos cases. Each wave is complete on its own. Neither is part of the 126-case qualification matrix. Keep the same isolated run ID, matching `drill-*`, and private work directory through teardown. The group name is `rg-pggql-$PRODSIM_RUN_ID-$POD`. A fresh deployment creates three VMs, a Standard Bastion host with tunneling, and a dedicated Bastion subnet. The admin SSH rule is omitted. Pod C accepts Cosmos traffic from the source VM through its network security perimeter.
 
@@ -251,6 +251,23 @@ Set `SRC_PORT`, `PG18_PORT` and `PG19_PORT` to the three tunnel ports.
 ```
 
 The drill reboots only the dedicated loader, once per source. The service verifies both databases on Pod A, or reads the metadata for both Cosmos containers with the VM identity on Pod C. The collector binds `F4-ready.json` to the job, boot and systemd invocation. Duplicate boots or invocations, missing checks and wrong response codes fail the wave. If you collect again with `collect-azure-pod.sh`, supply `--bastion-port "$SRC_PORT"` even after a reboot. Keep the original host key file. Teardown applies to every group owned by the run ID, so finish collection for all pods sharing it first.
+
+#### Live Cosmos DB retries on P0
+
+Use a fresh run ID beginning with `drill-` and the Bastion steps above with `WAVE=drill-live` and `POD=pod-c`. Deploy the default dedicated Pod C resources. This trial requires permissions to update container throughput. Start three tunnels and keep the local controller connected. Omit `--allow-loader-reboot`. The regular CLI build handles all eight cases without synthetic errors or VM reboots.
+
+```sh
+"$scripts/orchestrate-pod.sh" --wave "$WAVE" --pod "$POD" --ssh-key "$KEY" \
+  --bastion-port "$SRC_PORT" --pg18-bastion-port "$PG18_PORT" --pg19-bastion-port "$PG19_PORT"
+"$scripts/collect-evidence.sh" --wave "$WAVE"
+```
+
+For each source layout the controller seeds one container at a maximum of 10,000 RU/s and runs the following trials sequentially against PG18 and PG19.
+
+1. `network` waits for committed rows, then rejects outgoing TCP port 443 packets for the load process's socket group using a temporary nftables table on the dedicated source VM. It removes the rule after 12 seconds. The port expires in the kernel after 20 seconds if the controller on the VM dies. The job must record rejected packets, multiple failed page reads during the cut and successful retries after restoration. SSH, metadata and PostgreSQL use different ports.
+2. `live429` starts once the local controller has verified ownership, reduced that container's autoscale maximum to 1,000 RU/s and read it back. A disconnected controller can use `--reattach` with the original loader tunnel during the ten-minute wait. Caps stay reduced until the dedicated group is removed. No actual 429 means an incomplete trial.
+
+The [19 December results](results/azure-p0-cosmos-live-20261219/README.ja.md) distinguish per-load REST document requests from all container queries in Azure Monitor. The collector checks `live.json`, `pages.jsonl`, the requested retry delay, the page fingerprint and the successful response. Only identifiers hashed for correlation are retained in the page log. Both cases require full verification, publication, a range digest and zero new rows on replay. These diagnostic runs are excluded from performance comparisons and the 126-case matrix.
 
 ### 4. Teardown
 

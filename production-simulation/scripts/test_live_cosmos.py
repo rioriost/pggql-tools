@@ -47,6 +47,21 @@ class LiveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             live.verify_live(rec, proof, [first, second, dict(self.ok, attempt=3, observedNs=11*10**9)])
 
+    def test_transition_errors_do_not_prove_the_cut(self):
+        rec = dict(self.rec, scenario="network")
+        proof = dict(self.proof, installRequestedNs=1999000000, startNs=2*10**9, removeRequestedNs=14*10**9,
+                     endNs=14001000000, committed=500, packets=9, maxRU=10000)
+        first = dict(self.throttle, status=200, activity="", retryAfterMs=0, failure="body",
+                     observedNs=2*10**9 - 452000)
+        second = dict(first, attempt=2, status=0, failure="transport", observedNs=8*10**9)
+        last = dict(self.ok, attempt=3)
+        with self.assertRaisesRegex(ValueError, "network cut"):
+            live.verify_live(rec, proof, [first, second, last])
+        third = dict(second, attempt=3, observedNs=14000500000)
+        with self.assertRaisesRegex(ValueError, "network cut"):
+            live.verify_live(rec, proof, [first, second, third, dict(last, attempt=4)])
+        live.verify_live(rec, proof, [first, second, dict(third, observedNs=12*10**9), dict(last, attempt=4)])
+
     @patch("live_cosmos.nft")
     def test_counter_error_still_removes_private_rule(self, nft):
         cut = live.NetworkCut("12345678-abcd", lambda: 500)
@@ -138,3 +153,70 @@ ssh() {
         self.assertIn("cap -q user@loader", result.stdout)
         self.assertIn("/etc/pggql-sim/gremlin-cap.json", result.stdout)
         self.assertNotIn("cosmos-cap.json", result.stdout)
+
+
+class PublishedLiveTrials(unittest.TestCase):
+    def test_retries_and_replay(self):
+        import csv
+        from datetime import datetime
+
+        folder = Path(__file__).resolve().parent.parent/"results"/"azure-p0-cosmos-live-20261219"
+
+        def rows(name):
+            with (folder/name).open(newline="") as f:
+                return list(csv.DictReader(f))
+
+        def timestamp(value):
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+        routes = rows("routes.csv")
+        events = rows("retries.csv")
+        self.assertCountEqual([r["route"] for r in routes], ev.matrix("drill-live"))
+        self.assertEqual(len({r["receiptSHA256"] for r in routes}), 8)
+        self.assertEqual({r["route"] for r in routes}, {e["route"] for e in events})
+        responses = set()
+        for r in routes:
+            name = r["route"]
+            self.assertEqual(name, ev.route("pod-c", "p0", r["source"], r["target"], r["scenario"]))
+            self.assertEqual((r["status"], r["replayed"]), ("PASS", "0"))
+            self.assertEqual((r["written"], r["verified"], r["leaves"]), ("458000", "458000", "18"))
+            self.assertEqual(r["rangeRoot"], ev.ROOTS["p0"]["gremlin" if r["source"] == "gremlin" else "range"])
+            retries = [e for e in events if e["route"] == name]
+            if r["scenario"] == "network":
+                count = sum(e["inCutWindow"] == "True" for e in retries)
+                self.assertEqual(count, int(r["inCutFailures"]))
+                self.assertGreaterEqual(count, 2)
+            pages = {e["page"] for e in retries}
+            self.assertEqual(len(pages), int(r["retriedPages"]))
+            self.assertEqual(sum(e["status"] == "429" for e in retries), int(r["http429"]))
+            for error in ("transport", "body"):
+                self.assertEqual(sum(e["failure"] == error for e in retries), int(r[error+"Errors"]))
+            self.assertLessEqual(abs(sum(float(e["waitMs"]) for e in retries) - float(r["sumWaitMs"])), 0.01)
+            for page in pages:
+                attempts = [e for e in retries if e["page"] == page]
+                self.assertEqual(len({e["requestSHA256"] for e in attempts}), 1)
+                self.assertEqual([int(e["attempt"]) for e in attempts], list(range(1, len(attempts)+1)))
+            for e in retries:
+                self.assertEqual(e["successStatus"], "200")
+                self.assertLessEqual(timestamp(r["loadStartUTC"]), timestamp(e["observedUTC"]))
+                self.assertLess(timestamp(e["observedUTC"]), timestamp(e["successUTC"]))
+                self.assertLessEqual(timestamp(e["successUTC"]), timestamp(r["loadEndUTC"]))
+                if r["scenario"] == "live429":
+                    self.assertEqual((r["maxRU"], e["status"]), ("1000", "429"))
+                    self.assertGreater(int(e["retryAfterMs"]), 0)
+                    self.assertGreaterEqual(float(e["waitMs"]), int(e["retryAfterMs"]))
+                    self.assertRegex(e["activitySHA256"], "^[0-9a-f]{64}$")
+                    self.assertNotIn(e["activitySHA256"], responses)
+                    responses.add(e["activitySHA256"])
+                else:
+                    self.assertEqual(r["maxRU"], "10000")
+                    self.assertGreater(int(r["rejectedPackets"]), 0)
+                    self.assertGreaterEqual(float(r["cutMs"]), 12000)
+                    self.assertIn((e["failure"], e["status"]), (("transport", "0"), ("body", "200")))
+                    in_cut = timestamp(r["cutUTC"]) <= timestamp(e["observedUTC"]) < timestamp(r["restoredUTC"])
+                    self.assertEqual(str(in_cut), e["inCutWindow"])
+                    self.assertGreater(timestamp(e["successUTC"]), timestamp(r["restoredUTC"]))
+        for source in ("cosmos", "gremlin"):
+            query_count = sum(int(m["count"]) for m in rows("monitor.csv") if m["source"] == source
+                              and m["operation"] == "Query" and m["status"] == "429")
+            self.assertGreaterEqual(query_count, sum(int(r["http429"]) for r in routes if r["source"] == source))

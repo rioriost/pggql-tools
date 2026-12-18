@@ -84,6 +84,9 @@ class NetworkCut:
         self.committed = committed
         # Atomic transaction. A timed set makes the rule inert after 20 s even
         # if the entire service is killed before its finally block runs.
+        # A socket may fail before the nft process returns. Bound both
+        # transitions and only count errors in the confirmed interval.
+        self.install_requested = time.time_ns()
         nft("-f", "-", input=f"""create table inet {self.table}
 add set inet {self.table} ports {{ type inet_service; flags timeout; }}
 add element inet {self.table} ports {{ 443 timeout 20s }}
@@ -101,6 +104,7 @@ add rule inet {self.table} outbound meta skgid {self.gid} tcp dport @ports count
             self.packets, = [expr["counter"]["packets"] for item in data["nftables"]
                              for expr in item.get("rule", {}).get("expr", []) if "counter" in expr]
         finally:
+            self.remove_requested = time.time_ns()
             nft("delete", "table", "inet", self.table)
             self.end = time.time_ns()
 
@@ -124,7 +128,9 @@ def exercise(directory, rec, progress):
         finally:
             cut.restore()
         require(cut.end is not None, "network cut not triggered")
-        proof.update(startNs=cut.start, endNs=cut.end, committed=cut.committed, packets=cut.packets)
+        proof.update(installRequestedNs=cut.install_requested, startNs=cut.start,
+                     removeRequestedNs=cut.remove_requested, endNs=cut.end,
+                     committed=cut.committed, packets=cut.packets)
     else:
         require(read(SITE/(source+"-cap.json")) ==
                 dict(source=source, deployment=proof["deployment"], maxRU=READ_CAP), "wrong Cosmos cap")
@@ -167,14 +173,18 @@ def verify_live(rec, proof, pages):
     require(calls and all(p["waitNs"] == 0 for p in calls.values()), "unrecovered page")
     if rec["scenario"] == "network":
         start, end = proof["startNs"], proof["endNs"]
-        blocked = [t for t in errors if start <= t < end]
+        # The first Azure trial recorded command completions only.
+        install, remove = start, end
+        if "installRequestedNs" in proof or "removeRequestedNs" in proof:
+            install, remove = proof["installRequestedNs"], proof["removeRequestedNs"]
+        blocked = [t for t in errors if start <= t < remove]
         require(proof["maxRU"] == SEED_CAP and proof["packets"] > 0
                 and 0 < proof["committed"] < ROOTS["p0"]["rows"]
-                and load["startNs"] < start < end < load["endNs"]
-                and CUT_SECONDS * 10**9 <= end - start < 20 * 10**9
+                and load["startNs"] < install <= start < remove <= end < load["endNs"]
+                and CUT_SECONDS * 10**9 <= remove - start and end - install < 20 * 10**9
                 and len(blocked) >= 2 and min(blocked) + 10**9 < max(blocked)
                 and all(calls[p["call"]]["observedNs"] >= end for p in pages
-                        if p["failure"] and start <= p["observedNs"] < end), "network cut not demonstrated")
+                        if p["failure"] and start <= p["observedNs"] < remove), "network cut not demonstrated")
     else:
         require(rec["scenario"] == "live429" and proof["maxRU"] == READ_CAP and throttles,
                 "real HTTP 429 not observed")

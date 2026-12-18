@@ -696,6 +696,8 @@ The [December 2026 Azure revalidation](production-simulation/results/azure-20261
 
 The [full P1 comparison](production-simulation/results/azure-p1-solo-20261218/README.ja.md) repeated all 28 cases twice with PG18 and PG19 running one at a time and once with both running concurrently. All 84 trials passed. On the same build, solo runs averaged **15.8% less time for clean loads, 9.0% less for resume and 30.7% less for verification**. Running the two targets in sequence took 50.3% longer to finish both. See the [timings and loader CPU pressure](production-simulation/README.md#azure-p1-results-for-all-28-cases).
 
+The [Cosmos DB P0 trials](production-simulation/results/azure-p0-cosmos-live-20261219/README.ja.md) passed all eight cases on PG18 and PG19. Both NoSQL and Gremlin storage layouts recovered from TCP resets and real HTTP 429 responses. All 24 throttled requests observed during loading succeeded on retry.
+
 The [Azure P0 recovery drill](production-simulation/results/azure-p0-bastion-20261218/README.ja.md) passed all 12 Pod A cases and all eight cases in the Pod C rerun. SSH connections went through Azure Bastion. All five loader reboots resumed automatically. Pod C checked both Cosmos DB containers with its managed identity after each reboot.
 
 The [P2 and P3 Azure plan for January 2027 onward](production-simulation/results/azure-p2-p3-plan-202701/README.ja.md) projects about 193 hours and USD 6,515 for two independent runs of each 28-case wave, based on P1. Recalculate the P3 budget after the first P2 run.
