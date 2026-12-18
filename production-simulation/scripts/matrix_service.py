@@ -174,7 +174,7 @@ def run_matrix():
     folder = BASE/"production-simulation/results/runs"/state["run"]/state["wave"]
     if not (SITE/"started").exists():
         require(current == state["boot"], "unexpected reboot before start")
-        if state["wave"] == "drill-c":
+        if state["wave"] in ("drill-c", "drill-live"):
             ready(read(SITE/"deployment.json"))
         save(SITE/"started", {"boot": current})
     else:

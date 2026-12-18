@@ -11,11 +11,11 @@ source "${SCRIPT_DIR}/common.sh"
 usage() {
     cat <<'EOF'
 Usage:
-  run-pod-matrix.sh --pod <pod-a|pod-b|pod-c> --wave <wave1|wave2|wave3|wave4|drill|drill-a|drill-c> [options]
+  run-pod-matrix.sh --pod <pod-a|pod-b|pod-c> --wave <wave1|wave2|wave3|wave4|drill|drill-a|drill-c|drill-live> [options]
 
 Options:
   --pod <pod-a|pod-b|pod-c>               Pod identifier (required)
-  --wave <wave1|wave2|wave3|wave4|drill|drill-a|drill-c>        Wave identifier (default: wave1)
+  --wave <wave1|wave2|wave3|wave4|drill|drill-a|drill-c|drill-live>        Wave identifier (default: wave1)
   --scale <tiny|P0|P1|P2|P3>              Scale phase(s), comma-separated (default based on wave)
   --sources <list>                        Space or comma-separated sources (default: pod assigned sources)
   --fixture-root <dir>                    Directory holding generated fixtures (default: /data/fixtures)
@@ -80,7 +80,7 @@ done
 
 if [ -z "$BATCH_ROWS" ]; then
     case "$WAVE" in
-        drill|drill-a|drill-c) BATCH_ROWS=500 ;;
+        drill|drill-a|drill-c|drill-live) BATCH_ROWS=500 ;;
         wave3|wave4) BATCH_ROWS=10000 ;;
         wave1) BATCH_ROWS=5000 ;;
         *) BATCH_ROWS=10000 ;;
@@ -93,7 +93,7 @@ if [ -z "$SCALES_INPUT" ]; then
         wave2) SCALES_INPUT="P1" ;;
         wave3) SCALES_INPUT="P2" ;;
         wave4) SCALES_INPUT="P3" ;;
-        drill|drill-a|drill-c) SCALES_INPUT="P0" ;;
+        drill|drill-a|drill-c|drill-live) SCALES_INPUT="P0" ;;
         *) SCALES_INPUT="tiny" ;;
     esac
 fi
@@ -108,7 +108,7 @@ IFS=', ' read -r -a SOURCES <<< "$SOURCES_INPUT"
 start_run
 if [[ "$WAVE" = drill* ]]; then
     case "$WAVE/$POD" in
-        drill/pod-b|drill-a/pod-a|drill-c/pod-c) ;;
+        drill/pod-b|drill-a/pod-a|drill-c/pod-c|drill-live/pod-c) ;;
         *) die "Wrong drill pod" ;;
     esac
     [[ "$PRODSIM_RUN_ID" = drill-* && "$SCALES_INPUT" = P0 &&
@@ -192,6 +192,18 @@ for scale in "${SCALES[@]}"; do
             *) die "Unsupported source $src" ;;
         esac
         export PRODSIM_SEED_MS=$(( $(epoch_ms) - started ))
+        if [ "$WAVE" = drill-live ]; then
+            run_pair --scenario network
+            # The controller only lowers the cap of this now-seeded container.
+            touch "/etc/pggql-sim/$src-ready"
+            for ((i=0; i<300; i++)); do
+                [ ! -f "/etc/pggql-sim/$src-cap.json" ] || break
+                sleep 2
+            done
+            [ -s "/etc/pggql-sim/$src-cap.json" ] || die "Timed out waiting for the Cosmos cap"
+            run_pair --scenario live429
+            continue
+        fi
         run_pair
         if [ "$SKIP_FAULT" != true ] && [ "$NORM_SCALE" != tiny ]; then
             run_pair --scenario auto

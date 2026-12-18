@@ -54,11 +54,14 @@ done
 start_run cloud
 mkdir -p "$WORK_ROOT"
 PRODSIM_METRICS_DRIVER="${PRODSIM_METRICS_DRIVER:-/home/$ADMIN_USER/pggql-sim/production-simulation/scripts/azure_metrics.py}"
-[[ "$WAVE" =~ ^(wave[1-4]|drill|drill-[ac])$ ]] || die "Invalid wave"
+[[ "$WAVE" =~ ^(wave[1-4]|drill|drill-[ac]|drill-live)$ ]] || die "Invalid wave"
 pod_default_sources "$POD" >/dev/null
 if [[ "$WAVE" = drill* ]]; then
     [[ "$SKIP_FAULT" = false && "$PARALLEL_TARGETS" = false && -z "$SCALES_OVERRIDE" &&
        -z "${PRODSIM_FAULT_DRIVER:-}" ]] || die "Use the built-in P0 drill with solo targets"
+    if [ "$WAVE" = drill-live ]; then
+        [[ "$POD" = pod-c && "$CONTINUE_REBOOT" = false ]] || die "Live Cosmos drills require Pod C without reboot"
+    fi
     if [ "$WAVE" != drill ]; then
         [[ -n "$BASTION_PORT" && ( "$REATTACH" = true || ( -n "$PG18_PORT" && -n "$PG19_PORT" ) ) ]] \
             || die "This drill requires the Bastion tunnels"
@@ -231,6 +234,13 @@ else
     ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "chmod +x ~/pggql-sim/bin/* ~/pggql-sim/production-simulation/scripts/*.sh ~/pggql-sim/production-simulation/scripts/azure_*.py && cp -f ~/pggql-sim/bin/pggql-tools ~/pggql-sim/bin/pggql-sim /data/bin/ && sudo install -m 0755 ~/pggql-sim/bin/pggql-tools /usr/local/bin/pggql-tools && sudo install -m 0755 ~/pggql-sim/bin/pggql-sim /usr/local/bin/pggql-sim"
 fi
 
+if [ "$WAVE" = drill-live ] && [ "$REATTACH" != true ]; then
+    # No simulation hooks, target control keys or reboot privileges are needed.
+    ssh "${SSH_OPTS[@]}" "$ADMIN_USER@$SRC_PUB_IP" \
+        "sudo install -d -m 0700 /etc/pggql-sim && sudo tee /etc/pggql-sim/deployment.json >/dev/null &&
+        (sudo nft --version || sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables)" < "$DEPLOY_RECEIPT"
+fi
+
 if [ "$SIM_TAGS" = simfault ] && [ "$REATTACH" != true ]; then
     source "$SCRIPT_DIR/fault-setup.sh"
     setup_fault_driver
@@ -276,11 +286,19 @@ run_remote_resilient() {
         ssh "${SSH_OPTS[@]}" "$ADMIN_USER@$SRC_PUB_IP" "sudo systemctl start --no-block pggql-matrix.service"
     fi
 
-    local archived=0
+    local archived=0 source_kind cap
+    local cap_query=""
+    if [ "$WAVE" = drill-live ]; then
+        for source_kind in cosmos gremlin; do
+            cap_query+="if sudo test -f /etc/pggql-sim/$source_kind-ready && ! sudo test -f /etc/pggql-sim/$source_kind-cap.json; then echo __ORCH_CAP__$source_kind; fi
+"
+        done
+    fi
     local printed_lines=0 missed=0 inactive=0
     while true; do
         local status_out=""
         status_out="$(ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "
+            $cap_query
             total=\$(sudo cat '${remote_log}' 2>/dev/null | wc -l 2>/dev/null || echo 0)
             if [ \"\$total\" -gt ${printed_lines} ]; then
                 sudo sed -n '$((printed_lines + 1)),'\"\$total\"'p' '${remote_log}' 2>/dev/null || true
@@ -311,6 +329,16 @@ run_remote_resilient() {
         else
             missed=0
             printf '%s\n' "$status_out" | grep -vE '^__ORCH_(META|RC|COUNT|RUNNING|EXITED_NO_RC)__' >&2 || true
+            if [ "$WAVE" = drill-live ]; then
+                for source_kind in cosmos gremlin; do
+                    if grep -qx "__ORCH_CAP__$source_kind" <<< "$status_out"; then
+                        cap="$(python3 "$SCRIPT_DIR/live_cosmos.py" "$DEPLOY_RECEIPT" "$source_kind")" || return 1
+                        printf '%s\n' "$cap" | ssh "${SSH_OPTS[@]}" "$ADMIN_USER@$SRC_PUB_IP" \
+                            "sudo tee /etc/pggql-sim/$source_kind-cap.tmp >/dev/null &&
+                            sudo mv /etc/pggql-sim/$source_kind-cap.tmp /etc/pggql-sim/$source_kind-cap.json" || return 1
+                    fi
+                done
+            fi
             local new_lines
             new_lines="$(printf '%s\n' "$status_out" | sed -n 's/^__ORCH_META__ lines=\([0-9]*\).*/\1/p' | tail -n 1)"
             if [ -n "$new_lines" ]; then

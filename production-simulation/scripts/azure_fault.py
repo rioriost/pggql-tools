@@ -35,9 +35,14 @@ def authorize(dep, vm, role, event, run, source, target, job):
               and dep["resourceGroup"] == f"rg-pggql-{run}-{pod}")) and source in SOURCES[pod] and target in ("pg18", "pg19"),
             "outside recovery matrix")
     scale, = WAVES[wave]
-    scenario = scenarios(scale, source, target, wave)
+    if wave == "drill-live":
+        from evidence import LIVE_SCENARIOS
+        require(role == "sourceVm" and event in LIVE_SCENARIOS, "invalid live drill")
+        scenario = event
+    else:
+        scenario = scenarios(scale, source, target, wave)
     name = route(pod, scale, source, target, scenario)
-    require(event in ("F2", "F3", "F4") and event in scenario.split("+") and
+    require((wave == "drill-live" or event in ("F2", "F3", "F4")) and event in scenario.split("+") and
             identity(run, wave, name)[0] == job, "wrong fault or job")
     require(role == "sourceVm" or (role == "targetPg19Vm" and event == "F3"), "wrong VM role")
     tags = {item["name"]: item["value"] for item in vm["tagsList"]}
@@ -133,6 +138,7 @@ def main(args):
     if remote:
         args = json.load(sys.stdin)
     event, run, src, target, job = args
+    require(event in ("F2", "F3", "F4"), "unsupported driver event")
     require(os.geteuid() == 0 and sys.platform == "linux", "requires dedicated Linux VM")
     dep = read(SITE / "deployment.json")
     name = authorize(dep, metadata(), "targetPg19Vm" if remote else "sourceVm", *args)

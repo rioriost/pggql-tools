@@ -18,7 +18,7 @@ from urllib.parse import urlsplit, unquote, parse_qsl
 import activity
 from azure_metrics import disk_sample
 from target_stats import snapshot
-from evidence import (RECOVERY, ROOTS, WAVES, SOURCES, checksum, file_sha, identity, read, require, route,
+from evidence import (LIVE_SCENARIOS, RECOVERY, ROOTS, WAVES, SOURCES, checksum, file_sha, identity, read, require, route,
                       save, scenarios, sha, threshold_rows, validate)
 
 
@@ -96,7 +96,7 @@ def boot():
     return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
 
-def measure(directory, stage, cmd, env, probe=None, monitor=None):
+def measure(directory, stage, cmd, env, probe=None, monitor=None, group=None):
     start, tick = time.time_ns(), time.monotonic_ns()
     tmp = Path(env["PGGQL_TEMP_DIR"])
     peak = 0
@@ -105,7 +105,7 @@ def measure(directory, stage, cmd, env, probe=None, monitor=None):
     if monitor:
         monitor.start()
     with (directory / (stage + ".json")).open("xb") as out:
-        with subprocess.Popen(cmd, stdout=out, env=env) as proc:
+        with subprocess.Popen(cmd, stdout=out, env=env, group=group) as proc:
             try:
                 while True:
                     pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
@@ -256,6 +256,8 @@ def recover_stage(d, rec, key):
 def execute(a, tmp):
     run, wave = os.environ["PRODSIM_RUN_ID"], a.wave
     fault = scenarios(a.scale, a.source, a.target, wave) if a.scenario == "auto" else a.scenario
+    live = wave == "drill-live"
+    require(live == (fault in LIVE_SCENARIOS), "live scenarios require the dedicated wave")
     name = route(a.pod, a.scale, a.source, a.target, fault)
     job, graph = identity(run, wave, name)
     folder = Path(os.environ["RESULTS_ROOT"]) / "runs" / run / wave
@@ -272,6 +274,7 @@ def execute(a, tmp):
             env["PGGQL_COSMOS_RU_LOG"] = str(d / "charges.txt")
     env.pop("PGGQL_COSMOS_INJECT_429_COUNT", None)
     env.pop("PGGQL_COSMOS_429_LOG", None)
+    env.pop("PGGQL_COSMOS_RETRY_LOG", None)
     if fault and a.scale == "tiny":
         env["PGGQL_WRITER_WORKERS"] = "1"
     hashes = {"cli": sha(Path(cli).read_bytes()), "sim": sha(Path(sim).read_bytes())}
@@ -310,7 +313,14 @@ def execute(a, tmp):
         if sample:
             save(d / f"{key}-pg-before.json", snapshot(sql, rec, key, "before"))
         with (activity.record(d, rec, key, pg_env()) if sample else nullcontext()) as monitor:
-            rc, metrics = measure(d, key, args, stage_env, monitor=monitor)
+            if live and key == "load":
+                from live_cosmos import exercise
+                stage_env = dict(stage_env, PGGQL_COSMOS_RETRY_LOG=str(d/"pages.jsonl"))
+                with progress_reader(job) as progress, exercise(d, rec, progress) as cut:
+                    rc, metrics = measure(d, key, args, stage_env, monitor=monitor,
+                                          group=cut.gid if cut else None, probe=cut.poll if cut else None)
+            else:
+                rc, metrics = measure(d, key, args, stage_env, monitor=monitor)
         if sample:
             save(d / f"{key}-pg-after.json", snapshot(sql, rec, key, "after"))
         require(rc == 0, f"{name} {key} failed with {rc}")
@@ -338,7 +348,7 @@ def execute(a, tmp):
         rec["planHash"] = read(plan)["planHash"]
         if Path(env.get("PRODSIM_FAULT_DRIVER", "")).name == "azure_fault.py":
             rec["faultDriver"] = "azure-v1"
-        if fault and fault != "429":
+        if fault and not live and fault != "429":
             for i, event in enumerate(fault.split("+")):
                 op = "resume" if i else "load"
                 interrupt(d, rec, op, command(op), event, i, env)
@@ -349,7 +359,7 @@ def execute(a, tmp):
                 load_env.update(PGGQL_COSMOS_INJECT_429_COUNT="3", PGGQL_COSMOS_429_LOG=str(d/"429.jsonl"))
             stage("load", command("load"), load_env)
             stage("replay", command("resume"))
-    if fault and fault != "429":
+    if fault and not live and fault != "429":
         stage("resume", command("resume"))
         if wave in RECOVERY:
             stage("replay", command("resume"))
@@ -391,7 +401,7 @@ def main():
     p.add_argument("--parallel-targets", action="store_true", help="Mark a concurrent diagnostic pair")
     p.add_argument("--fixture", type=Path, required=True)
     p.add_argument("--batch", type=int, default=5000)
-    p.add_argument("--scenario", default="", choices=("", "auto", "F1", "F2", "F3", "F4", "F1+F2", "F3+F4", "429"))
+    p.add_argument("--scenario", default="", choices=("", "auto", "F1", "F2", "F3", "F4", "F1+F2", "F3+F4", "429", *LIVE_SCENARIOS))
     p.add_argument("--continue-reboot", action="store_true")
     p.add_argument("--output", type=Path)
     a = p.parse_args()

@@ -19,6 +19,7 @@ param location string = resourceGroup().location
   'drill'
   'drill-a'
   'drill-c'
+  'drill-live'
 ])
 @description('Production simulation wave identifier.')
 param wave string = 'wave1'
@@ -88,7 +89,7 @@ var resourceTags = {
   autoDelete: 'true'
 }
 
-var useBastion = wave == 'drill-a' || wave == 'drill-c'
+var useBastion = wave == 'drill-a' || wave == 'drill-c' || wave == 'drill-live'
 var bastionSubnet = '10.42.2.0/26'
 var vnetName = 'vnet-${podName}-${wave}'
 var subnetName = 'snet-${podName}'

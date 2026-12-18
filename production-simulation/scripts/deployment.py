@@ -24,7 +24,7 @@ def resolve(base, overrides):
         p.update({role + "Sku": "Standard_E16bs_v5" for role in ROLES})
         p.update(dataDiskSizeGiB=2048 if p2 else 4096, dataDiskIops=20000 if p2 else 40000,
                  dataDiskMbps=750 if p2 else 1000, cosmosMaxAutoscaleThroughput=100000)
-    if overrides["wave"] in ("drill-a", "drill-c"):
+    if overrides["wave"] in ("drill-a", "drill-c", "drill-live"):
         p.update({role + "Sku": "Standard_E8ds_v5" for role in ROLES})
         p.update(dataDiskSizeGiB=256, dataDiskIops=6000, dataDiskMbps=300,
                  cosmosMaxAutoscaleThroughput=10000, cosmosCapacityMode="Provisioned")
@@ -43,6 +43,9 @@ def resolve(base, overrides):
         require(p["deployCosmos"] == (p["podName"] == "pod-c")
                 and (not p["deployCosmos"] or p["cosmosCapacityMode"] == "Provisioned"),
                 "recovery waves require autoscale on pod-c only")
+    if p["wave"] == "drill-live":
+        from live_cosmos import SEED_CAP
+        require(p["cosmosMaxAutoscaleThroughput"] == SEED_CAP, "live drill requires its original seed cap")
     if p["wave"] in DRILLS:
         require(p["podName"] == DRILLS[p["wave"]] and p["runId"].startswith("drill-"),
                 "wrong drill pod or run ID")
@@ -126,7 +129,7 @@ def observe(dep, path):
             info = az("cosmosdb", "sql", "container", "throughput", "show", "--subscription", dep["subscription"],
                       "-g", dep["resourceGroup"], "-a", cosmos["accountName"], "-d", cosmos["databaseName"], "-n", name)
             cosmos["observedMaxRU"][name] = info["resource"]["autoscaleSettings"]["maxThroughput"]
-    if dep["wave"] in ("drill-a", "drill-c"):
+    if dep["wave"] in ("drill-a", "drill-c", "drill-live"):
         network = dep["network"]
         attrs = az("network", "bastion", "show", "--subscription", dep["subscription"],
                    "-g", dep["resourceGroup"], "-n", "bastion-" + dep["wave"])
