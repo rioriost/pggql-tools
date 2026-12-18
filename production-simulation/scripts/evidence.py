@@ -23,12 +23,15 @@ SOURCES = {"pod-a": ("csv", "neo4j44", "neo4j526"), "pod-b": ("postgres", "age")
 SCALES = {"wave0": ("tiny",), "wave1": ("tiny", "p0"), "wave2": ("p1",),
           "wave3": ("p2",), "wave4": ("p3",)}
 
-WAVES = {**SCALES, "drill": ("p0",)}
+DRILLS = {"drill": "pod-b", "drill-a": "pod-a", "drill-c": "pod-c"}
+RECOVERY = ("wave3", "wave4", *DRILLS)
+WAVES = {**SCALES, **dict.fromkeys(DRILLS, ("p0",))}
 
 
 def wave_pods(wave):
-    if wave == "drill":
-        return {"pod-b": ("postgres", "age")}
+    if wave in DRILLS:
+        pod = DRILLS[wave]
+        return {pod: SOURCES[pod]}
     return SOURCES if wave != "wave0" else {"local": ("csv", "postgres", "age", "neo4j526")}
 
 
@@ -42,8 +45,8 @@ def threshold_rows(total, event):
 
 
 def scenarios(scale, source, target, wave=None):
-    if wave == "drill":
-        require(scale == "p0" and source in wave_pods(wave)["pod-b"], "invalid drill scope")
+    if wave in DRILLS:
+        require(scale == "p0" and source in SOURCES[DRILLS[wave]], "invalid drill scope")
         scale = "p3"
     if scale in ("tiny", "p0", "p1"):
         return "F1"
@@ -142,6 +145,14 @@ def phase_times(stage, report):
     return {k: phases[k] / 1e6 for k in expected}
 
 
+def verify_readiness(status, proof, pod, job, start):
+    expected = {"verticesContainer": 200, "gremlinContainer": 200} if pod == "pod-c" else {}
+    require(status["afterBoot"] == proof["afterBoot"] and status["jobId"] == job
+            and status["serviceType"] == "exec" and re.fullmatch("[0-9a-f]{32}", status["invocation"])
+            and start < status["startedNs"] < status["endNs"] <= proof["observedNs"]
+            and status["cosmos"] == expected, "invalid post-boot readiness evidence")
+
+
 def validate(directory, run, wave, rec):
     pod, scale, src, target, fault = (rec[k] for k in ("pod", "scale", "source", "target", "scenario"))
     name = route(pod, scale, src, target, fault)
@@ -183,7 +194,7 @@ def validate(directory, run, wave, rec):
             (20260829, spec["shards"], spec["fixture"]), "input manifest")
     events = [] if fault in ("", "429") else fault.split("+")
     steps = ["config", "plan"] + events + (["resume"] if events else ["load", "replay"])
-    if events and wave in ("wave3", "wave4", "drill"):
+    if events and wave in RECOVERY:
         steps.append("replay")
     steps += ["verify", "publish", "status", "rangedigest"]
     require([s["stage"] for s in rec["stages"]] == steps, "missing or reordered stages")
@@ -285,6 +296,8 @@ def validate(directory, run, wave, rec):
                 request = report("F4-request")
                 require((request["runId"], request["jobId"], request["beforeBoot"]) ==
                         (run, job, proof["beforeBoot"]), "missing reboot request")
+            if wave in ("drill-a", "drill-c"):
+                verify_readiness(report("F4-ready"), proof, pod, job, pending["startNs"])
             require(proof["beforeBoot"] and proof["afterBoot"] and proof["beforeBoot"] != proof["afterBoot"],
                     "reboot not observed")
         else:
@@ -390,7 +403,7 @@ def collect(folder, wave, run, clean_only=False):
                     dep["provisioningState"] == "Succeeded" and len(dep["vms"]) == 3 and
                     all(vm["size"] for vm in dep["vms"]) and dep["disks"] and dep["subscription"],
                     "invalid deployment receipt")
-            if wave in ("wave3", "wave4", "drill"):
+            if wave in RECOVERY:
                 from deployment import verify_inventory
                 verify_inventory(dep, dep["parameters"])
                 loaders[pod] = dep["sourceVm"]["vmId"]
@@ -426,6 +439,10 @@ def collect(folder, wave, run, clean_only=False):
         require(wave == "wave0" or rows[-1]["metrics"], "missing Azure telemetry")
         versions.add((rec["revision"], rec["binaries"]["cli"], rec["binaries"]["sim"], rec["format"]))
     require(len(versions) == 1, "mixed revisions, binaries or receipt formats")
+    if wave in ("drill-a", "drill-c"):
+        resumes = [read(folder/n/"F4-ready.json") for n in expected if n.endswith("F4")]
+        for key in ("afterBoot", "invocation"):
+            require(len({r[key] for r in resumes}) == len(resumes), "duplicate reboot evidence")
     classify_execution(rows)
     return rows
 
@@ -560,14 +577,14 @@ def main():
         require(m["rootSha256"] == ROOTS[m["plan"]["phase"]]["fixture"], "fixture hash")
     runs = [args.run_id] + args.compare_run
     require(len(set(runs)) == len(runs), "duplicate trial")
-    require(not args.clean_only or args.wave != "drill", "a drill must include both chains")
+    require(not args.clean_only or args.wave not in DRILLS, "a drill must include both chains")
     trials = []
     for i, run in enumerate(runs):
         identity(run, args.wave, "")
         folder = args.results_dir if i == 0 and args.results_dir else root / run / args.wave
         trials.append(collect(folder, args.wave, run, args.clean_only))
     if args.performance:
-        require(args.wave != "drill", "rehearsals are excluded from performance comparisons")
+        require(args.wave not in DRILLS, "rehearsals are excluded from performance comparisons")
         require(len(trials) >= 2, "performance comparisons need repeated independent runs")
         for rows in trials:
             for row in rows:

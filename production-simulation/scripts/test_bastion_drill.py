@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: MIT
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import azure_fault
+import deployment
+import evidence as ev
+import matrix_service as service
+
+HERE = Path(__file__).resolve().parent
+
+
+class BastionDrillTests(unittest.TestCase):
+    def test_isolated_p0_matrix(self):
+        self.assertEqual(sum(len(set(ev.matrix(w))) for w in ev.SCALES if w != "wave0"), 126)
+        for wave, pod, n in (("drill-a", "pod-a", 12), ("drill-c", "pod-c", 8)):
+            routes = list(ev.matrix(wave))
+            self.assertEqual(len(set(routes)), n)
+            self.assertTrue(all(name.startswith(pod + "-p0-") for name in routes))
+            self.assertEqual(sum(r.endswith("F1+F2") for r in routes), n//4)
+            self.assertEqual(sum(r.endswith("F3+F4") for r in routes), n//4)
+            with self.assertRaises(ValueError):
+                ev.scenarios("p3", ev.SOURCES[pod][0], "pg19", wave)
+            with self.assertRaises(ValueError):
+                ev.scenarios("p0", "postgres", "pg19", wave)
+
+    def test_deployment_rejects_cross_pod_and_cosmos_mistakes(self):
+        for suffix in ("a", "c"):
+            pod = "pod-" + suffix
+            wave = "drill-" + suffix
+            base = ev.read(next((HERE.parent/"infra/parameters").glob(pod + "-*.json")))
+            args = dict(runId="drill-test", podName=pod, wave=wave)
+            params = deployment.resolve(base, args)
+            self.assertEqual(params["deployCosmos"], suffix == "c")
+            self.assertEqual(params["dataDiskSizeGiB"], 256)
+            self.assertEqual(params["sourceVmSku"], "Standard_E8ds_v5")
+            for change in (dict(runId="regular"), dict(wave="drill"),
+                           dict(deployCosmos="false" if suffix == "c" else "true")):
+                with self.assertRaises(ValueError):
+                    deployment.resolve(base, dict(args, **change))
+
+    def test_vm_ownership_per_drill(self):
+        run = "drill-test"
+        for wave, pod in [("drill-a", "pod-a"), ("drill-c", "pod-c")]:
+            group = "rg-pggql-"+run+"-"+pod
+            tags = dict(runId=run, project="pggql-tools", autoDelete="true", purpose="production-simulation",
+                        pod=pod, wave=wave)
+            vm = dict(subscriptionId="sub", resourceGroupName=group, resourceId="src", name="source-vm",
+                      tagsList=[dict(name=k, value=v) for k, v in tags.items()])
+            dep = dict(pod=pod, wave=wave, runId=run, mode="azure", subscription="sub",
+                       provisioningState="Succeeded", resourceGroup=group, sourceVm=dict(vmId="src"))
+            for src in ev.SOURCES[pod]:
+                for target in ("pg18", "pg19"):
+                    route = ev.route(pod, "p0", src, target, ev.scenarios("p0", src, target, wave))
+                    job = ev.identity(run, wave, route)[0]
+                    event = "F2" if target == "pg18" else "F4"
+
+                    def authorize(doc, action=event):
+                        return azure_fault.authorize(dict(doc, receiptSHA256=ev.checksum(doc)), vm, "sourceVm",
+                                                     action, run, src, target, job)
+
+                    self.assertEqual(authorize(dep), route)
+                    with self.assertRaises(ValueError):
+                        authorize(dict(dep, resourceGroup="other"))
+                    with self.assertRaises(ValueError):
+                        authorize(dep, "F4" if target == "pg18" else "F2")
+
+    def test_no_direct_ssh_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, RESULTS_ROOT=tmp, WORK_ROOT=tmp, PRODSIM_RUN_ID="drill-test")
+            result = subprocess.run(["bash", HERE/"orchestrate-pod.sh", "--wave", "drill-c", "--pod", "pod-c",
+                                     "--allow-loader-reboot", "--bastion-port", "32001"], capture_output=True,
+                                    text=True, env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires the Bastion tunnels", result.stderr)
+
+    def test_postboot_proof(self):
+        checks = {"verticesContainer": 200, "gremlinContainer": 200}
+        rec = dict(routeId="route", jobId="job")
+        proof = dict(afterBoot="boot-2", observedNs=5)
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, INVOCATION_ID="a"*32), \
+                patch.object(service.time, "time_ns", return_value=4), \
+                patch.object(service.subprocess, "check_output", return_value="exec\n"):
+            folder = Path(root)
+            (folder/"route").mkdir()
+            service.readiness_proof(folder, rec, "boot-2", checks, 2)
+            info = ev.read(folder/"route"/"F4-ready.json")
+            ev.verify_readiness(info, proof, "pod-c", "job", 1)
+            for change in (dict(afterBoot="boot-1"), dict(jobId="other"), dict(serviceType="oneshot"),
+                           dict(invocation=""), dict(startedNs=0), dict(endNs=6), dict(cosmos={}),
+                           dict(cosmos=dict(checks, gremlinContainer=403))):
+                with self.assertRaises(ValueError):
+                    ev.verify_readiness(dict(info, **change), proof, "pod-c", "job", 1)
+            with self.assertRaises(ValueError):
+                service.readiness_proof(folder, rec, "boot-3", checks, 6)

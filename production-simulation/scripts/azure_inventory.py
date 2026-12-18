@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from evidence import SOURCES, checksum, read, require, save
+from evidence import WAVES, wave_pods, checksum, read, require, save
 from ownership import account, az, existing
 
 
@@ -37,5 +37,5 @@ def inventory(wave, pod):
 
 if __name__ == "__main__":
     wave, pod = sys.argv[1:]
-    require(wave in ("wave1", "wave2", "wave3", "wave4") and pod in SOURCES, "invalid wave/pod")
+    require(wave in WAVES and wave != "wave0" and pod in wave_pods(wave), "invalid wave/pod")
     inventory(wave, pod)

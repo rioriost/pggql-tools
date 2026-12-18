@@ -54,14 +54,22 @@ done
 start_run cloud
 mkdir -p "$WORK_ROOT"
 PRODSIM_METRICS_DRIVER="${PRODSIM_METRICS_DRIVER:-/home/$ADMIN_USER/pggql-sim/production-simulation/scripts/azure_metrics.py}"
-[[ "$WAVE" =~ ^(wave[1-4]|drill)$ ]] || die "Invalid wave"
+[[ "$WAVE" =~ ^(wave[1-4]|drill|drill-[ac])$ ]] || die "Invalid wave"
 pod_default_sources "$POD" >/dev/null
+if [[ "$WAVE" = drill* ]]; then
+    [[ "$SKIP_FAULT" = false && "$PARALLEL_TARGETS" = false && -z "$SCALES_OVERRIDE" &&
+       -z "${PRODSIM_FAULT_DRIVER:-}" ]] || die "Use the built-in P0 drill with solo targets"
+    if [ "$WAVE" != drill ]; then
+        [[ -n "$BASTION_PORT" && ( "$REATTACH" = true || ( -n "$PG18_PORT" && -n "$PG19_PORT" ) ) ]] \
+            || die "This drill requires the Bastion tunnels"
+    fi
+fi
 DEPLOY_RECEIPT="${RUN_ROOT}/${WAVE}/${POD}-deployment.json"
 [ -f "$DEPLOY_RECEIPT" ] || die "Deployment receipt not found: ${DEPLOY_RECEIPT}"
 [ -f "$SSH_KEY_PATH" ] || die "SSH private key not found: ${SSH_KEY_PATH}"
 
 SIM_TAGS=""
-if [[ "$WAVE" =~ ^(wave[34]|drill)$ ]] && [ "$SKIP_FAULT" != true ] && [ -z "${PRODSIM_FAULT_DRIVER:-}" ]; then
+if [[ "$WAVE" =~ ^(wave[34]|drill|drill-[ac])$ ]] && [ "$SKIP_FAULT" != true ] && [ -z "${PRODSIM_FAULT_DRIVER:-}" ]; then
     [ "$ALLOW_REBOOT" = "$PRODSIM_RUN_ID" ] || die "Recovery wave requires --allow-loader-reboot"
     SIM_TAGS=simfault
     PRODSIM_FAULT_DRIVER=/etc/pggql-sim/azure_fault.py

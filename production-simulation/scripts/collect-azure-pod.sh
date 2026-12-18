@@ -22,7 +22,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 pod_default_sources "$pod" >/dev/null
-[[ "$wave" =~ ^(wave[1-4]|drill)$ ]] || die "Invalid wave"
+[[ "$wave" =~ ^(wave[1-4]|drill|drill-[ac])$ ]] || die "Invalid wave"
 folder="$RUN_ROOT/$wave"
 ip="$(PYTHONPATH="$SCRIPT_DIR" python3 - "$folder" "$pod" <<'PY'
 import ipaddress, os, sys

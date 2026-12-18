@@ -17,6 +17,8 @@ param location string = resourceGroup().location
   'wave3'
   'wave4'
   'drill'
+  'drill-a'
+  'drill-c'
 ])
 @description('Production simulation wave identifier.')
 param wave string = 'wave1'
@@ -86,6 +88,8 @@ var resourceTags = {
   autoDelete: 'true'
 }
 
+var useBastion = wave == 'drill-a' || wave == 'drill-c'
+var bastionSubnet = '10.42.2.0/26'
 var vnetName = 'vnet-${podName}-${wave}'
 var subnetName = 'snet-${podName}'
 var nsgName = 'nsg-${podName}-${wave}'
@@ -98,13 +102,13 @@ resource nsg 'Microsoft.Network/networkSecurityGroups@2024-01-01' = {
   properties: {
     securityRules: [
       {
-        name: 'Allow-Admin-SSH'
+        name: useBastion ? 'Allow-Bastion-SSH' : 'Allow-Admin-SSH'
         properties: {
-          description: 'Allow inbound SSH (22) only from allowedAdminCidr.'
+          description: 'Allow SSH from the designated management network.'
           protocol: 'Tcp'
           sourcePortRange: '*'
           destinationPortRange: '22'
-          sourceAddressPrefix: allowedAdminCidr
+          sourceAddressPrefix: useBastion ? bastionSubnet : allowedAdminCidr
           destinationAddressPrefix: '*'
           access: 'Allow'
           priority: 100
@@ -161,7 +165,7 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-01-01' = {
         '10.42.0.0/16'
       ]
     }
-    subnets: [
+    subnets: concat([
       {
         name: subnetName
         properties: {
@@ -169,6 +173,42 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-01-01' = {
           networkSecurityGroup: {
             id: nsg.id
           }
+        }
+      }
+    ], useBastion ? [
+      {
+        name: 'AzureBastionSubnet'
+        properties: {
+          addressPrefix: bastionSubnet
+        }
+      }
+    ] : [])
+  }
+}
+
+resource bastionIp 'Microsoft.Network/publicIPAddresses@2024-01-01' = if (useBastion) {
+  name: 'pip-bastion'
+  location: location
+  tags: resourceTags
+  sku: { name: 'Standard' }
+  properties: { publicIPAllocationMethod: 'Static' }
+}
+
+resource bastion 'Microsoft.Network/bastionHosts@2024-01-01' = if (useBastion) {
+  name: 'bastion-${wave}'
+  location: location
+  tags: resourceTags
+  sku: { name: 'Standard' }
+  properties: {
+    enableTunneling: true
+    scaleUnits: 2
+    ipConfigurations: [
+      {
+        name: 'bastion-ip'
+        properties: {
+          privateIPAllocationMethod: 'Dynamic'
+          subnet: { id: '${vnet.id}/subnets/AzureBastionSubnet' }
+          publicIPAddress: { id: bastionIp!.id }
         }
       }
     ]
@@ -249,11 +289,10 @@ module cosmosNsp 'cosmos-nsp.bicep' = if (deployCosmos) {
     location: location
     tags: resourceTags
     cosmosAccountId: cosmosSource!.outputs.accountId
-    allowedIps: union([
+    allowedIps: useBastion ? [sourceVm.outputs.publicIp] : [
       sourceVm.outputs.publicIp
-    ], [
       allowedAdminCidr
-    ])
+    ]
   }
 }
 
@@ -277,6 +316,7 @@ module cosmosSourcePerimeter 'cosmos-source.bicep' = if (deployCosmos) {
 output podName string = podName
 output location string = location
 output wave string = wave
+output bastionId string = useBastion ? bastion!.id : ''
 output vnetId string = vnet.id
 output subnetId string = vnet.properties.subnets[0].id
 output nsgId string = nsg.id

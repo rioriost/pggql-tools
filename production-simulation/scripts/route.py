@@ -18,7 +18,7 @@ from urllib.parse import urlsplit, unquote, parse_qsl
 import activity
 from azure_metrics import disk_sample
 from target_stats import snapshot
-from evidence import (ROOTS, WAVES, SOURCES, checksum, file_sha, identity, read, require, route,
+from evidence import (RECOVERY, ROOTS, WAVES, SOURCES, checksum, file_sha, identity, read, require, route,
                       save, scenarios, sha, threshold_rows, validate)
 
 
@@ -351,7 +351,7 @@ def execute(a, tmp):
             stage("replay", command("resume"))
     if fault and fault != "429":
         stage("resume", command("resume"))
-        if wave in ("wave3", "wave4", "drill"):
+        if wave in RECOVERY:
             stage("replay", command("resume"))
     for op in ("verify", "publish", "status"):
         stage(op, command(op))

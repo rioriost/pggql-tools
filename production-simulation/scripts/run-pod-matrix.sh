@@ -11,11 +11,11 @@ source "${SCRIPT_DIR}/common.sh"
 usage() {
     cat <<'EOF'
 Usage:
-  run-pod-matrix.sh --pod <pod-a|pod-b|pod-c> --wave <wave1|wave2|wave3|wave4|drill> [options]
+  run-pod-matrix.sh --pod <pod-a|pod-b|pod-c> --wave <wave1|wave2|wave3|wave4|drill|drill-a|drill-c> [options]
 
 Options:
   --pod <pod-a|pod-b|pod-c>               Pod identifier (required)
-  --wave <wave1|wave2|wave3|wave4|drill>        Wave identifier (default: wave1)
+  --wave <wave1|wave2|wave3|wave4|drill|drill-a|drill-c>        Wave identifier (default: wave1)
   --scale <tiny|P0|P1|P2|P3>              Scale phase(s), comma-separated (default based on wave)
   --sources <list>                        Space or comma-separated sources (default: pod assigned sources)
   --fixture-root <dir>                    Directory holding generated fixtures (default: /data/fixtures)
@@ -80,7 +80,7 @@ done
 
 if [ -z "$BATCH_ROWS" ]; then
     case "$WAVE" in
-        drill) BATCH_ROWS=500 ;;
+        drill|drill-a|drill-c) BATCH_ROWS=500 ;;
         wave3|wave4) BATCH_ROWS=10000 ;;
         wave1) BATCH_ROWS=5000 ;;
         *) BATCH_ROWS=10000 ;;
@@ -93,7 +93,7 @@ if [ -z "$SCALES_INPUT" ]; then
         wave2) SCALES_INPUT="P1" ;;
         wave3) SCALES_INPUT="P2" ;;
         wave4) SCALES_INPUT="P3" ;;
-        drill) SCALES_INPUT="P0" ;;
+        drill|drill-a|drill-c) SCALES_INPUT="P0" ;;
         *) SCALES_INPUT="tiny" ;;
     esac
 fi
@@ -106,8 +106,13 @@ IFS=', ' read -r -a SCALES <<< "$SCALES_INPUT"
 IFS=', ' read -r -a SOURCES <<< "$SOURCES_INPUT"
 
 start_run
-if [ "$WAVE" = drill ]; then
-    [[ "$POD" = pod-b && "$PRODSIM_RUN_ID" = drill-* && "$SCALES_INPUT" = P0 &&
+if [[ "$WAVE" = drill* ]]; then
+    case "$WAVE/$POD" in
+        drill/pod-b|drill-a/pod-a|drill-c/pod-c) ;;
+        *) die "Wrong drill pod" ;;
+    esac
+    [[ "$PRODSIM_RUN_ID" = drill-* && "$SCALES_INPUT" = P0 &&
+       "$SOURCES_INPUT" = "$(pod_default_sources "$POD")" &&
        "$PARALLEL_TARGETS" = false && "$SKIP_FAULT" = false ]] || die "Invalid drill"
 fi
 ensure_binaries_built
@@ -166,7 +171,7 @@ for scale in "${SCALES[@]}"; do
         if [ "$CONTINUE_REBOOT" = true ]; then
             # Resume only the one pending F4. Never seed over its frozen source.
             pending="$RUN_ROOT/$WAVE/$POD-$NORM_SCALE-$src-pg19-fault-"
-            if [ "$NORM_SCALE" = p3 ] || [ "$WAVE" = drill ]; then pending+="F3+F4"; else pending+="F4"; fi
+            if [ "$NORM_SCALE" = p3 ] || [[ "$WAVE" = drill* ]]; then pending+="F3+F4"; else pending+="F4"; fi
             if [ ! -f "$pending/pending.json" ] || [ -f "$pending-receipt.json" ]; then continue; fi
             execute_single_target_lane "$NORM_SCALE" "$src" pg19 "$PG19_DSN" --scenario auto --continue-reboot
             CONTINUE_REBOOT=false

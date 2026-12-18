@@ -18,7 +18,7 @@ Usage:
 
 Options:
   --pod <pod-a|pod-b|pod-c>               Pod identifier (required)
-  --wave <wave1|wave2|wave3|wave4|drill>        Wave identifier (default: wave1)
+  --wave <wave1|wave2|wave3|wave4|drill|drill-a|drill-c>        Wave identifier (default: wave1)
   --resource-group <name>                 Override target resource group name
   --location <region>                     Override Azure region
   --ssh-public-key <key-or-path>          SSH public key string or path to .pub file
@@ -89,10 +89,10 @@ done
 [ -n "$POD" ] || die "--pod <pod-a|pod-b|pod-c> is required"
 
 start_run cloud
-[[ "$WAVE" =~ ^(wave[1-4]|drill)$ ]] || die "Invalid wave"
+[[ "$WAVE" =~ ^(wave[1-4]|drill|drill-[ac])$ ]] || die "Invalid wave"
 if [ -z "$RG_NAME" ]; then
-    if [ "$WAVE" = drill ]; then
-        RG_NAME="rg-pggql-$PRODSIM_RUN_ID-pod-b"
+    if [[ "$WAVE" = drill* ]]; then
+        RG_NAME="rg-pggql-$PRODSIM_RUN_ID-$POD"
     else
         RG_NAME="$(pod_resource_group "$POD")"
     fi
@@ -122,7 +122,10 @@ else
 fi
 
 # Resolve allowedAdminCidr if not explicitly provided
-if [ -z "$ALLOWED_ADMIN_CIDR" ]; then
+if [[ "$WAVE" = drill-[ac] ]]; then
+    # ARM requires the parameter, but the drill NSG and Cosmos perimeter ignore it.
+    ALLOWED_ADMIN_CIDR=192.0.2.1/32
+elif [ -z "$ALLOWED_ADMIN_CIDR" ]; then
     if MY_IP="$(curl -fsSL --max-time 5 https://ifconfig.me 2>/dev/null)" && [ -n "$MY_IP" ]; then
         ALLOWED_ADMIN_CIDR="${MY_IP}/32"
     else
@@ -130,8 +133,8 @@ if [ -z "$ALLOWED_ADMIN_CIDR" ]; then
     fi
 fi
 
-if [ "$WAVE" = drill ]; then
-    [ "$RG_NAME" = "rg-pggql-$PRODSIM_RUN_ID-pod-b" ] || die "Drills need a dedicated run-scoped group"
+if [[ "$WAVE" = drill* ]]; then
+    [ "$RG_NAME" = "rg-pggql-$PRODSIM_RUN_ID-$POD" ] || die "Drills need a dedicated run-scoped group"
 fi
 STARTED_AT="$(utc_now)"
 START_MS="$(epoch_ms)"
@@ -263,6 +266,7 @@ receipt = {
     "completedAt": completed,
     "durationMs": int(dur),
     "network": {
+        "bastionId": out_val("bastionId", ""),
         "vnetId": out_val("vnetId", ""),
         "subnetId": out_val("subnetId", ""),
         "nsgId": out_val("nsgId", "")

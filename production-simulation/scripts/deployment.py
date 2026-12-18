@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sys
 
-from evidence import read, require
+from evidence import DRILLS, RECOVERY, read, require
 from ownership import account, az
 
 ROLES = ("sourceVm", "targetPg18Vm", "targetPg19Vm")
@@ -22,6 +22,10 @@ def resolve(base, overrides):
         p.update({role + "Sku": "Standard_E16bs_v5" for role in ROLES})
         p.update(dataDiskSizeGiB=2048 if p2 else 4096, dataDiskIops=20000 if p2 else 40000,
                  dataDiskMbps=750 if p2 else 1000, cosmosMaxAutoscaleThroughput=100000)
+    if overrides["wave"] in ("drill-a", "drill-c"):
+        p.update({role + "Sku": "Standard_E8ds_v5" for role in ROLES})
+        p.update(dataDiskSizeGiB=256, dataDiskIops=6000, dataDiskMbps=300,
+                 cosmosMaxAutoscaleThroughput=10000, cosmosCapacityMode="Provisioned")
     for key, value in overrides.items():
         if key in LIMITS:
             value = int(value)
@@ -33,13 +37,13 @@ def resolve(base, overrides):
         require(low <= p[key] <= high, f"{key} outside Bicep limits")
     require(p["cosmosCapacityMode"] in ("Serverless", "Provisioned"), "invalid Cosmos mode")
     require(ipaddress.IPv4Network(p["allowedAdminCidr"]).prefixlen == 32, "use a single administrator IPv4 /32")
-    if p["wave"] in ("wave3", "wave4"):
+    if p["wave"] in RECOVERY:
         require(p["deployCosmos"] == (p["podName"] == "pod-c")
                 and (not p["deployCosmos"] or p["cosmosCapacityMode"] == "Provisioned"),
                 "recovery waves require autoscale on pod-c only")
-    if p["wave"] == "drill":
-        require(not p["deployCosmos"] and p["podName"] == "pod-b" and p["runId"].startswith("drill-"),
-                "drill requires an isolated pod-b")
+    if p["wave"] in DRILLS:
+        require(p["podName"] == DRILLS[p["wave"]] and p["runId"].startswith("drill-"),
+                "wrong drill pod or run ID")
     return p
 
 
@@ -100,6 +104,13 @@ def observe(dep, path):
             info = az("cosmosdb", "sql", "container", "throughput", "show", "--subscription", dep["subscription"],
                       "-g", dep["resourceGroup"], "-a", cosmos["accountName"], "-d", cosmos["databaseName"], "-n", name)
             cosmos["observedMaxRU"][name] = info["resource"]["autoscaleSettings"]["maxThroughput"]
+    if dep["wave"] in ("drill-a", "drill-c"):
+        network = dep["network"]
+        attrs = az("network", "bastion", "show", "--subscription", dep["subscription"],
+                   "-g", dep["resourceGroup"], "-n", "bastion-" + dep["wave"])
+        require(attrs["id"].lower() == network["bastionId"].lower() and attrs["enableTunneling"] is True
+                and attrs["sku"]["name"] == "Standard" and attrs["provisioningState"] == "Succeeded"
+                and attrs["tags"]["runId"] == p["runId"], "Bastion deployment mismatch")
     verify_inventory(dep, p)
 
 

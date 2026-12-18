@@ -62,7 +62,7 @@ def pending_job(folder, arm, dep, vm, current):
     return rec
 
 
-def cosmos_ready(cosmos):
+def cosmos_ready(cosmos, checks=None):
     """Check the deployed containers with the loader identity. Never follow redirects."""
     host = urlsplit(cosmos["endpoint"]).hostname
     require(host == cosmos["accountName"] + ".documents.azure.com", "unexpected Cosmos endpoint")
@@ -72,17 +72,23 @@ def cosmos_ready(cosmos):
                          "&resource=https%3A%2F%2Fcosmos.azure.com", headers={"Metadata": "true"})
             response = imds.getresponse()
             if response.status != 200:
+                print(f"Managed identity unavailable (HTTP {response.status})", flush=True)
                 return False
             token = json.loads(response.read())["access_token"]
         headers = {"Authorization": quote("type=aad&ver=1.0&sig=" + token, safe=""),
                    "x-ms-date": formatdate(usegmt=True), "x-ms-version": "2018-12-31"}
+        observed = {}
         for key in ("verticesContainer", "gremlinContainer"):
             path = "/dbs/{}/colls/{}".format(quote(cosmos["databaseName"], safe=""), quote(cosmos[key], safe=""))
             with closing(HTTPSConnection(host, timeout=10)) as conn:
                 conn.request("GET", path, headers=headers)
                 response = conn.getresponse()
                 if response.status != 200 or json.loads(response.read())["id"] != cosmos[key]:
+                    print(f"Cosmos {key} unavailable (HTTP {response.status})", flush=True)
                     return False
+                observed[key] = response.status
+        if checks is not None:
+            checks.update(observed)
     except (OSError, HTTPException, ValueError, KeyError):
         return False
     return True
@@ -98,8 +104,9 @@ def ready(dep):
         probes.extend(["docker", "exec", name, "cypher-shell", "-u", "neo4j", "-p", "password", "RETURN 1;"]
                       for name in ("sim-neo4j44", "sim-neo4j526"))
     deadline = time.monotonic() + 600
+    checks = {}
     if dep["pod"] == "pod-c":
-        while not cosmos_ready(dep["cosmos"]):
+        while not cosmos_ready(dep["cosmos"], checks):
             require(time.monotonic() < deadline, "Cosmos readiness timed out")
             time.sleep(5)
     for probe in probes:
@@ -111,6 +118,22 @@ def ready(dep):
                 pass
             require(time.monotonic() < deadline, "database readiness timed out")
             time.sleep(3)
+    return checks
+
+
+def readiness_proof(folder, rec, current, checks, started_ns):
+    # Only record successful checks. Never retain managed identity tokens or HTTP bodies.
+    path = folder/rec["routeId"]/"F4-ready.json"
+    if path.exists():
+        proof = read(path)
+        require(proof["afterBoot"] == current and proof["jobId"] == rec["jobId"], "stale readiness proof")
+        return
+    service_type = subprocess.check_output(["systemctl", "show", UNIT, "-p", "Type", "--value"],
+                                           text=True).strip()
+    require(service_type == "exec", "expected systemd Type=exec")
+    save(path, dict(jobId=rec["jobId"], afterBoot=current, serviceType=service_type,
+                    invocation=os.environ["INVOCATION_ID"], startedNs=started_ns, endNs=time.time_ns(),
+                    cosmos=checks))
 
 
 def arm(run, wave, pod, revision, recovery):
@@ -151,11 +174,16 @@ def run_matrix():
     folder = BASE/"production-simulation/results/runs"/state["run"]/state["wave"]
     if not (SITE/"started").exists():
         require(current == state["boot"], "unexpected reboot before start")
+        if state["wave"] == "drill-c":
+            ready(read(SITE/"deployment.json"))
         save(SITE/"started", {"boot": current})
     else:
         dep = read(SITE/"deployment.json")
         rec = pending_job(folder, state, dep, azure_fault.metadata(), current)
-        ready(dep)
+        started = time.time_ns()
+        checks = ready(dep)
+        if state["wave"] in ("drill-a", "drill-c"):
+            readiness_proof(folder, rec, current, checks, started)
         print("Resuming authorized F4", rec["routeId"], flush=True)
         args.append("--continue-reboot")
     result = subprocess.run(args)

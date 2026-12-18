@@ -11,7 +11,7 @@ import time
 from urllib.request import build_opener, ProxyHandler, Request
 from urllib.parse import urlsplit
 
-from evidence import SOURCES, checksum, identity, read, require, route, save, scenarios
+from evidence import DRILLS, WAVES, SOURCES, checksum, identity, read, require, route, save, scenarios
 
 SERVICES = {"postgres": ("sim-postgres-src", 5432), "age": ("sim-age-src", 5433),
             "neo4j44": ("sim-neo4j44", 7687), "neo4j526": ("sim-neo4j526", 7688),
@@ -31,10 +31,10 @@ def authorize(dep, vm, role, event, run, source, target, job):
     require(dep.pop("receiptSHA256") == checksum(dep) and dep["mode"] == "azure" and
             dep["provisioningState"] == "Succeeded" and dep["runId"] == run, "wrong deployment")
     require((wave in ("wave3", "wave4") or
-             (wave == "drill" and run.startswith("drill-") and pod == "pod-b"
-              and dep["resourceGroup"] == f"rg-pggql-{run}-pod-b")) and source in SOURCES[pod] and target in ("pg18", "pg19"),
+             (wave in DRILLS and run.startswith("drill-") and pod == DRILLS[wave]
+              and dep["resourceGroup"] == f"rg-pggql-{run}-{pod}")) and source in SOURCES[pod] and target in ("pg18", "pg19"),
             "outside recovery matrix")
-    scale = {"wave3": "p2", "wave4": "p3", "drill": "p0"}[wave]
+    scale, = WAVES[wave]
     scenario = scenarios(scale, source, target, wave)
     name = route(pod, scale, source, target, scenario)
     require(event in ("F2", "F3", "F4") and event in scenario.split("+") and
