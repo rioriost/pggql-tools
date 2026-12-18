@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import statistics
 import sys
+import tempfile
 import uuid
 
 import activity
@@ -22,6 +23,14 @@ SOURCES = {"pod-a": ("csv", "neo4j44", "neo4j526"), "pod-b": ("postgres", "age")
 SCALES = {"wave0": ("tiny",), "wave1": ("tiny", "p0"), "wave2": ("p1",),
           "wave3": ("p2",), "wave4": ("p3",)}
 
+WAVES = {**SCALES, "drill": ("p0",)}
+
+
+def wave_pods(wave):
+    if wave == "drill":
+        return {"pod-b": ("postgres", "age")}
+    return SOURCES if wave != "wave0" else {"local": ("csv", "postgres", "age", "neo4j526")}
+
 
 def require(condition, message):
     if not condition:
@@ -32,7 +41,10 @@ def threshold_rows(total, event):
     return total * {"F1": 25, "F2": 40, "F3": 60, "F4": 75}[event] // 100
 
 
-def scenarios(scale, source, target):
+def scenarios(scale, source, target, wave=None):
+    if wave == "drill":
+        require(scale == "p0" and source in wave_pods(wave)["pod-b"], "invalid drill scope")
+        scale = "p3"
     if scale in ("tiny", "p0", "p1"):
         return "F1"
     if scale == "p3":
@@ -43,14 +55,14 @@ def scenarios(scale, source, target):
 
 
 def matrix(wave):
-    pods = SOURCES if wave != "wave0" else {"local": ("csv", "postgres", "age", "neo4j526")}
-    for scale in SCALES[wave]:
+    pods = wave_pods(wave)
+    for scale in WAVES[wave]:
         for pod, sources in pods.items():
             for source in sources:
                 for target in ("pg18", "pg19"):
                     yield route(pod, scale, source, target, "")
                     if scale != "tiny" or (pod, source, target) == ("local", "postgres", "pg18"):
-                        yield route(pod, scale, source, target, scenarios(scale, source, target))
+                        yield route(pod, scale, source, target, scenarios(scale, source, target, wave))
 
 
 def route(pod, scale, source, target, scenario):
@@ -85,9 +97,12 @@ def read(path):
 
 
 def save(path, obj):
-    with path.open("x") as f:
+    # Publish only complete files and never replace an existing proof.
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent) as f:
         json.dump(obj, f, indent=2)
         f.write("\n")
+        f.flush()
+        os.link(f.name, path)
 
 
 def plan_hash(plan):
@@ -130,7 +145,7 @@ def phase_times(stage, report):
 def validate(directory, run, wave, rec):
     pod, scale, src, target, fault = (rec[k] for k in ("pod", "scale", "source", "target", "scenario"))
     name = route(pod, scale, src, target, fault)
-    require(pod in (*SOURCES, "local") and scale in SCALES[wave] and target in ("pg18", "pg19")
+    require(pod in (*SOURCES, "local") and scale in WAVES[wave] and target in ("pg18", "pg19")
             and src in SOURCES.get(pod, sum(SOURCES.values(), ())), "unexpected route")
     job, graph = identity(run, wave, name)
     require((rec["runId"], rec["wave"], rec["routeId"], rec["jobId"], rec["targetGraph"]) ==
@@ -168,10 +183,12 @@ def validate(directory, run, wave, rec):
             (20260829, spec["shards"], spec["fixture"]), "input manifest")
     events = [] if fault in ("", "429") else fault.split("+")
     steps = ["config", "plan"] + events + (["resume"] if events else ["load", "replay"])
+    if events and wave in ("wave3", "wave4", "drill"):
+        steps.append("replay")
     steps += ["verify", "publish", "status", "rangedigest"]
     require([s["stage"] for s in rec["stages"]] == steps, "missing or reordered stages")
     phases, pg, traces = {}, {}, {}
-    sampled = set(events) | ({"resume"} if events else {"load", "replay"}) | {"verify"}
+    sampled = set(events) | (set(steps) & {"load", "resume", "replay", "verify"})
     expected_pg = {f"{stage}-pg-{point}.json" for stage in sampled for point in ("before", "after")}
     require({k for k in files if k.endswith(("-pg-before.json", "-pg-after.json"))}
             == (expected_pg if rec["format"] >= 3 else set()), "PostgreSQL artifact list")
@@ -323,12 +340,21 @@ def validate(directory, run, wave, rec):
                 "missing resource telemetry")
         if metric.get("driver") == "azure-linux-v1":
             require(metric == summarize(rec, directory), "raw telemetry mismatch")
+            if "F4" in events:
+                proof = report("F4")
+                expected_boot = proof["beforeBoot"]
+                for stage in rec["stages"]:
+                    require(stage["diskStart"]["bootId"] == expected_boot, "wrong boot for disk window")
+                    if stage["stage"] == "F4":
+                        expected_boot = proof["afterBoot"]
         if src in ("cosmos", "gremlin"):
             require(metric["requestUnits"] > 0, "missing Cosmos request units")
     written = report("resume" if events else "load")
     return {"routeId": name, "format": rec["format"], "phaseMs": phases, "postgres": pg, "activity": traces,
             "pod": pod, "startNs": rec["startNs"], "endNs": rec["endNs"],
             "targetExecution": rec.get("targetExecution"),
+            "rebootGapMs": (next(s["endNs"] for s in rec["stages"] if s["stage"] == "F4")
+                            - traces["F4"]["endNs"]) / 1e6 if "F4" in traces else None,
             "metrics": metric, "workers": written["writerWorkers"],
             "batchRows": plan["config"]["limits"]["batchRows"], "finalizeMs": written["finalizeMs"],
             "platform": rec["platform"], "binaries": rec["binaries"], "revision": rec["revision"], "targetRootSHA256": d["actualRoot"], "nodes": a["targetNodes"],
@@ -355,13 +381,16 @@ def collect(folder, wave, run):
     require(route_dirs == expected, "incomplete or extra route directories")
     rows, versions, hardware = [], set(), {}
     if wave != "wave0":
-        for pod in SOURCES:
+        for pod in wave_pods(wave):
             dep = read(folder / (pod + "-deployment.json"))
             require(dep.pop("receiptSHA256") == checksum(dep) and dep["runId"] == run and
                     dep["wave"] == wave and dep["pod"] == pod and dep["mode"] == "azure" and
                     dep["provisioningState"] == "Succeeded" and len(dep["vms"]) == 3 and
                     all(vm["size"] for vm in dep["vms"]) and dep["disks"] and dep["subscription"],
                     "invalid deployment receipt")
+            if wave in ("wave3", "wave4", "drill"):
+                from deployment import verify_inventory
+                verify_inventory(dep, dep["parameters"])
             inventory = dep["disks"]
             if any(not d.get("sizeGiB") or not d.get("mbps") or not d.get("iops") for d in inventory):
                 observed = read(folder / (pod + "-inventory.json"))
@@ -444,11 +473,22 @@ def markdown(summary):
     md = ["# " + summary["wave"] + " · " + ", ".join(summary["runIds"]), "",
           "Durations in ms, median [min, max].", "",
           "|Route|Target execution|Load or resume|Verify|Peak RSS (bytes)|", "|---|---|---:|---:|---:|"]
-    for row, group in zip(summary["distributions"], zip(*summary["trials"])):
+    groups = {g[0]["routeId"]: g for g in zip(*summary["trials"])}
+    for row in summary["distributions"]:
+        group = groups[row["routeId"]]
         times = row["stageMs"]
         md.append(f"|{row['routeId']}|{row['targetExecution']}|{interval(times.get('load') or times['resume'])}|"
                   f"{interval(times['verify'])}|{max(x['peakRSSBytes'] for x in group)}|")
-    if not summary["distributions"][0]["phaseMs"]:
+    if summary["recoveryOnly"]:
+        md.extend(["", "## Recovery only (excluded from performance)", "",
+                   "The gap spans the last pre-reboot activity sample through the post-boot checkpoint. "
+                   "It includes reconnection and readiness checks. Resource peaks cover sampled windows only.", "",
+                   "|Run|Route|Pre-reboot sample window (ns UTC)|Gap ms|Resume ms|", "|---|---|---|---:|---:|"])
+        for item in summary["recoveryOnly"]:
+            for run, obs in zip(summary["runIds"], item["observations"]):
+                md.append(f"|{run}|{item['routeId']}|{obs['startNs']}–{obs['endNs']}|"
+                          f"{obs['gapMs']}|{obs['resumeMs']:.3f}|")
+    if not summary["distributions"] or not summary["distributions"][0]["phaseMs"]:
         return md
     md.extend(["", "## CLI phase durations", "", "|Route|Stage|Phase|Samples|ms, median [min, max]|",
                "|---|---|---|---:|---:|"])
@@ -490,7 +530,7 @@ def markdown(summary):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--wave", choices=SCALES, required=True)
+    parser.add_argument("--wave", choices=WAVES, required=True)
     parser.add_argument("--run-id", default=os.getenv("PRODSIM_RUN_ID"))
     parser.add_argument("--results-dir", type=Path)
     parser.add_argument("--manifest", type=Path)
@@ -513,13 +553,27 @@ def main():
         folder = args.results_dir if i == 0 and args.results_dir else root / run / args.wave
         trials.append(collect(folder, args.wave, run))
     if args.performance:
+        require(args.wave != "drill", "rehearsals are excluded from performance comparisons")
         require(len(trials) >= 2, "performance comparisons need repeated independent runs")
         for rows in trials:
             for row in rows:
-                require(row["metrics"] and not row["metrics"].get("rebootSampled") and max(row["peakRSSBytes"],row["metrics"]["loaderPeakBytes"]) < 2**31,
+                metric = row["metrics"]
+                require(metric and metric.get("rebootSampled") is ("F4" in row["stageMs"])
+                        and max(row["peakRSSBytes"], metric["loaderPeakBytes"]) < 2**31,
                         "missing telemetry or memory budget exceeded")
-    summary = {"performanceChecked": args.performance, "wave": args.wave, "runIds": runs, "trials": trials, "status": "PASS"}
-    summary["distributions"] = [trial_summary(group, args.performance) for group in zip(*trials)]
+    summary = dict(performanceChecked=args.performance, wave=args.wave, runIds=runs, trials=trials,
+                   status="PASS", distributions=[], recoveryOnly=[])
+    for group in zip(*trials):
+        result = trial_summary(group, args.performance)
+        if "F4" in result["stageMs"]:
+            observations = []
+            for row in group:
+                trace = row["activity"].get("F4", {})
+                observations.append(dict(startNs=trace.get("startNs"), endNs=trace.get("endNs"),
+                                         gapMs=row.get("rebootGapMs"), resumeMs=row["stageMs"]["resume"]))
+            summary["recoveryOnly"].append(dict(routeId=result["routeId"], reason="F4", observations=observations))
+        else:
+            summary["distributions"].append(result)
     md = markdown(summary)
     summary["summarySHA256"] = checksum(summary)
     if args.output_json:

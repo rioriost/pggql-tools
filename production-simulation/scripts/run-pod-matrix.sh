@@ -11,11 +11,11 @@ source "${SCRIPT_DIR}/common.sh"
 usage() {
     cat <<'EOF'
 Usage:
-  run-pod-matrix.sh --pod <pod-a|pod-b|pod-c> --wave <wave1|wave2|wave3|wave4> [options]
+  run-pod-matrix.sh --pod <pod-a|pod-b|pod-c> --wave <wave1|wave2|wave3|wave4|drill> [options]
 
 Options:
   --pod <pod-a|pod-b|pod-c>               Pod identifier (required)
-  --wave <wave1|wave2|wave3|wave4>        Wave identifier (default: wave1)
+  --wave <wave1|wave2|wave3|wave4|drill>        Wave identifier (default: wave1)
   --scale <tiny|P0|P1|P2|P3>              Scale phase(s), comma-separated (default based on wave)
   --sources <list>                        Space or comma-separated sources (default: pod assigned sources)
   --fixture-root <dir>                    Directory holding generated fixtures (default: /data/fixtures)
@@ -80,7 +80,8 @@ done
 
 if [ -z "$BATCH_ROWS" ]; then
     case "$WAVE" in
-        wave3|wave4) BATCH_ROWS=50000 ;;
+        drill) BATCH_ROWS=500 ;;
+        wave3|wave4) BATCH_ROWS=10000 ;;
         wave1) BATCH_ROWS=5000 ;;
         *) BATCH_ROWS=10000 ;;
     esac
@@ -92,6 +93,7 @@ if [ -z "$SCALES_INPUT" ]; then
         wave2) SCALES_INPUT="P1" ;;
         wave3) SCALES_INPUT="P2" ;;
         wave4) SCALES_INPUT="P3" ;;
+        drill) SCALES_INPUT="P0" ;;
         *) SCALES_INPUT="tiny" ;;
     esac
 fi
@@ -104,6 +106,10 @@ IFS=', ' read -r -a SCALES <<< "$SCALES_INPUT"
 IFS=', ' read -r -a SOURCES <<< "$SOURCES_INPUT"
 
 start_run
+if [ "$WAVE" = drill ]; then
+    [[ "$POD" = pod-b && "$PRODSIM_RUN_ID" = drill-* && "$SCALES_INPUT" = P0 &&
+       "$PARALLEL_TARGETS" = false && "$SKIP_FAULT" = false ]] || die "Invalid drill"
+fi
 ensure_binaries_built
 
 execute_single_target_lane() (
@@ -151,6 +157,7 @@ for scale in "${SCALES[@]}"; do
     FIXTURE_DIR="${FIXTURE_ROOT}/${NORM_SCALE}"
     unset PRODSIM_FIXTURE_MS
     if [ ! -f "$FIXTURE_DIR/manifest.json" ]; then
+        [ "$CONTINUE_REBOOT" != true ] || die "Missing original fixture"
         started="$(epoch_ms)"
         pggql_sim_fixturegen "$NORM_SCALE" "$PRODSIM_SEED" "$FIXTURE_DIR"
         export PRODSIM_FIXTURE_MS=$(( $(epoch_ms) - started ))
@@ -159,11 +166,15 @@ for scale in "${SCALES[@]}"; do
         if [ "$CONTINUE_REBOOT" = true ]; then
             # Resume only the one pending F4. Never seed over its frozen source.
             pending="$RUN_ROOT/$WAVE/$POD-$NORM_SCALE-$src-pg19-fault-"
-            if [ "$NORM_SCALE" = p3 ]; then pending+="F3+F4"; else pending+="F4"; fi
-            if [ ! -f "$pending/pending.json" ] || [ -f "$pending/F4.json" ]; then continue; fi
+            if [ "$NORM_SCALE" = p3 ] || [ "$WAVE" = drill ]; then pending+="F3+F4"; else pending+="F4"; fi
+            if [ ! -f "$pending/pending.json" ] || [ -f "$pending-receipt.json" ]; then continue; fi
             execute_single_target_lane "$NORM_SCALE" "$src" pg19 "$PG19_DSN" --scenario auto --continue-reboot
             CONTINUE_REBOOT=false
             continue
+        fi
+        # Never seed over prior attempts, including an incomplete route without a receipt.
+        if compgen -G "$RUN_ROOT/$WAVE/$POD-$NORM_SCALE-$src-pg*" >/dev/null; then
+            die "Existing attempts for $src, refusing to reseed"
         fi
         started="$(epoch_ms)"
         case "$src" in

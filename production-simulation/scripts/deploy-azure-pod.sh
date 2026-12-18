@@ -18,7 +18,7 @@ Usage:
 
 Options:
   --pod <pod-a|pod-b|pod-c>               Pod identifier (required)
-  --wave <wave1|wave2|wave3|wave4>        Wave identifier (default: wave1)
+  --wave <wave1|wave2|wave3|wave4|drill>        Wave identifier (default: wave1)
   --resource-group <name>                 Override target resource group name
   --location <region>                     Override Azure region
   --ssh-public-key <key-or-path>          SSH public key string or path to .pub file
@@ -89,7 +89,7 @@ done
 [ -n "$POD" ] || die "--pod <pod-a|pod-b|pod-c> is required"
 
 start_run cloud
-[[ "$WAVE" =~ ^wave[1-4]$ ]] || die "Invalid wave"
+[[ "$WAVE" =~ ^(wave[1-4]|drill)$ ]] || die "Invalid wave"
 if [ -z "$RG_NAME" ]; then
     RG_NAME="$(pod_resource_group "$POD")"
 fi
@@ -101,6 +101,7 @@ TEMPLATE_FILE="${PRODSIM_DIR}/infra/main.bicep"
 
 if [ -z "$OUTPUT_PATH" ]; then
     OUTPUT_PATH="${RUN_ROOT}/${WAVE}/${POD}-deployment.json"
+    if [ "$DRY_RUN" = true ]; then OUTPUT_PATH="${RUN_ROOT}/${WAVE}/${POD}-preview.json"; fi
 fi
 
 # Resolve SSH public key from input, file, or ~/.ssh/*.pub
@@ -125,53 +126,14 @@ if [ -z "$ALLOWED_ADMIN_CIDR" ]; then
     fi
 fi
 
+if [ "$WAVE" = drill ]; then
+    [ "$RG_NAME" = "rg-pggql-$PRODSIM_RUN_ID-pod-b" ] || die "Drills need a dedicated run-scoped group"
+fi
 STARTED_AT="$(utc_now)"
 START_MS="$(epoch_ms)"
 
 log_step "Validating Bicep template ${TEMPLATE_FILE}"
 az bicep build --file "$TEMPLATE_FILE" --stdout >/dev/null
-
-if [ "$DRY_RUN" = "true" ]; then
-    log_info "Dry-run mode enabled; writing validated deployment plan receipt to ${OUTPUT_PATH}"
-    COMPLETED_AT="$(utc_now)"
-    END_MS="$(epoch_ms)"
-    DURATION_MS=$((END_MS - START_MS))
-    DRY_JSON="$(python3 - "$POD" "$WAVE" "$RG_NAME" "$LOCATION" "$PARAM_FILE" "$STARTED_AT" "$COMPLETED_AT" "$DURATION_MS" <<'PY'
-import json
-import sys
-
-pod, wave, rg, loc, param_file, started, completed, dur = sys.argv[1:9]
-with open(param_file, "r", encoding="utf-8") as fh:
-    params = json.load(fh).get("parameters", {})
-
-payload = {
-    "apiVersion": "pggql.tools/sim-v1",
-    "kind": "PodDeploymentReceipt",
-    "mode": "dry-run",
-    "pod": pod,
-    "wave": wave,
-    "resourceGroup": rg,
-    "location": loc,
-    "startedAt": started,
-    "completedAt": completed,
-    "durationMs": int(dur),
-    "parameters": {k: v.get("value") for k, v in params.items()},
-    "sourceVm": {"vmId": "", "vmName": "source-vm", "privateIp": "10.42.1.4", "publicIp": ""},
-    "targetPg18Vm": {"vmId": "", "vmName": "target-pg18-vm", "privateIp": "10.42.1.5", "publicIp": ""},
-    "targetPg19Vm": {"vmId": "", "vmName": "target-pg19-vm", "privateIp": "10.42.1.6", "publicIp": ""}
-}
-print(json.dumps(payload))
-PY
-)"
-    write_json_receipt "$OUTPUT_PATH" "$DRY_JSON"
-    log_info "Dry-run deployment receipt written to ${OUTPUT_PATH}"
-    exit 0
-fi
-
-log_step "Creating Azure Resource Group ${RG_NAME} in ${LOCATION}"
-[ ! -e "$OUTPUT_PATH" ] || die "Deployment receipt already exists"
-python3 "$SCRIPT_DIR/ownership.py" --reserve "$RG_NAME" "$POD" "$LOCATION"
-subscription="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["subscription"])' "$RUN_ROOT/owners/$POD.json")"
 
 BICEP_OVERRIDES=(
     "podName=${POD}"
@@ -191,17 +153,63 @@ BICEP_OVERRIDES=(
 [ -n "$COSMOS_CAPACITY_MODE" ] && BICEP_OVERRIDES+=("cosmosCapacityMode=${COSMOS_CAPACITY_MODE}")
 [ -n "$COSMOS_MAX_THROUGHPUT" ] && BICEP_OVERRIDES+=("cosmosMaxAutoscaleThroughput=${COSMOS_MAX_THROUGHPUT}")
 
+export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+effective="$(mktemp)"
+trap 'rm -f "$effective"' EXIT
+subscription="$(python3 "$SCRIPT_DIR/deployment.py" "$PARAM_FILE" "$effective" "$DRY_RUN" "${BICEP_OVERRIDES[@]}")"
+if [ "$DRY_RUN" = "true" ]; then
+    log_info "Dry-run mode enabled; writing validated deployment plan receipt to ${OUTPUT_PATH}"
+    COMPLETED_AT="$(utc_now)"
+    END_MS="$(epoch_ms)"
+    DURATION_MS=$((END_MS - START_MS))
+    DRY_JSON="$(python3 - "$POD" "$WAVE" "$RG_NAME" "$LOCATION" "$effective" "$STARTED_AT" "$COMPLETED_AT" "$DURATION_MS" <<'PY'
+import json
+import sys
+
+pod, wave, rg, loc, param_file, started, completed, dur = sys.argv[1:9]
+from deployment import public, parameters
+
+payload = {
+    "apiVersion": "pggql.tools/sim-v1",
+    "kind": "PodDeploymentReceipt",
+    "mode": "dry-run",
+    "pod": pod,
+    "wave": wave,
+    "resourceGroup": rg,
+    "location": loc,
+    "startedAt": started,
+    "completedAt": completed,
+    "durationMs": int(dur),
+    "parameters": public(parameters(param_file)),
+    "sourceVm": {"vmId": "", "vmName": "source-vm", "privateIp": "10.42.1.4", "publicIp": ""},
+    "targetPg18Vm": {"vmId": "", "vmName": "target-pg18-vm", "privateIp": "10.42.1.5", "publicIp": ""},
+    "targetPg19Vm": {"vmId": "", "vmName": "target-pg19-vm", "privateIp": "10.42.1.6", "publicIp": ""}
+}
+print(json.dumps(payload))
+PY
+)"
+    write_json_receipt "$OUTPUT_PATH" "$DRY_JSON"
+    log_info "Dry-run deployment receipt written to ${OUTPUT_PATH}"
+    exit 0
+fi
+
+log_step "Creating Azure Resource Group ${RG_NAME} in ${LOCATION}"
+[ ! -e "$OUTPUT_PATH" ] || die "Deployment receipt already exists"
+python3 -c 'import sys, deployment as d; d.check_quota(d.parameters(sys.argv[1]), sys.argv[2])' "$effective" "$subscription"
+python3 "$SCRIPT_DIR/ownership.py" --reserve "$RG_NAME" "$POD" "$LOCATION"
+[ "$subscription" = "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["subscription"])' "$RUN_ROOT/owners/$POD.json")" ] || die "Subscription changed"
+
 DEPLOY_NAME="${POD}-${WAVE}-${PRODSIM_RUN_ID:0:30}-deploy"
 log_step "Deploying Bicep template production-simulation/infra/main.bicep to ${RG_NAME} (${DEPLOY_NAME})"
 az deployment group validate --subscription "$subscription" --resource-group "$RG_NAME" \
     --name "$DEPLOY_NAME" --template-file "$TEMPLATE_FILE" \
-    --parameters "@${PARAM_FILE}" "${BICEP_OVERRIDES[@]}" --output none
+    --parameters "@$effective" --output none
 RAW_DEPLOY_JSON="$(
     az deployment group create --subscription "$subscription" \
         --resource-group "$RG_NAME" \
         --name "$DEPLOY_NAME" \
         --template-file "${PRODSIM_DIR}/infra/main.bicep" \
-        --parameters "@${PARAM_FILE}" "${BICEP_OVERRIDES[@]}" \
+        --parameters "@$effective" \
         --output json
 )"
 
@@ -210,9 +218,9 @@ END_MS="$(epoch_ms)"
 DURATION_MS=$((END_MS - START_MS))
 
 export PRODSIM_SUBSCRIPTION="$subscription"
-PRODSIM_ENVIRONMENT="$(az vm list --subscription "$subscription" -g "$RG_NAME" --query '[].{id:id,size:hardwareProfile.vmSize}' -o json)"
-PRODSIM_DISKS="$(az disk list --subscription "$subscription" -g "$RG_NAME" --query '[].{id:id,vm:managedBy,sizeGiB:diskSizeGB || diskSizeGb,iops:diskIOPSReadWrite || diskIopsReadWrite,mbps:diskMBpsReadWrite || diskMbpsReadWrite}' -o json)"
-export PRODSIM_ENVIRONMENT PRODSIM_DISKS
+PRODSIM_ENVIRONMENT="$(az vm list --subscription "$subscription" -g "$RG_NAME" --query '[].{id:id,size:hardwareProfile.vmSize,zones:zones,data:storageProfile.dataDisks[].{id:managedDisk.id,lun:lun}}' -o json)"
+PRODSIM_DISKS="$(az disk list --subscription "$subscription" -g "$RG_NAME" --query '[].{id:id,sku:sku.name,zones:zones,vm:managedBy,sizeGiB:diskSizeGB || diskSizeGb,iops:diskIOPSReadWrite || diskIopsReadWrite,mbps:diskMBpsReadWrite || diskMbpsReadWrite}' -o json)"
+export PRODSIM_ENVIRONMENT PRODSIM_DISKS effective
 RECEIPT_JSON="$(python3 - "$RAW_DEPLOY_JSON" "$POD" "$WAVE" "$RG_NAME" "$LOCATION" "$STARTED_AT" "$COMPLETED_AT" "$DURATION_MS" <<'PY'
 import json
 import sys
@@ -269,6 +277,8 @@ receipt = {
         "gremlinContainer": out_val("cosmosGremlinContainer", "")
     }
 }
+from deployment import observe
+observe(receipt, os.environ["effective"])
 print(json.dumps(receipt))
 PY
 )"

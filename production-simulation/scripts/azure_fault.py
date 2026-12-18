@@ -30,10 +30,12 @@ def authorize(dep, vm, role, event, run, source, target, job):
     pod, wave = dep["pod"], dep["wave"]
     require(dep.pop("receiptSHA256") == checksum(dep) and dep["mode"] == "azure" and
             dep["provisioningState"] == "Succeeded" and dep["runId"] == run, "wrong deployment")
-    require(wave in ("wave3", "wave4") and source in SOURCES[pod] and target in ("pg18", "pg19"),
+    require((wave in ("wave3", "wave4") or
+             (wave == "drill" and run.startswith("drill-") and pod == "pod-b"
+              and dep["resourceGroup"] == f"rg-pggql-{run}-pod-b")) and source in SOURCES[pod] and target in ("pg18", "pg19"),
             "outside recovery matrix")
-    scale = "p2" if wave == "wave3" else "p3"
-    scenario = scenarios(scale, source, target)
+    scale = {"wave3": "p2", "wave4": "p3", "drill": "p0"}[wave]
+    scenario = scenarios(scale, source, target, wave)
     name = route(pod, scale, source, target, scenario)
     require(event in ("F2", "F3", "F4") and event in scenario.split("+") and
             identity(run, wave, name)[0] == job, "wrong fault or job")

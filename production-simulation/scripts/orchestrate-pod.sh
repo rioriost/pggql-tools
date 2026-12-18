@@ -24,6 +24,10 @@ PARALLEL_TARGETS=false
 CONTINUE_REBOOT=false
 ALLOW_REBOOT=""
 BASTION_PORT=""
+PG18_PORT=""
+PG19_PORT=""
+BATCH_ROWS=""
+REATTACH=false
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -32,7 +36,11 @@ while [ "$#" -gt 0 ]; do
         --scales|--scale) SCALES_OVERRIDE="$2"; shift 2 ;;
         --ssh-key) SSH_KEY_PATH="$2"; shift 2 ;;
         --skip-bootstrap) SKIP_BOOTSTRAP="true"; shift 1 ;;
-        --continue-reboot) SKIP_BOOTSTRAP=true; CONTINUE_REBOOT=true; shift ;;
+        --continue-reboot) REATTACH=true; CONTINUE_REBOOT=true; shift ;;
+        --reattach) REATTACH=true; shift ;;
+        --batch-rows) BATCH_ROWS="$2"; shift 2 ;;
+        --pg18-bastion-port) PG18_PORT="$2"; shift 2 ;;
+        --pg19-bastion-port) PG19_PORT="$2"; shift 2 ;;
         --bastion-port) BASTION_PORT="$2"; shift 2 ;;
         --allow-loader-reboot) ALLOW_REBOOT="${PRODSIM_RUN_ID:-}"; shift ;;
         --skip-fault) SKIP_FAULT="true"; shift 1 ;;
@@ -46,14 +54,14 @@ done
 start_run cloud
 mkdir -p "$WORK_ROOT"
 PRODSIM_METRICS_DRIVER="${PRODSIM_METRICS_DRIVER:-/home/$ADMIN_USER/pggql-sim/production-simulation/scripts/azure_metrics.py}"
-[[ "$WAVE" =~ ^wave[1-4]$ ]] || die "Invalid wave"
+[[ "$WAVE" =~ ^(wave[1-4]|drill)$ ]] || die "Invalid wave"
 pod_default_sources "$POD" >/dev/null
 DEPLOY_RECEIPT="${RUN_ROOT}/${WAVE}/${POD}-deployment.json"
 [ -f "$DEPLOY_RECEIPT" ] || die "Deployment receipt not found: ${DEPLOY_RECEIPT}"
 [ -f "$SSH_KEY_PATH" ] || die "SSH private key not found: ${SSH_KEY_PATH}"
 
 SIM_TAGS=""
-if [[ "$WAVE" =~ ^wave[34]$ ]] && [ "$SKIP_FAULT" != true ] && [ -z "${PRODSIM_FAULT_DRIVER:-}" ]; then
+if [[ "$WAVE" =~ ^(wave[34]|drill)$ ]] && [ "$SKIP_FAULT" != true ] && [ -z "${PRODSIM_FAULT_DRIVER:-}" ]; then
     [ "$ALLOW_REBOOT" = "$PRODSIM_RUN_ID" ] || die "Recovery wave requires --allow-loader-reboot"
     SIM_TAGS=simfault
     PRODSIM_FAULT_DRIVER=/etc/pggql-sim/azure_fault.py
@@ -63,15 +71,17 @@ BUILD_DIR="$(mktemp -d "$WORK_ROOT/${POD}-build.XXXXXXXX")"
 LINUX_TOOLS_BIN="$BUILD_DIR/pggql-tools"
 LINUX_SIM_BIN="$BUILD_DIR/pggql-sim"
 cleanup_build() {
-    rm -f "$LINUX_TOOLS_BIN" "$LINUX_SIM_BIN"
+    rm -f "$LINUX_TOOLS_BIN" "$LINUX_SIM_BIN" "$BUILD_DIR/ssh.conf"
     rmdir "$BUILD_DIR"
 }
 trap cleanup_build EXIT
+if [ "$REATTACH" = false ]; then
 (
     log_step "Cross-compiling linux/amd64 binaries"
     (cd "$REPO_ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags "$SIM_TAGS" -o "$LINUX_TOOLS_BIN" ./cmd/pggql-tools)
     (cd "$REPO_ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$LINUX_SIM_BIN" ./cmd/pggql-sim)
 )
+fi
 
 read -r POD_RG SRC_PUB_IP SRC_PRIV_IP PG18_PUB_IP PG18_PRIV_IP PG19_PUB_IP PG19_PRIV_IP COSMOS_ENDPOINT COSMOS_DB <<< "$(
     python3 - "$DEPLOY_RECEIPT" "$POD" "$WAVE" <<'PY'
@@ -120,7 +130,7 @@ require(owner["name"] == sys.argv[2] and existing(owner, os.environ["PRODSIM_RUN
 PY
 
 HOST_CHECK=accept-new
-if [ "$CONTINUE_REBOOT" = true ]; then HOST_CHECK=yes; fi
+if [ "$REATTACH" = true ]; then HOST_CHECK=yes; fi
 SSH_OPTS=(
     -i "$SSH_KEY_PATH"
     -o "StrictHostKeyChecking=$HOST_CHECK"
@@ -130,11 +140,17 @@ SSH_OPTS=(
     -o LogLevel=ERROR
 )
 collect_args=()
+configure_tunnel() {
+    local host="$1" port="$2"
+    [ -n "$port" ] || return 0
+    [[ "$host" =~ ^[0-9.]+$ && "$port" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ] || die "Invalid tunnel"
+    printf 'Host %s\n  HostName 127.0.0.1\n  HostKeyAlias %s\n  Port %s\n' "$host" "$host" "$port" >> "$BUILD_DIR/ssh.conf"
+}
+configure_tunnel "$SRC_PUB_IP" "$BASTION_PORT"
+configure_tunnel "$PG18_PUB_IP" "$PG18_PORT"
+configure_tunnel "$PG19_PUB_IP" "$PG19_PORT"
+if [ -f "$BUILD_DIR/ssh.conf" ]; then SSH_OPTS+=(-F "$BUILD_DIR/ssh.conf"); fi
 if [ -n "$BASTION_PORT" ]; then
-    [ "$CONTINUE_REBOOT" = true ] || die "--bastion-port requires --continue-reboot"
-    [[ "$BASTION_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$BASTION_PORT" -le 65535 ] || die "Invalid port"
-    SSH_OPTS+=(-o "HostKeyAlias=$SRC_PUB_IP" -o "Port=$BASTION_PORT")
-    SRC_PUB_IP=127.0.0.1
     collect_args+=(--bastion-port "$BASTION_PORT")
 elif [ -n "${PGGQL_SSH_BIND_ADDRESS:-}" ]; then
     SSH_OPTS+=(-o "BindAddress=${PGGQL_SSH_BIND_ADDRESS}")
@@ -174,7 +190,9 @@ upload_and_bootstrap_vm() {
     ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${host}" "chmod +x ~/pggql-sim/bin/* ~/pggql-sim/production-simulation/scripts/*.sh ~/pggql-sim/production-simulation/scripts/azure_*.py && sudo ~/pggql-sim/production-simulation/scripts/bootstrap-vm.sh --role ${role} ${svc_args[*]}"
 }
 
-if [ "$SKIP_BOOTSTRAP" != "true" ]; then
+if [ "$REATTACH" = true ]; then
+    log_step "Attaching to the original job without uploading files"
+elif [ "$SKIP_BOOTSTRAP" != "true" ]; then
     log_step "[${POD}] Bootstrapping source-vm (${SRC_PUB_IP}), target-pg18-vm (${PG18_PUB_IP}), and target-pg19-vm (${PG19_PUB_IP}) in parallel"
 
     case "$POD" in
@@ -205,7 +223,7 @@ else
     ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "chmod +x ~/pggql-sim/bin/* ~/pggql-sim/production-simulation/scripts/*.sh ~/pggql-sim/production-simulation/scripts/azure_*.py && cp -f ~/pggql-sim/bin/pggql-tools ~/pggql-sim/bin/pggql-sim /data/bin/ && sudo install -m 0755 ~/pggql-sim/bin/pggql-tools /usr/local/bin/pggql-tools && sudo install -m 0755 ~/pggql-sim/bin/pggql-sim /usr/local/bin/pggql-sim"
 fi
 
-if [ "$SIM_TAGS" = simfault ] && [ "$CONTINUE_REBOOT" != true ]; then
+if [ "$SIM_TAGS" = simfault ] && [ "$REATTACH" != true ]; then
     source "$SCRIPT_DIR/fault-setup.sh"
     setup_fault_driver
 fi
@@ -217,7 +235,10 @@ SRC_AGE_DSN="postgres://postgres:postgres@127.0.0.1:5433/sim_age?sslmode=disable
 
 MATRIX_EXTRA_ARGS=()
 if [ "$PARALLEL_TARGETS" = true ]; then MATRIX_EXTRA_ARGS+=(--parallel-targets); fi
-if [ "$CONTINUE_REBOOT" = true ]; then MATRIX_EXTRA_ARGS+=(--continue-reboot); fi
+for number in "${BATCH_ROWS:-1}" "${PRODSIM_STAGE_TIMEOUT:-86400}" "${PRODSIM_FAULT_TIMEOUT:-86400}"; do
+    [[ "$number" =~ ^[1-9][0-9]*$ ]] || die "Invalid batch or timeout"
+done
+if [ -n "$BATCH_ROWS" ]; then MATRIX_EXTRA_ARGS+=(--batch-rows "$BATCH_ROWS"); fi
 [[ "$SCALES_OVERRIDE" =~ ^[A-Za-z0-9,]*$ ]] || die "Invalid scales"
 if [ "$SKIP_FAULT" = true ]; then MATRIX_EXTRA_ARGS+=(--skip-fault); fi
 [[ "${PRODSIM_METRICS_DRIVER:-}" =~ ^[a-zA-Z0-9_./-]*$ ]] || die "Invalid metrics driver"
@@ -235,41 +256,61 @@ run_remote_resilient() {
     local step_tag="$1"
     local remote_body="$2"
     local remote_prefix="/data/tmp/orch-${PRODSIM_RUN_ID}-${POD}-${WAVE}-${step_tag}"
-    local remote_script="${remote_prefix}.sh"
-    local remote_log="${remote_prefix}.log"
+    local remote_log=/etc/pggql-sim/matrix.log
     local remote_rc="${remote_prefix}.rc"
-    local remote_pid="${remote_prefix}.pid"
+    local service=/home/azureuser/pggql-sim/production-simulation/scripts/matrix_service.py
+    local remote_folder="/home/azureuser/pggql-sim/production-simulation/results/runs/$PRODSIM_RUN_ID/$WAVE"
+    if [ "$REATTACH" = false ]; then
+        printf '%s\n' "$remote_body" | ssh "${SSH_OPTS[@]}" "$ADMIN_USER@$SRC_PUB_IP" \
+            "sudo -n python3 '$service' arm '$PRODSIM_RUN_ID' '$WAVE' '$POD' '$REVISION' '$SIM_TAGS'"
+    elif [ "$CONTINUE_REBOOT" = true ]; then
+        [ "$ALLOW_REBOOT" = "$PRODSIM_RUN_ID" ] || die "Continuation needs --allow-loader-reboot"
+        ssh "${SSH_OPTS[@]}" "$ADMIN_USER@$SRC_PUB_IP" "sudo systemctl start --no-block pggql-matrix.service"
+    fi
 
-    printf '%s\n' "$remote_body" | ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "sudo tee '${remote_script}' >/dev/null && sudo chmod 0700 '${remote_script}' && sudo rm -f '${remote_rc}' '${remote_pid}' && sudo bash -c 'nohup '${remote_script}' > '${remote_log}' 2>&1 </dev/null & echo \$! > '${remote_pid}''"
-
+    local archived=0
     local printed_lines=0 missed=0
     while true; do
         local status_out=""
         status_out="$(ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "
-            total=\$(sudo wc -l < '${remote_log}' 2>/dev/null || echo 0)
+            total=\$(sudo cat '${remote_log}' 2>/dev/null | wc -l 2>/dev/null || echo 0)
             if [ \"\$total\" -gt ${printed_lines} ]; then
                 sudo sed -n '$((printed_lines + 1)),'\"\$total\"'p' '${remote_log}' 2>/dev/null || true
             fi
             echo \"__ORCH_META__ lines=\$total\"
-            if [ -f '${remote_rc}' ]; then
-                echo \"__ORCH_RC__ \$(cat '${remote_rc}')\"
-            elif [ -f '${remote_pid}' ] && sudo kill -0 \"\$(cat '${remote_pid}')\" 2>/dev/null; then
-                echo '__ORCH_RUNNING__'
-            else
+            echo \"__ORCH_COUNT__ \$(sudo find '$remote_folder' -maxdepth 1 -name '$POD-*-receipt.json' | wc -l)\"
+            state=\$(systemctl show pggql-matrix.service -p ActiveState --value)
+            if [ \"\$state\" = failed ]; then
+                echo '__ORCH_RC__ 1'
+            elif [ \"\$state\" = inactive ] && sudo test -f '$remote_rc'; then
+                echo \"__ORCH_RC__ \$(sudo cat '$remote_rc')\"
+            elif [ \"\$state\" = inactive ]; then
                 echo '__ORCH_EXITED_NO_RC__'
+            else
+                echo '__ORCH_RUNNING__'
             fi
         " 2>/dev/null || true)"
 
         if [ -z "$status_out" ]; then
             missed=$((missed + 1))
-            [ "$missed" -lt 30 ] || die "Lost SSH. Use collect-azure-pod.sh after the job finishes"
+            if [ "$missed" = 30 ]; then
+                log_warn "SSH unavailable. Service runs independently. Use --reattach with a working tunnel."
+                missed=0
+            fi
         else
             missed=0
-            printf '%s\n' "$status_out" | grep -vE '^__ORCH_(META|RC|RUNNING|EXITED_NO_RC)__' >&2 || true
+            printf '%s\n' "$status_out" | grep -vE '^__ORCH_(META|RC|COUNT|RUNNING|EXITED_NO_RC)__' >&2 || true
             local new_lines
             new_lines="$(printf '%s\n' "$status_out" | sed -n 's/^__ORCH_META__ lines=\([0-9]*\).*/\1/p' | tail -n 1)"
             if [ -n "$new_lines" ]; then
                 printed_lines="$new_lines"
+            fi
+            local completed
+            completed="$(printf '%s\n' "$status_out" | awk '/^__ORCH_COUNT__ / {print $2}' | tail -1)"
+            if [ "${completed:-0}" -gt "$archived" ]; then
+                if collect_pod --partial; then archived="$completed"; else
+                    log_warn "Partial collection failed. Will retry and require full verification on completion."
+                fi
             fi
             if grep -q '^__ORCH_RC__ ' <<< "$status_out"; then
                 local rc
@@ -281,8 +322,13 @@ run_remote_resilient() {
                 return 1
             fi
         fi
-        sleep 30
+        sleep 15
     done
+}
+
+collect_pod() {
+    WORK_ROOT="$WORK_ROOT" "$SCRIPT_DIR/collect-azure-pod.sh" --pod "$POD" --wave "$WAVE" \
+        --ssh-key "$SSH_KEY_PATH" "${collect_args[@]+"${collect_args[@]}"}" "$@"
 }
 
 [ "$REVISION" = "$(git -C "$REPO_ROOT" rev-parse HEAD)" ] || die "Revision changed during bootstrap"
@@ -295,6 +341,8 @@ rc=0
     export PATH=/usr/local/bin:\$PATH
     export PRODSIM_RUN_ID=${PRODSIM_RUN_ID}
     export PRODSIM_REVISION=$REVISION
+    export PRODSIM_STAGE_TIMEOUT=${PRODSIM_STAGE_TIMEOUT:-86400}
+    export PRODSIM_FAULT_TIMEOUT=${PRODSIM_FAULT_TIMEOUT:-86400}
     export PRODSIM_FAULT_DRIVER=${PRODSIM_FAULT_DRIVER:-}
     export PRODSIM_METRICS_DRIVER=${PRODSIM_METRICS_DRIVER:-}
     export PRODSIM_ALLOW_REBOOT=$ALLOW_REBOOT
@@ -311,12 +359,15 @@ rc=0
         --pg19-dsn \"${PG19_REMOTE_DSN}\" \
         --source-dsn \"${SRC_PG_DSN}\" \
         --age-dsn \"${SRC_AGE_DSN}\" \
-        ${MATRIX_EXTRA_ARGS[*]:-}
+        ${MATRIX_EXTRA_ARGS[*]:-} \"\$@\"
 ) || rc=\$?
 echo \"\$rc\" > /data/tmp/orch-${PRODSIM_RUN_ID}-${POD}-${WAVE}-clean-matrix.rc
 exit \"\$rc\"
 "
 
-WORK_ROOT="$WORK_ROOT" "$SCRIPT_DIR/collect-azure-pod.sh" --pod "$POD" --wave "$WAVE" \
-    --ssh-key "$SSH_KEY_PATH" "${collect_args[@]+"${collect_args[@]}"}"
+if [ "$SKIP_FAULT" = true ] || [ -n "$SCALES_OVERRIDE" ]; then
+    collect_pod --subset
+else
+    collect_pod
+fi
 log_info "[${POD}] Orchestration complete for wave=${WAVE}"

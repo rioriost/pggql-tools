@@ -18,7 +18,7 @@ from urllib.parse import urlsplit, unquote, parse_qsl
 import activity
 from azure_metrics import disk_sample
 from target_stats import snapshot
-from evidence import (ROOTS, SCALES, SOURCES, checksum, file_sha, identity, read, require, route,
+from evidence import (ROOTS, WAVES, SOURCES, checksum, file_sha, identity, read, require, route,
                       save, scenarios, sha, threshold_rows, validate)
 
 
@@ -169,7 +169,8 @@ def interrupt(d, rec, command, cmd, event, index, env):
                 rss = next(int(line.split()[1])*1024 for line in status if line.startswith("VmHWM:"))
                 partial = dict(diskStart=disk, diskEnd=disk_sample(), peakRSSBytes=rss, peakTempBytes=peak)
             save(d / "pending.json", dict(receipt=rec, proof=proof, startNs=rec["faultStartNs"],
-                                         partial=partial))
+                                         partial=partial, inputs={k: file_sha(d/k) for k in
+                                         ("manifest.json", "plan.json", "config.yaml")}))
         # The site driver must observe the specified outage, restore service and
         # supply a probe result. Never restart arbitrary infrastructure by name.
         raw = subprocess.check_output([driver, event, rec["runId"], rec["source"], rec["target"], job],
@@ -209,19 +210,52 @@ def finish_reboot(d, job):
     pending = read(d / "pending.json")
     proof, rec = pending["proof"], pending["receipt"]
     require(rec["jobId"] == job and proof["beforeBoot"] != boot(), "no reboot since checkpoint")
-    proof.update(afterBoot=boot(), committed=checkpoint(job))
-    save(d / "F4.json", proof)
-    end = time.time_ns()
+    marker = d / "F4.json"
+    if marker.exists():
+        observed = read(marker)
+        require(observed["afterBoot"] == boot() and all(observed[k] == v for k, v in proof.items()),
+                "unexpected reboot or changed F4 proof")
+        end = observed.get("observedNs", marker.stat().st_mtime_ns)
+    else:
+        proof.update(afterBoot=boot(), committed=checkpoint(job), observedNs=time.time_ns())
+        save(marker, proof)
+        end = proof["observedNs"]
     partial = pending["partial"] or dict(peakRSSBytes=None, peakTempBytes=None)
     rec["stages"].append(dict(stage="F4", startNs=pending["startNs"], endNs=end,
                               durationNs=end-pending["startNs"], **partial))
-    save(d / "F4-pg-after.json", snapshot(sql, rec, "F4", "after"))
+    if not (d / "F4-pg-after.json").exists():
+        save(d / "F4-pg-after.json", snapshot(sql, rec, "F4", "after"))
     return rec
+
+
+def verify_fixture(d, fixture, scale):
+    pending = read(d / "pending.json")
+    for name in ("plan.json", "config.yaml", "manifest.json"):
+        require(file_sha(d/name) == pending["inputs"][name], "changed reboot input " + name)
+    manifest = read(fixture / "manifest.json")
+    require(manifest == read(d / "manifest.json") and manifest["rootSha256"] == ROOTS[scale]["fixture"]
+            and manifest["files"], "changed fixture manifest")
+    for item in manifest["files"]:
+        path = fixture / item["path"]
+        require(path.resolve().is_relative_to(fixture.resolve()) and path.stat().st_size == item["bytes"]
+                and file_sha(path) == item["sha256"], "changed fixture file")
+
+
+def recover_stage(d, rec, key):
+    journal = d / (key + "-completed.json")
+    if not journal.exists():
+        return False
+    saved = read(journal)
+    require(saved["prefix"] == checksum(rec) and saved["metrics"]["stage"] == key and
+            all(Path(k).name == k and file_sha(d/k) == v for k, v in saved["files"].items()),
+            "changed completed stage " + key)
+    rec["stages"].append(saved["metrics"])
+    return True
 
 
 def execute(a, tmp):
     run, wave = os.environ["PRODSIM_RUN_ID"], a.wave
-    fault = scenarios(a.scale, a.source, a.target) if a.scenario == "auto" else a.scenario
+    fault = scenarios(a.scale, a.source, a.target, wave) if a.scenario == "auto" else a.scenario
     name = route(a.pod, a.scale, a.source, a.target, fault)
     job, graph = identity(run, wave, name)
     folder = Path(os.environ["RESULTS_ROOT"]) / "runs" / run / wave
@@ -246,6 +280,7 @@ def execute(a, tmp):
         require(hashes == read(d / "pending.json")["receipt"]["binaries"], "binaries changed during reboot")
         revision = read(d / "pending.json")["receipt"]["revision"]
         require(revision == os.getenv("PRODSIM_REVISION", revision), "reboot revision changed")
+        verify_fixture(d, a.fixture, a.scale)
         rec = finish_reboot(d, job)
     else:
         d.mkdir(parents=True)
@@ -269,6 +304,8 @@ def execute(a, tmp):
                    startNs=time.time_ns())
 
     def stage(key, args, stage_env=env):
+        if a.continue_reboot and recover_stage(d, rec, key):
+            return
         sample = key in ("load", "resume", "replay", "verify")
         if sample:
             save(d / f"{key}-pg-before.json", snapshot(sql, rec, key, "before"))
@@ -277,6 +314,10 @@ def execute(a, tmp):
         if sample:
             save(d / f"{key}-pg-after.json", snapshot(sql, rec, key, "after"))
         require(rc == 0, f"{name} {key} failed with {rc}")
+        if a.continue_reboot:
+            files = {p.name: file_sha(p) for p in d.iterdir()
+                     if p.name == key + ".json" or p.name.startswith(key + "-")}
+            save(d / (key + "-completed.json"), dict(prefix=checksum(rec), metrics=metrics, files=files))
         rec["stages"].append(metrics)
 
     def command(op):
@@ -310,16 +351,26 @@ def execute(a, tmp):
             stage("replay", command("resume"))
     if fault and fault != "429":
         stage("resume", command("resume"))
+        if wave in ("wave3", "wave4", "drill"):
+            stage("replay", command("resume"))
     for op in ("verify", "publish", "status"):
         stage(op, command(op))
     stage("rangedigest", [sim, "rangedigest", "compare", "--fixture", str(a.fixture),
                           "--graph", graph, "--source", a.source, "--job-id", job])
-    rec.update(endNs=time.time_ns(), status="PASS")
+    end = d / "finished.json"
+    if a.continue_reboot and not end.exists():
+        save(end, dict(endNs=time.time_ns(), prefix=checksum(rec)))
+    if a.continue_reboot:
+        require(read(end)["prefix"] == checksum(rec), "changed completion state")
+    rec.update(endNs=read(end)["endNs"] if a.continue_reboot else time.time_ns(), status="PASS")
     if env.get("PRODSIM_METRICS_DRIVER"):
         metrics = subprocess.check_output([env["PRODSIM_METRICS_DRIVER"], run, job, a.source, a.target,
                                           str(rec["startNs"]), str(rec["endNs"])], timeout=600, text=True,
                                           env=env, input=json.dumps(rec))
-        save(d / "metrics.json", json.loads(metrics))
+        if a.continue_reboot and (d / "metrics.json").exists():
+            require(read(d / "metrics.json") == json.loads(metrics), "changed metrics")
+        else:
+            save(d / "metrics.json", json.loads(metrics))
     rec["files"] = {p.name: file_sha(p) for p in d.iterdir()}
     validate(d, run, wave, rec)
     rec["receiptSHA256"] = checksum(rec)
@@ -332,7 +383,7 @@ def execute(a, tmp):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--wave", choices=SCALES, required=True)
+    p.add_argument("--wave", choices=WAVES, required=True)
     p.add_argument("--pod", choices=[*SOURCES, "local"], required=True)
     p.add_argument("--source", choices=sum(SOURCES.values(), ()), required=True)
     p.add_argument("--scale", choices=ROOTS, required=True)

@@ -16,6 +16,7 @@ param location string = resourceGroup().location
   'wave2'
   'wave3'
   'wave4'
+  'drill'
 ])
 @description('Production simulation wave identifier.')
 param wave string = 'wave1'

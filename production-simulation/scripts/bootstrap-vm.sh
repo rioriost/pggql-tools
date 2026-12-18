@@ -164,6 +164,12 @@ if [ "$SKIP_DISK" != "true" ]; then
         if ! mountpoint -q "$MOUNT_POINT"; then
             $SUDO mount -t xfs -o noatime,nodiratime "$DEV_PATH" "$MOUNT_POINT"
         fi
+        [ "$(findmnt -n -o UUID --mountpoint "$MOUNT_POINT")" = "$($SUDO blkid -s UUID -o value "$DEV_PATH")" ] \
+            || die "Wrong data mount"
+        $SUDO mkdir -p /etc/systemd/system/docker.service.d
+        printf '[Unit]\nRequiresMountsFor=%s\nConditionPathIsMountPoint=%s\n' "$MOUNT_POINT" "$MOUNT_POINT" |
+            $SUDO tee /etc/systemd/system/docker.service.d/pggql-data.conf >/dev/null
+        $SUDO systemctl daemon-reload
         $SUDO xfs_growfs "$MOUNT_POINT" >/dev/null 2>&1 || true
         DISK_UUID="$($SUDO blkid -s UUID -o value "$DEV_PATH")"
         if [ -n "$DISK_UUID" ] && ! grep -q "$DISK_UUID" /etc/fstab 2>/dev/null; then
