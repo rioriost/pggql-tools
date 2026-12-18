@@ -132,7 +132,7 @@ elif [ -n "$AGE_IMAGE" ]; then
         -e POSTGRES_DB=postgres \
         -p "127.0.0.1:${AGE_PORT}:5432" \
         "$AGE_IMAGE" \
-        docker-entrypoint.sh postgres -c shared_preload_libraries=age >/dev/null
+        docker-entrypoint.sh postgres -c wal_compression=zstd -c shared_preload_libraries=age >/dev/null
     wait_for_postgres_ready "$RUNTIME" "$AGE_CONTAINER" "false" 90
     container_exec "$RUNTIME" "$AGE_CONTAINER" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
         -c "DROP DATABASE IF EXISTS sim_age;" \

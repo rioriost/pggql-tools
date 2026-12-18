@@ -8,16 +8,17 @@ from pathlib import Path
 import platform
 import shutil
 import select
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import subprocess
 import sys
 import tempfile
 import time
 from urllib.parse import urlsplit, unquote, parse_qsl
 
+import activity
 from azure_metrics import disk_sample
 from target_stats import snapshot
-from evidence import (ROOTS, SCALES, SOURCES, checksum, identity, read, require, route,
+from evidence import (ROOTS, SCALES, SOURCES, checksum, file_sha, identity, read, require, route,
                       save, scenarios, sha, threshold_rows, validate)
 
 
@@ -95,12 +96,14 @@ def boot():
     return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
 
-def measure(directory, stage, cmd, env, probe=None):
+def measure(directory, stage, cmd, env, probe=None, monitor=None):
     start, tick = time.time_ns(), time.monotonic_ns()
     tmp = Path(env["PGGQL_TEMP_DIR"])
     peak = 0
     deadline = time.monotonic() + int(os.getenv("PRODSIM_STAGE_TIMEOUT", "86400"))
     disk = disk_sample() if env.get("PRODSIM_AZURE_METRICS") else None
+    if monitor:
+        monitor.start()
     with (directory / (stage + ".json")).open("xb") as out:
         with subprocess.Popen(cmd, stdout=out, env=env) as proc:
             try:
@@ -109,6 +112,8 @@ def measure(directory, stage, cmd, env, probe=None):
                     if pid:
                         proc.returncode = os.waitstatus_to_exitcode(status)
                         break
+                    if monitor:
+                        monitor.poll()
                     require(time.monotonic() < deadline, stage + " timed out")
                     peak = max(peak, tmp_bytes(tmp))
                     if probe:
@@ -117,6 +122,8 @@ def measure(directory, stage, cmd, env, probe=None):
             except BaseException:
                 proc.kill()
                 raise
+    if monitor:
+        monitor.finish()
     record = dict(stage=stage, startNs=start, endNs=time.time_ns(), durationNs=time.monotonic_ns()-tick,
                   peakRSSBytes=usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024),
                   peakTempBytes=peak, blockInputs=usage.ru_inblock, blockOutputs=usage.ru_oublock)
@@ -149,6 +156,8 @@ def interrupt(d, rec, command, cmd, event, index, env):
         require(count < total, "load completed before interruption")
         require(count <= threshold + max(1, total // 10), f"missed fault window at {count}/{total}")
         proof["observed"] = count
+        # The probe session cannot survive an F3 outage or the loader's F4 reboot.
+        monitor.finish()
         if event == "F1":
             proc.kill()
             return
@@ -181,9 +190,9 @@ def interrupt(d, rec, command, cmd, event, index, env):
     if event == "F2" and Path(driver).name == "azure_fault.py" and rec["source"] in ("csv", "cosmos", "gremlin"):
         env = dict(env, PRODSIM_F2_JOB=job)
     save(d / f"{event}-pg-before.json", snapshot(sql, rec, event, "before"))
-    with progress_reader(job) as read_count:
+    with progress_reader(job) as read_count, activity.record(d, rec, event, pg_env()) as monitor:
         rec["faultStartNs"] = time.time_ns()
-        rc, stats = measure(d, event + "-attempt", cmd, env, probe)
+        rc, stats = measure(d, event + "-attempt", cmd, env, probe, monitor)
     require(rc != 0 and "observed" in proof, "initial attempt did not encounter the requested fault")
     # Wait out all commits from the stopped worker sessions before measuring
     # the remainder. The next load advances this same fencing epoch.
@@ -244,12 +253,14 @@ def execute(a, tmp):
         require(read(d / "manifest.json")["rootSha256"] == ROOTS[a.scale]["fixture"], "fixture mismatch")
         revision = os.getenv("PRODSIM_REVISION") or subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, text=True).strip()
-        version, ext, sync_commit = sql("SELECT current_setting('server_version_num')::int/10000,extversion, "
-                                        "current_setting('synchronous_commit') "
-                           "FROM pg_extension WHERE extname='pg_gql'").split("|")
+        version, ext, sync_commit, codec = sql(
+            "SELECT current_setting('server_version_num')::int/10000,extversion,"
+            "current_setting('synchronous_commit'), current_setting('wal_compression') "
+            "FROM pg_extension WHERE extname='pg_gql'").split("|")
         require(sync_commit == "on", "target must use synchronous_commit=on")
+        require(codec == "zstd", "target must use wal_compression=zstd")
         require(version == a.target[2:] and ext == "1.0.0", "unexpected PostgreSQL or pg_gql version")
-        rec = dict(format=3, runId=run, routeId=name, wave=wave, pod=a.pod, scale=a.scale, source=a.source,
+        rec = dict(format=4, runId=run, routeId=name, wave=wave, pod=a.pod, scale=a.scale, source=a.source,
                    target=a.target, scenario=fault, targetGraph=graph, jobId=job, serverVersion=int(version),
                    extensionVersion=ext, synchronousCommit=sync_commit, cache="disabled", revision=revision, platform=platform.platform(),
                    workers=env.get("PGGQL_WRITER_WORKERS", "auto"), binaries=hashes, stages=[],
@@ -260,7 +271,8 @@ def execute(a, tmp):
         sample = key in ("load", "resume", "replay", "verify")
         if sample:
             save(d / f"{key}-pg-before.json", snapshot(sql, rec, key, "before"))
-        rc, metrics = measure(d, key, args, stage_env)
+        with (activity.record(d, rec, key, pg_env()) if sample else nullcontext()) as monitor:
+            rc, metrics = measure(d, key, args, stage_env, monitor=monitor)
         if sample:
             save(d / f"{key}-pg-after.json", snapshot(sql, rec, key, "after"))
         require(rc == 0, f"{name} {key} failed with {rc}")
@@ -307,7 +319,7 @@ def execute(a, tmp):
                                           str(rec["startNs"]), str(rec["endNs"])], timeout=600, text=True,
                                           env=env, input=json.dumps(rec))
         save(d / "metrics.json", json.loads(metrics))
-    rec["files"] = {p.name: sha(p.read_bytes()) for p in d.iterdir()}
+    rec["files"] = {p.name: file_sha(p) for p in d.iterdir()}
     validate(d, run, wave, rec)
     rec["receiptSHA256"] = checksum(rec)
     path = folder / (name + "-receipt.json")

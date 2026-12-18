@@ -103,4 +103,6 @@ Follow the [execution protocol](../production-simulation/README.md) and [matrix]
 
 Record observed resource configuration for every wave. Timing comparisons require repeated trials and complete resource measurements. The archived results do not qualify this matrix.
 
-[Evidence v3](../production-simulation/README.md#2-evidence-v3) records load, resume and verification phases in `phaseNs` and samples target PostgreSQL statistics before and after each command. Exclude skipped phases from aggregates and treat reset counters as missing. As in the [P1 investigation](../production-simulation/results/load-timing-20261218/README.ja.md), distinguish the time spent refreshing statistics from the change in total load time.
+[Evidence v4](../production-simulation/README.md#2-evidence-v4) records load, resume and verification phases in `phaseNs` and samples target PostgreSQL statistics before and after each command. Exclude skipped phases from aggregates and treat reset counters as missing. As in the [P1 investigation](../production-simulation/results/load-timing-20261218/README.ja.md), distinguish the time spent refreshing statistics from the change in total load time.
+
+Following the [Neo4j 5.26 investigation](../production-simulation/results/azure-neo4j526-load-20261218/README.ja.md), use explicit `zstd` WAL compression on both targets. Sample loader VM CPU utilization and pressure alongside target checkpoints, WAL and VACUUM progress every 250 ms. Concurrent lanes share the same VM counters.

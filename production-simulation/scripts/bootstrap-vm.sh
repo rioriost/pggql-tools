@@ -248,7 +248,7 @@ start_service() {
                 -c checkpoint_completion_target=0.9 \
                 -c maintenance_work_mem="$PG_MAINT_WORK_MEM" \
                 -c work_mem="$PG_WORK_MEM" \
-                -c wal_compression=on \
+                -c wal_compression=zstd \
                 -c synchronous_commit=on
             wait_for_postgres_ready "$RUNTIME" "sim-postgres-src" "false" 90
             container_exec "$RUNTIME" "sim-postgres-src" psql -U postgres -d postgres -tc \
@@ -273,6 +273,7 @@ start_service() {
                 -v "${MOUNT_POINT}/age-src:/var/lib/postgresql/data" \
                 "$age_image" \
                 docker-entrypoint.sh postgres \
+                -c wal_compression=zstd \
                 -c shared_preload_libraries=age \
                 -c shared_buffers="$PG_SHARED_BUFFERS" \
                 -c max_wal_size="$PG_MAX_WAL_SIZE" \
@@ -362,7 +363,7 @@ start_service() {
                 -c checkpoint_completion_target=0.9 \
                 -c maintenance_work_mem="$PG_MAINT_WORK_MEM" \
                 -c work_mem="$PG_WORK_MEM" \
-                -c wal_compression=on \
+                -c wal_compression=zstd \
                 -c track_io_timing=on \
                 -c track_wal_io_timing=on \
                 -c synchronous_commit=on
@@ -392,7 +393,7 @@ start_service() {
                 -c checkpoint_completion_target=0.9 \
                 -c maintenance_work_mem="$PG_MAINT_WORK_MEM" \
                 -c work_mem="$PG_WORK_MEM" \
-                -c wal_compression=on \
+                -c wal_compression=zstd \
                 -c track_io_timing=on \
                 -c track_wal_io_timing=on \
                 -c synchronous_commit=on

@@ -1,0 +1,26 @@
+{
+  "run": "load52620261217234337a",
+  "inputRoot": "99389811242ec3492e82beafe6a2314476d9956093ef337c74a05465fc3b39c6",
+  "seed": 20260829,
+  "neo4j": "11840c0d05d796e092205eea604aec64d447e3f259fb7bde105d0adc14c8dd4f",
+  "pg18": "d044cb78fc7e6c4f179edf99b8cf2ac188a88c9ce8bc994f7642d4a5e4962518",
+  "pg19": "024caddfd08df0452059411560ff39ebcac6df51bc278a0fbf12085379cb16ca",
+  "binaries": {
+    "pggql-sim": "5aba3995aaec226fbefb5cb7b1ebac8fb43e2917f79b8a371e65faeb0ce57166",
+    "pggql-tools": "2c747c38c5f6e19588eb50a113d7f5478ee4f57ccb34542f92d214e27e9b9a0e",
+    "old-tools": "bff06e0cb82776ba61e767d8a5b208cc4c1147859c977109ed0a19d38de60a20"
+  },
+  "cliRevision": {
+    "old": "026e72d0cfb941011c0c530c3a22fc501fb30149",
+    "new": "0af16f39fd911d3e1ff9bdcef3e4ead6d1d18a54"
+  },
+  "trials": 30,
+  "payloadHash": "975d3bb1c41922db4b9d15c9454d7c4033dc261a8a26c248ef98336ca1ed31a6",
+  "teardown": {
+    "status": "PASS",
+    "residualResources": 0,
+    "startNs": 1797553495960931000,
+    "endNs": 1797553686498953000
+  },
+  "fixtureGeneratorSHA256": "398f6bc1e72fd265df89fd1fdd6e7c046a6a411800a2a58e03e6f57de529b37e"
+}

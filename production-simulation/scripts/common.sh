@@ -149,7 +149,7 @@ start_postgres_container() {
     local image="$3"
     local host_port="$4"
     local data_dir="${5:-}"
-    local timing_args=(-c track_io_timing=on -c track_wal_io_timing=on)
+    local timing_args=(-c wal_compression=zstd -c track_io_timing=on -c track_wal_io_timing=on)
 
     container_rm_force "$runtime" "$name"
 

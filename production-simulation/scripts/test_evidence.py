@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: MIT
 import copy
+import csv
 import json
 import os
 from pathlib import Path
 import shutil
+import statistics
 import subprocess
 import tempfile
 import unittest
@@ -15,6 +17,32 @@ import target_stats
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_neo4j_load_statistics_include_zero_differences(self):
+        root = Path(__file__).resolve().parents[1] / "results" / "azure-neo4j526-load-20261218"
+
+        def rows(name):
+            with (root / name).open(newline="") as f:
+                return list(csv.DictReader(f))
+
+        trials = {(r["target"], r["round"]): r for r in rows("trials.csv")}
+        pairs = rows("differences.csv")
+        for row in rows("summary.csv"):
+            target, metric = row["target"], row["metric"]
+            with self.subTest(target=target, metric=metric, factor=row["contrast"]):
+                values = []
+                for pair in pairs:
+                    if (pair["target"], pair["factor"]) != (target, row["contrast"]):
+                        continue
+                    a, b = (trials[target, pair[k]] for k in ("base", "change"))
+                    diff = float(b[metric]) - float(a[metric])
+                    self.assertAlmostEqual(float(pair[metric]), diff, delta=2e-6)
+                    values.append(diff)
+                self.assertEqual(len(values), 4)
+                self.assertEqual(int(row["n"]), len(values))
+                for key, fn in (("low", min), ("high", max), ("mean", statistics.mean),
+                                ("median", statistics.median), ("sampleSD", statistics.stdev)):
+                    self.assertAlmostEqual(float(row[key]), fn(values), delta=2e-6)
+
     def test_phase_totals_and_skips(self):
         names = ("prepare", "edges", *ev.FINAL_PHASES)
         phases = dict.fromkeys(names, 1_500_001)
@@ -55,10 +83,12 @@ class EvidenceTest(unittest.TestCase):
             target_stats.deltas(before, dict(after, databaseOid=5))
 
     def test_trial_summary(self):
-        a = dict(routeId="test", format=3, revision="rev", platform="local", binaries={},
+        a = dict(routeId="test", format=4, revision="rev", platform="local", binaries={},
                  workers=2, batchRows=10, stageMs={"resume": 60},
                  phaseMs={"resume": {"edges": 20, "nodes": 30}},
-                 postgres={"resume": dict(settings=dict.fromkeys(target_stats.TRACKING, "on"), settingsChanged=False,
+                 activity={"resume": dict(startNs=0, endNs=500000000, sourceCPU=dict(busyPct=32, pressurePct=6))},
+                 postgres={"resume": dict(settings=dict(dict.fromkeys(target_stats.TRACKING, "on"),
+                                                         wal_compression="zstd"), settingsChanged=False,
                                           delta={"database": {}})})
         b = copy.deepcopy(a)
         b["phaseMs"]["resume"] = {"edges": 10}
@@ -67,9 +97,16 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(result["nodes"]["count"], 1)
         with self.assertRaisesRegex(ValueError, "formats"):
             ev.trial_summary([a, dict(b, format=2)], False)
-        with self.assertRaisesRegex(ValueError, "v3"):
-            ev.trial_summary([dict(a, format=2)] * 2, True)
+        for old in (2, 3):
+            with self.assertRaisesRegex(ValueError, "v4"):
+                ev.trial_summary([dict(a, format=old)] * 2, True)
+        with patch.dict(b["activity"]["resume"]["sourceCPU"], pressurePct=None):
+            with self.assertRaisesRegex(ValueError, "missing source CPU"):
+                ev.trial_summary([a, b], True)
         pg = b["postgres"]["resume"]
+        with patch.dict(pg["settings"], wal_compression="pglz"):
+            with self.assertRaisesRegex(ValueError, "wal_compression=zstd"):
+                ev.trial_summary([a, b], True)
         pg["settings"]["track_wal_io_timing"] = "off"
         with self.assertRaisesRegex(ValueError, "disabled PostgreSQL tracking"):
             ev.trial_summary([b, b], True)
@@ -159,6 +196,20 @@ class ArtifactTest(unittest.TestCase):
                 row = ev.validate(d, run, wave, rec)
                 self.assertGreater(row["phaseMs"]["verify"]["targetEdges"], 0)
                 self.assertIn("edge_map", row["postgres"]["verify"]["tables"])
+                if rec["format"] == 4:
+                    self.assertEqual(set(row["activity"]), set(row["postgres"]))
+                    for stage in row["activity"]:
+                        self.assertEqual(row["postgres"][stage]["settings"]["wal_compression"], "zstd")
+                    f = d / "verify-activity.jsonl"
+                    original = f.read_bytes()
+                    f.write_bytes(b"".join(original.splitlines(keepends=True)[:-1]))
+                    with self.assertRaisesRegex(ValueError, "file hash"):
+                        ev.validate(d, run, wave, rec)
+                    forged = copy.deepcopy(rec)
+                    forged["files"][f.name] = ev.file_sha(f)
+                    with self.assertRaisesRegex(ValueError, "incomplete activity"):
+                        ev.validate(d, run, wave, forged)
+                    f.write_bytes(original)
                 with self.assertRaises(ValueError):
                     ev.validate(d, "another-run", wave, rec)
                 bad = copy.deepcopy(rec)
@@ -174,6 +225,8 @@ class ArtifactTest(unittest.TestCase):
                          ("verify", None, "storageSchema", "foreign"),
                          ("rangedigest", None, "actualRoot", "0"*64), ("publish", None, "jobId", "wrong"),
                          ("plan", None, "createdAt", "2020-01-01T00:00:00Z")]
+                if rec["format"] == 4:
+                    cases += [("verify-pg-after", "settings", "wal_compression", "pglz")]
                 if rec["scenario"] == "F1":
                     cases += [("F1", None, "exit", 0), ("F1", None, "committed", [160,400]),
                               ("F1-pg-before", None, "sampleNs", 0),

@@ -696,6 +696,8 @@ The [December 2026 Azure revalidation](production-simulation/results/azure-20261
 
 The [Azure P1 follow-up](production-simulation/results/azure-p1-20261218/README.ja.md) repeated each of the eight routes where verification had slowed down. All 16 published graphs matched their expected range digests. Mean verification time fell by 74.5–84.6% against the previous single observations. Clean Neo4j 5.26 loads took 16.20 s longer on PG18 and 12.75 s longer on PG19 on average.
 
+In [30 diagnostic loads on the same VMs](production-simulation/results/azure-neo4j526-load-20261218/README.ja.md), the new CLI averaged 0.18 s longer on PG18 and 0.38 s longer on PG19. WAL compression strongly affected edge VACUUM time after a mid-load checkpoint. Future benchmarks use explicit `zstd` on both versions.
+
 In the [local P1 investigation](production-simulation/results/load-timing-20261218/README.ja.md), refreshing edge mapping statistics eliminated the observed rescans during verification. The refresh cost averaged 0.219 s on PG18 and 0.167 s on PG19. Six paired comparisons per version did not reproduce the initial 10–13 s increase in load time.
 
 The archived receipts report PASS for 9 local and 94 Azure cases. The Azure plan requires 70 clean and 56 recovery cases. Only 24 fault receipts exist, 14 P2 cases lack stage artifacts, and 10 of 14 P3 clean loads wrote zero rows. The records cannot establish full first-load timings, recovery coverage or a sub-2 GiB memory bound. See the [evidence protocol](production-simulation/README.md).

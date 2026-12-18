@@ -47,4 +47,4 @@ Aは[修正前の4e4e178](https://github.com/rioriost/pggql-tools/commit/4e4e178
 - 主比較の `c01` 〜 `c12` は各回空のDBでチェックポイント完了を待ち、両PGを同時に開始。ログしきい値は1秒。PG18は AB、BA、BA、AB、AB、BA、PG19は各組を逆順にした。両版の同じ位置に単調時計の計測処理を加えた。`mapping` はBで追加SQLの待ち時間を含み、Aで計測処理だけを含む。`total` はCLIの `durationMs` を秒に換算し、`excluding_mapping` はそこから `mapping` を引いた値である。
 - [全28回の工程別記録](trials.csv)、[ペアごとの差](pairs.csv)、[統計量と区間推定](summary.csv)、[同時実行した2台の差の平均](simultaneous.csv)、[チェックポイントとVACUUMの照合](server.csv)を収録した。容量は10進GB。`server.csv` の `anchor` はUnix秒、チェックポイントはロード開始からの秒数。I/O時間は複数のプロセスで重なるため、ロード時間には加算しない。
 - 初回の[検証工程別の時間](verify.csv)と[全1,024区間の実行計画の集計](ranges.csv)を収録した。区間の `elapsed_ms` はミリ秒。`baseline` はA、`fixed` はBに対応する。
-- 今後の計測には[検証基盤の記録仕様](../../README.md#2-evidence-v3)を使用する。今回の調査用タイマーと新しいCLIの工程は一部の区切りが異なる。
+- 今後の計測には[検証基盤の記録仕様](../../README.md#2-evidence-v4)を使用する。今回の調査用タイマーと新しいCLIの工程は一部の区切りが異なる。

@@ -211,7 +211,8 @@ P3 は全移行元で PG18 に F1 → F2、PG19 に F3 → F4 を同一ジョブ
 - 実行ごとに新しいグラフを作成する。初回は全件書き込み、冪等性試験は書き込みゼロ、障害後は確定分を除く残量の書き込みを必須とする。
 - 構造・全件多重集合・GQL 実行を確認し、公開後に別途レンジを照合する。各ラベル・辺種別で10万件ごとにリーフを区切る。Gremlin ではパーティションと ID を含める。
 - [検証スクリプト](../production-simulation/scripts/evidence.py)で予定ルートと工程原本の全件を再検査する。未測定値はゼロ扱いしない。所要時間の比較には同一条件での複数試行と実測の資源記録が必要。性能の判定は `--performance` で区別する。
-- [記録形式v3](../production-simulation/README.md#2-evidence-v3)ではロード・再開・検証の工程別実時間を `phaseNs` に保存し、各コマンドの前後に移行先のPostgreSQL統計を採取する。最終処理はロード時間に含まれる。再開時に省略した工程は集計から外し、再起動や統計リセットをまたぐ差分は欠測として扱う。[P1の調査](../production-simulation/results/load-timing-20261218/README.ja.md)と同様、統計更新の時間とロード全体の差を分けて評価する。
+- [記録形式v4](../production-simulation/README.md#2-evidence-v4)ではロード・再開・検証の工程別実時間を `phaseNs` に保存し、各コマンドの前後に移行先のPostgreSQL統計を採取する。最終処理はロード時間に含まれる。再開時に省略した工程は集計から外し、再起動や統計リセットをまたぐ差分は欠測として扱う。[P1の調査](../production-simulation/results/load-timing-20261218/README.ja.md)と同様、統計更新の時間とロード全体の差を分けて評価する。
+- [Neo4j 5.26の追加調査](../production-simulation/results/azure-neo4j526-load-20261218/README.ja.md)を受け、両PGでWAL圧縮を `zstd` に統一する。移行元VMのCPU使用率、CPU待ち、移行先のチェックポイント、WAL、VACUUMの進捗を約250ミリ秒間隔で記録する。同時実行の各経路で観測したVM全体の値は合算しない。
 
 ## 7. Azure の後片付け
 

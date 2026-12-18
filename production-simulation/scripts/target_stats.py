@@ -59,7 +59,7 @@ def _query(job):
       {', '.join(counters)},
       'tables', (SELECT coalesce(json_object_agg(relname, t), '{{}}'::json) FROM (
         SELECT u.relname, {', '.join('u.'+c for c in TABLE_COUNTERS)},
-               u.last_analyze, u.last_autoanalyze, c.reltuples,
+               u.last_analyze, u.last_autoanalyze, u.last_vacuum, u.last_autovacuum, c.reltuples,
                split_part(trim(both '{{}}' from h.histogram_bounds::text), ',', -1)::bigint
                    AS id_histogram_upper,
                CASE WHEN u.schemaname='pgt_meta'
@@ -80,6 +80,8 @@ def _query(job):
 def snapshot(sql, receipt, stage, point):
     data = json.loads(sql(_query(receipt["jobId"])))
     data.update({k: receipt[k] for k in IDENTITY}, stage=stage, point=point, sampleNs=time.time_ns())
+    if receipt.get("format") == 4 and data["settings"]["wal_compression"] != "zstd":
+        raise ValueError("target must use wal_compression=zstd")
     return data
 
 
@@ -96,6 +98,8 @@ def validate_snapshot(data, receipt, stage, point):
             (data["stage"], data["point"]) != (stage, point) or type(data["sampleNs"]) is not int):
         raise ValueError("PostgreSQL snapshot identity")
     settings = data["settings"]
+    if receipt.get("format") == 4 and settings["wal_compression"] != "zstd":
+        raise ValueError("target must use wal_compression=zstd")
     if (not all(isinstance(settings[k], str) and settings[k] for k in SETTINGS) or
             not all(settings[k] in ("on", "off") for k in TRACKING) or
             int(settings["server_version_num"]) // 10000 != receipt["serverVersion"] or
@@ -117,9 +121,12 @@ def validate_snapshot(data, receipt, stage, point):
                 or type(table["id_histogram_upper"]) not in (int, type(None))
                 or type(table["job_in_mcv"]) not in (bool, type(None))):
             raise ValueError("invalid PostgreSQL table statistics")
-        for k in ("last_analyze", "last_autoanalyze"):
+        times = ("last_analyze", "last_autoanalyze")
+        if receipt.get("format") == 4:
+            times += ("last_vacuum", "last_autovacuum")
+        for k in times:
             if table[k] is not None and not _timestamp(table[k]):
-                raise ValueError("invalid PostgreSQL analysis time")
+                raise ValueError("invalid PostgreSQL maintenance time")
 
 
 def deltas(before, after):

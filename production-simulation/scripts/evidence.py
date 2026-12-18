@@ -12,6 +12,7 @@ import statistics
 import sys
 import uuid
 
+import activity
 from azure_metrics import summarize
 import target_stats
 
@@ -65,6 +66,14 @@ def identity(run, wave, name):
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def file_sha(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def checksum(obj):
@@ -126,7 +135,7 @@ def validate(directory, run, wave, rec):
     job, graph = identity(run, wave, name)
     require((rec["runId"], rec["wave"], rec["routeId"], rec["jobId"], rec["targetGraph"]) ==
             (run, wave, name, job, graph), "route identity")
-    require(rec["format"] in (2, 3) and rec["status"] == "PASS" and rec["cache"] == "disabled", name)
+    require(rec["format"] in (2, 3, 4) and rec["status"] == "PASS" and rec["cache"] == "disabled", name)
     require(rec["synchronousCommit"] == "on" and rec["serverVersion"] == int(target[2:]) and rec["extensionVersion"] == "1.0.0", "server")
     spec = ROOTS[scale]
     n, total = spec["nodes"], spec["rows"]
@@ -149,7 +158,7 @@ def validate(directory, run, wave, rec):
     require(set(files) == {f.name for f in directory.iterdir()}, "artifact list mismatch")
     for key in files:
         require(Path(key).name == key and not (directory / key).is_symlink(), "invalid artifact")
-        artifact(key)
+        require(file_sha(directory / key) == files[key], "file hash " + key)
     artifact("config.yaml")
     artifact("config.json")
     manifest = report("manifest")
@@ -159,11 +168,13 @@ def validate(directory, run, wave, rec):
     steps = ["config", "plan"] + events + (["resume"] if events else ["load", "replay"])
     steps += ["verify", "publish", "status", "rangedigest"]
     require([s["stage"] for s in rec["stages"]] == steps, "missing or reordered stages")
-    phases, pg = {}, {}
+    phases, pg, traces = {}, {}, {}
     sampled = set(events) | ({"resume"} if events else {"load", "replay"}) | {"verify"}
     expected_pg = {f"{stage}-pg-{point}.json" for stage in sampled for point in ("before", "after")}
     require({k for k in files if k.endswith(("-pg-before.json", "-pg-after.json"))}
-            == (expected_pg if rec["format"] == 3 else set()), "PostgreSQL artifact list")
+            == (expected_pg if rec["format"] >= 3 else set()), "PostgreSQL artifact list")
+    expected_traces = {stage + "-activity.jsonl" for stage in sampled} if rec["format"] == 4 else set()
+    require({k for k in files if k.endswith("-activity.jsonl")} == expected_traces, "activity artifact list")
     end = rec["startNs"]
     database_oid = None
     for s in rec["stages"]:
@@ -177,11 +188,11 @@ def validate(directory, run, wave, rec):
         if stage in ("load", "resume", "replay", "verify"):
             r = report(stage)
             require(0 <= r["durationMs"] <= s["durationNs"] // 1000000 + 1, "invalid duration")
-            if rec["format"] == 3:
+            if rec["format"] >= 3:
                 phases[stage] = phase_times(stage, r)
             else:
                 require("phaseNs" not in r, "unexpected v3 report in v2 receipt")
-        if rec["format"] == 3 and stage in sampled:
+        if rec["format"] >= 3 and stage in sampled:
             before, after = (report(f"{stage}-pg-{point}") for point in ("before", "after"))
             target_stats.validate_snapshot(before, rec, stage, "before")
             target_stats.validate_snapshot(after, rec, stage, "after")
@@ -192,6 +203,8 @@ def validate(directory, run, wave, rec):
             end = after["sampleNs"]
             pg[stage] = dict(settings=before["settings"], settingsChanged=before["settings"] != after["settings"],
                              delta=target_stats.deltas(before, after), tables=after["tables"])
+            if rec["format"] == 4:
+                traces[stage] = activity.summarize(directory / (stage + "-activity.jsonl"), rec, s, database_oid)
         else:
             end = s["endNs"]
     require(sum(s["durationNs"] for s in rec["stages"]) <= rec["endNs"] - rec["startNs"] + 1000000,
@@ -311,7 +324,7 @@ def validate(directory, run, wave, rec):
         if src in ("cosmos", "gremlin"):
             require(metric["requestUnits"] > 0, "missing Cosmos request units")
     written = report("resume" if events else "load")
-    return {"routeId": name, "format": rec["format"], "phaseMs": phases, "postgres": pg,
+    return {"routeId": name, "format": rec["format"], "phaseMs": phases, "postgres": pg, "activity": traces,
             "metrics": metric, "workers": written["writerWorkers"],
             "batchRows": plan["config"]["limits"]["batchRows"], "finalizeMs": written["finalizeMs"],
             "platform": rec["platform"], "binaries": rec["binaries"], "revision": rec["revision"], "targetRootSHA256": d["actualRoot"], "nodes": a["targetNodes"],
@@ -377,7 +390,7 @@ def trial_summary(group, performance):
     require(all((row["routeId"], row["format"]) == (first["routeId"], first["format"])
                 for row in group), "different routes or receipt formats")
     if performance:
-        require(first["format"] == 3, "performance comparisons require v3 telemetry")
+        require(first["format"] == 4, "performance comparisons require v4 telemetry")
         require(len({(x["revision"], x["platform"], checksum(x["binaries"]), checksum(x.get("hardware")),
                       x["workers"], x["batchRows"]) for x in group}) == 1, "different performance trial conditions")
         settings = set()
@@ -385,6 +398,10 @@ def trial_summary(group, performance):
             for stage, pg in row["postgres"].items():
                 require(not pg["settingsChanged"] and all(pg["settings"][k] == "on" for k in target_stats.TRACKING),
                         "changed settings or disabled PostgreSQL tracking")
+                require(pg["settings"]["wal_compression"] == "zstd", "expected wal_compression=zstd")
+                trace = row["activity"][stage]
+                if trace["endNs"] - trace["startNs"] >= activity.INTERVAL_NS:
+                    require(None not in trace["sourceCPU"].values(), "missing source CPU or PSI")
                 settings.add(checksum(pg["settings"]))
                 if stage in row["phaseMs"]:
                     require(None not in pg["delta"].values(), "PostgreSQL counters reset during " + stage)
@@ -431,6 +448,23 @@ def markdown(summary):
                           f"{(delta['checkpointer'] or {}).get('num_requested', '-')}|"
                           f"{(delta['database'] or {}).get('temp_bytes', '-')}|"
                           f"{pg['tables']['edge_map']['n_mod_since_analyze']}|")
+    if summary["trials"][0][0]["format"] == 4:
+        md.extend(["", "## Loader VM and target activity", "",
+                   "CPU percentages cover the shared host. A dash means unavailable. "
+                   "VACUUM columns count samples, not operations.", "",
+                   "|Run|Route|Stage|Busy %|CPU pressure %|I/O wait %|WAL compression|"
+                   "Checkpoints done Δ|Samples|VACUUM|Autovacuum|VACUUM lock wait|",
+                   "|---|---|---|---:|---:|---:|---|---:|---:|---:|---:|---:|"])
+        for run, rows in zip(summary["runIds"], summary["trials"]):
+            for row in rows:
+                for stage, trace in row["activity"].items():
+                    pg = row["postgres"][stage]
+                    values = [trace["sourceCPU"][k] for k in ("busyPct", "pressurePct", "ioWaitPct")]
+                    cpu = "|".join("-" if v is None else f"{v:.2f}" for v in values)
+                    done = (pg["delta"]["checkpointer"] or {}).get("num_done", "-")
+                    md.append(f"|{run}|{row['routeId']}|{stage}|{cpu}|{pg['settings']['wal_compression']}|"
+                              f"{done}|{trace['samples']}|{trace['vacuumSamples']}|"
+                              f"{trace['autovacuumSamples']}|{trace['vacuumLockSamples']}|")
     return md
 
 
