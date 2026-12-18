@@ -144,7 +144,7 @@ SSH_OPTS=(
     -o "StrictHostKeyChecking=$HOST_CHECK"
     -o "UserKnownHostsFile=$WORK_ROOT/$PRODSIM_RUN_ID-known-hosts"
     -o ConnectTimeout=15
-    -o ServerAliveInterval=30
+    "${PRODSIM_SSH_LIVENESS[@]}"
     -o LogLevel=ERROR
 )
 collect_args=()

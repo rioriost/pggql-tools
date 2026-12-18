@@ -39,7 +39,7 @@ require(dep.pop("receiptSHA256") == checksum(dep) and dep["runId"] == run and de
 print(ipaddress.IPv4Address(dep["sourceVm"]["publicIp"]))
 PY
 )"
-opts=(-i "$key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20
+opts=(-i "$key" "${PRODSIM_SSH_LIVENESS[@]}" -o StrictHostKeyChecking=yes -o ConnectTimeout=20
       -o "UserKnownHostsFile=$WORK_ROOT/$PRODSIM_RUN_ID-known-hosts")
 if [ -n "$port" ]; then
     [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ] || die "Invalid Bastion port"

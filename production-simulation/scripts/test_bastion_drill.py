@@ -97,3 +97,75 @@ class BastionDrillTests(unittest.TestCase):
                     ev.verify_readiness(dict(info, **change), proof, "pod-c", "job", 1)
             with self.assertRaises(ValueError):
                 service.readiness_proof(folder, rec, "boot-3", checks, 6)
+
+
+class RecoveryTest(unittest.TestCase):
+    def test_arm_timing_and_identity(self):
+        config = dict(podName="pod-a", runId="drill-test", dataDiskIops=6000)
+        owner = dict(name="group", id="/owned", tags=dict(pod="pod-a"))
+        doc = dict(id="/owned/providers/Microsoft.Resources/deployments/test", name="test", properties=dict(
+            provisioningState="Succeeded", parameters={k: dict(value=v) for k, v in config.items()},
+            timestamp="2026-12-18T12:59:31.363605+00:00", duration="PT11M13.3542191S"))
+        with patch.object(deployment, "existing", return_value=True) as exists:
+            def recover(params):
+                return deployment.recovered_timing(doc, owner, "test", params, "sub", "group")
+            timing = recover(config)
+            self.assertEqual(timing["durationMs"], 673354)
+            self.assertEqual(timing["startedAt"], "2026-12-18T12:48:18.009386+00:00")
+            for change in (dict(podName="pod-c"), dict(runId="other"), dict(dataDiskIops=8000)):
+                with self.assertRaises(ValueError):
+                    recover(dict(config, **change))
+            with patch.dict(doc["properties"], provisioningState="Running"), self.assertRaises(ValueError):
+                recover(config)
+            with patch.dict(doc, id="/wrong"), self.assertRaises(ValueError):
+                recover(config)
+            exists.return_value = False
+            with self.assertRaises(ValueError):
+                recover(config)
+
+    def test_live_script_edit_does_not_change_receipt_path(self):
+        # An in-place edit can shift the unread suffix while bash waits on ARM.
+        # Run just the live block in an isolated copy. No Azure commands are executed.
+        source = (HERE/"deploy-azure-pod.sh").read_text()
+        block = source[source.index("finish_deployment() {"):]
+        prefix = """
+set -eu
+OUTPUT_PATH=receipt.json POD=pod-a WAVE=drill-a RECOVER=false RUN_ROOT=. PRODSIM_RUN_ID=drill-test
+RG_NAME=rg LOCATION=here SCRIPT_DIR=. TEMPLATE_FILE=main PRODSIM_DIR=. subscription=sub
+effective=params STARTED_AT=then START_MS=0
+epoch_ms() { echo 1; }
+utc_now() { echo now; }
+log_info() { :; }
+log_step() { :; }
+python3() {
+    if [ "$1" = -c ]; then echo sub; elif [ "$1" = - ]; then cat >/dev/null;echo ok; fi
+}
+az() {
+    if [ "$1 $2 ${3-}" = "deployment group create" ]; then
+        # Rewrite the same inode after bash has begun reading the file.
+        { printf '%s\\n' '# added while waiting for the deployment'; cat original; } > live
+    fi
+    echo '{}'
+}
+write_json_receipt() { printf '%s' "$2" > "$1"; }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for name in ("original", "live"):
+                (d/name).write_text(prefix + block)
+            subprocess.run(["bash", "live"], cwd=d, check=True, capture_output=True)
+            self.assertNotEqual((d/"live").read_bytes(), (d/"original").read_bytes())
+            self.assertEqual((d/"receipt.json").read_text(), "ok")
+
+
+class TunnelTests(unittest.TestCase):
+    def test_stale_bastion_connection_has_bounded_keepalive(self):
+        # Inspect the OpenSSH configuration locally, without opening a connection.
+        command = 'source "$1"; ssh -G -F /dev/null "${PRODSIM_SSH_LIVENESS[@]}" localhost'
+        result = subprocess.run(["bash", "-c", command, "probe", HERE/"common.sh"],
+                                capture_output=True, text=True, check=True)
+        config = dict(line.split(" ", 1) for line in result.stdout.splitlines() if " " in line)
+        interval = int(config["serveraliveinterval"])
+        self.assertGreater(interval, 0)
+        self.assertLessEqual(interval * (1 + int(config["serveralivecountmax"])), 20)
+        self.assertEqual(config["batchmode"], "yes")

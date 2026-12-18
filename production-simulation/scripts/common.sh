@@ -7,6 +7,9 @@
 set -euo pipefail
 trap '' PIPE
 
+# A Bastion tunnel may keep its local socket open after a guest reboot.
+PRODSIM_SSH_LIVENESS=(-o BatchMode=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
+
 PRODSIM_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PRODSIM_DIR="$(cd "${PRODSIM_SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${PRODSIM_DIR}/.." && pwd)"

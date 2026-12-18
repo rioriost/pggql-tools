@@ -11,6 +11,14 @@ import (
 	"path/filepath"
 )
 
+// readerOffline signals an injected reader failure, outside the service's
+// transport retry policy. The Azure SDK recognizes the NonRetriable marker.
+type readerOffline struct{}
+
+func (readerOffline) Error() string  { return "source I/O unavailable during F2 recovery drill" }
+func (readerOffline) NonRetriable()  {}
+func IsReaderOffline(err error) bool { return errors.Is(err, readerOffline{}) }
+
 type reader struct{ io.Reader }
 
 func (r reader) Read(b []byte) (int, error) {
@@ -54,5 +62,5 @@ func Check() error {
 	if err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	return errors.New("source I/O unavailable during F2 recovery drill")
+	return readerOffline{}
 }

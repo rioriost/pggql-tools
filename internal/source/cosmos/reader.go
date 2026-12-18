@@ -769,7 +769,7 @@ func uniqueUnitContainers(units ...[]cosmosScanUnit) []string {
 }
 
 func cosmosRetryDelay(err error, attempt int) (time.Duration, bool) {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if err == nil || simfault.IsReaderOffline(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return 0, false
 	}
 	var retryAfter time.Duration
@@ -2054,7 +2054,7 @@ func (r *Reader) cosmosRESTAuthHeader(ctx context.Context, verb, resourceType, r
 }
 
 func cosmosRESTRetryDelay(statusCode int, hdr http.Header, reqErr error, attempt int) (time.Duration, bool) {
-	if errors.Is(reqErr, context.Canceled) || errors.Is(reqErr, context.DeadlineExceeded) {
+	if simfault.IsReaderOffline(reqErr) || errors.Is(reqErr, context.Canceled) || errors.Is(reqErr, context.DeadlineExceeded) {
 		return 0, false
 	}
 	var retryAfter time.Duration

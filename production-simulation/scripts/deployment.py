@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: MIT
 """A single ARM parameter set for the preview, validation, deployment and inventory checks."""
 from collections import Counter
+import datetime
+import re
 import ipaddress
 import json
 from pathlib import Path
 import sys
 
 from evidence import DRILLS, RECOVERY, read, require
-from ownership import account, az
+from ownership import account, az, existing
 
 ROLES = ("sourceVm", "targetPg18Vm", "targetPg19Vm")
 LIMITS = {"dataDiskSizeGiB": (32, 65536), "dataDiskIops": (3000, 80000),
@@ -92,6 +94,26 @@ def verify_inventory(dep, p):
         names = {cosmos[k+"Container"] for k in ("vertices", "edges", "gremlin")}
         require(len(names) == 2 and all(names) and cosmos["observedMaxRU"] ==
                 dict.fromkeys(names, p["cosmosMaxAutoscaleThroughput"]), "container autoscale mismatch")
+
+
+def recovered_timing(doc, owner, name, params, subscription, group):
+    """Accept only the original successful deployment in this run's still-owned group."""
+    props = doc["properties"]
+    expected = owner["id"] + "/providers/Microsoft.Resources/deployments/" + name
+    require(owner["name"] == group and owner["tags"]["pod"] == params["podName"]
+            and doc["id"].lower() == expected.lower() and doc["name"] == name
+            and props["provisioningState"] == "Succeeded" and
+            all(props["parameters"][k]["value"] == v for k, v in params.items()),
+            "unexpected deployment or changed parameters")
+    require(existing(owner, params["runId"], subscription), "deployment owner mismatch")
+    end = datetime.datetime.fromisoformat(props["timestamp"].replace("Z", "+00:00"))
+    match = re.fullmatch(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?", props["duration"])
+    require(match and end.tzinfo, "invalid ARM deployment time")
+    h, m, seconds = match.groups("0")
+    elapsed = datetime.timedelta(hours=int(h), minutes=int(m), seconds=float(seconds))
+    require(elapsed.total_seconds() > 0, "invalid ARM deployment duration")
+    return dict(startedAt=(end-elapsed).isoformat(), completedAt=end.isoformat(),
+                durationMs=round(elapsed.total_seconds()*1000), timingSource="ARM")
 
 
 def observe(dep, path):

@@ -33,6 +33,7 @@ Options:
   --cosmos-capacity-mode <Serverless|Provisioned>
   --cosmos-max-autoscale-throughput <int>
   --output <path>                         Override deployment receipt JSON path
+  --recover-deployment                    Recover a missing receipt from ARM with the original arguments
   --dry-run                               Validate Bicep template without creating live resources
 EOF
 }
@@ -54,6 +55,7 @@ COSMOS_CAPACITY_MODE=""
 COSMOS_MAX_THROUGHPUT=""
 OUTPUT_PATH=""
 DRY_RUN="false"
+RECOVER=false
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -73,6 +75,7 @@ while [ "$#" -gt 0 ]; do
         --cosmos-capacity-mode) COSMOS_CAPACITY_MODE="$2"; shift 2 ;;
         --cosmos-max-autoscale-throughput) COSMOS_MAX_THROUGHPUT="$2"; shift 2 ;;
         --output) OUTPUT_PATH="$2"; shift 2 ;;
+        --recover-deployment) RECOVER=true; shift ;;
         --dry-run) DRY_RUN="true"; shift 1 ;;
         -h|--help) usage; exit 0 ;;
         *)
@@ -88,6 +91,7 @@ done
 
 [ -n "$POD" ] || die "--pod <pod-a|pod-b|pod-c> is required"
 
+[ "$DRY_RUN/$RECOVER" != true/true ] || die "Dry run and recovery are mutually exclusive"
 start_run cloud
 [[ "$WAVE" =~ ^(wave[1-4]|drill|drill-[ac])$ ]] || die "Invalid wave"
 if [ -z "$RG_NAME" ]; then
@@ -200,26 +204,36 @@ PY
     exit 0
 fi
 
-log_step "Creating Azure Resource Group ${RG_NAME} in ${LOCATION}"
+# Parse the complete long-running operation before starting it. An edit to this
+# script during ARM provisioning must not change how the response is processed.
+finish_deployment() {
 [ ! -e "$OUTPUT_PATH" ] || die "Deployment receipt already exists"
-python3 -c 'import sys, deployment as d; d.check_quota(d.parameters(sys.argv[1]), sys.argv[2])' "$effective" "$subscription"
-python3 "$SCRIPT_DIR/ownership.py" --reserve "$RG_NAME" "$POD" "$LOCATION"
-[ "$subscription" = "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["subscription"])' "$RUN_ROOT/owners/$POD.json")" ] || die "Subscription changed"
-
 DEPLOY_NAME="${POD}-${WAVE}-${PRODSIM_RUN_ID:0:30}-deploy"
-log_step "Deploying Bicep template production-simulation/infra/main.bicep to ${RG_NAME} (${DEPLOY_NAME})"
-az deployment group validate --subscription "$subscription" --resource-group "$RG_NAME" \
-    --name "$DEPLOY_NAME" --template-file "$TEMPLATE_FILE" \
-    --parameters "@$effective" --output none
-RAW_DEPLOY_JSON="$(
-    az deployment group create --subscription "$subscription" \
-        --resource-group "$RG_NAME" \
-        --name "$DEPLOY_NAME" \
-        --template-file "${PRODSIM_DIR}/infra/main.bicep" \
-        --parameters "@$effective" \
-        --output json
-)"
+export DEPLOY_NAME RECOVER
+export OWNER_PATH="$RUN_ROOT/owners/$POD.json"
+if [ "$RECOVER" = true ]; then
+    [ -s "$OWNER_PATH" ] || die "Missing original ownership record"
+    RAW_DEPLOY_JSON="$(az deployment group show --subscription "$subscription" -g "$RG_NAME" -n "$DEPLOY_NAME" -o json)"
+else
+    log_step "Creating Azure Resource Group ${RG_NAME} in ${LOCATION}"
+    python3 -c 'import sys, deployment as d; d.check_quota(d.parameters(sys.argv[1]), sys.argv[2])' "$effective" "$subscription"
+    python3 "$SCRIPT_DIR/ownership.py" --reserve "$RG_NAME" "$POD" "$LOCATION"
+    [ "$subscription" = "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["subscription"])' "$RUN_ROOT/owners/$POD.json")" ] || die "Subscription changed"
 
+    log_step "Deploying Bicep template production-simulation/infra/main.bicep to ${RG_NAME} (${DEPLOY_NAME})"
+    az deployment group validate --subscription "$subscription" --resource-group "$RG_NAME" \
+        --name "$DEPLOY_NAME" --template-file "$TEMPLATE_FILE" \
+        --parameters "@$effective" --output none
+    RAW_DEPLOY_JSON="$(
+        az deployment group create --subscription "$subscription" \
+            --resource-group "$RG_NAME" \
+            --name "$DEPLOY_NAME" \
+            --template-file "${PRODSIM_DIR}/infra/main.bicep" \
+            --parameters "@$effective" \
+            --output json
+    )"
+
+fi
 COMPLETED_AT="$(utc_now)"
 END_MS="$(epoch_ms)"
 DURATION_MS=$((END_MS - START_MS))
@@ -285,7 +299,11 @@ receipt = {
         "gremlinContainer": out_val("cosmosGremlinContainer", "")
     }
 }
-from deployment import observe
+from pathlib import Path
+from deployment import observe, parameters, read, recovered_timing
+if os.environ["RECOVER"] == "true":
+    receipt.update(recovered_timing(deploy_doc, read(Path(os.environ["OWNER_PATH"])), os.environ["DEPLOY_NAME"],
+                                    parameters(os.environ["effective"]), receipt["subscription"], rg))
 observe(receipt, os.environ["effective"])
 print(json.dumps(receipt))
 PY
@@ -293,3 +311,7 @@ PY
 
 write_json_receipt "$OUTPUT_PATH" "$RECEIPT_JSON"
 log_info "Recorded Azure Pod deployment receipt to ${OUTPUT_PATH}"
+exit 0
+}
+
+finish_deployment
