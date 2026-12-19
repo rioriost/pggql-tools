@@ -53,6 +53,23 @@ def checkpoint(job):
     return list(map(int, sql(counts_sql(job)).split("|")))
 
 
+def record_checkpoint(proof, rec):
+    job = rec["jobId"]
+    proof["committed"] = checkpoint(job)
+    if rec.get("wave") != "drill-c":
+        return
+    # P0 faults fire during the edge phase. Parallel workers can commit past
+    # the contiguous watermark. Capture the actual cursor before resume, never
+    # the underlying continuation tokens or document IDs.
+    proof["edgePosition"] = json.loads(sql(f"""
+        SELECT json_build_object('batch', last_edge_batch,
+                                 'consumed', last_edge_cursor #> '{{token,consumed}}',
+                                 'pageLen', last_edge_cursor #> '{{token,pageLen}}',
+                                 'mappingIndex', last_edge_cursor #> '{{token,mappingIndex}}')
+        FROM pgt_meta.migration_job WHERE job_id='{job}'
+    """))
+
+
 @contextmanager
 def progress_reader(job):
     # Use a single independent session. Starting psql for each sample can
@@ -201,7 +218,8 @@ def interrupt(d, rec, command, cmd, event, index, env):
             "missing fenced checkpoint")
     stats["stage"] = event
     rec["stages"].append(stats)
-    proof.update(exit=rc, committed=checkpoint(job))
+    proof.update(exit=rc)
+    record_checkpoint(proof, rec)
     save(d / (event + ".json"), proof)
     save(d / f"{event}-pg-after.json", snapshot(sql, rec, event, "after"))
 
@@ -217,7 +235,8 @@ def finish_reboot(d, job):
                 "unexpected reboot or changed F4 proof")
         end = observed.get("observedNs", marker.stat().st_mtime_ns)
     else:
-        proof.update(afterBoot=boot(), committed=checkpoint(job), observedNs=time.time_ns())
+        record_checkpoint(proof, rec)
+        proof.update(afterBoot=boot(), observedNs=time.time_ns())
         save(marker, proof)
         end = proof["observedNs"]
     partial = pending["partial"] or dict(peakRSSBytes=None, peakTempBytes=None)

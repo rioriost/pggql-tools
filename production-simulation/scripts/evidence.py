@@ -161,6 +161,16 @@ def verify_readiness(status, proof, pod, job, start):
             and status["cosmos"] == expected, "invalid post-boot readiness evidence")
 
 
+def verify_edge_position(position, committed, resume=None, status=None):
+    require(set(position) == {"batch", "mappingIndex", "consumed", "pageLen"} and
+            all(type(x) is int for x in position.values()) and
+            0 < position["batch"] <= committed and position["mappingIndex"] >= 0 and
+            0 < position["consumed"] <= position["pageLen"], "invalid Cosmos edge position")
+    if resume is not None:
+        require(position["batch"] + resume["edgeBatches"] + resume["skippedEdgeBatches"]
+                == status["lastEdgeBatch"], "Cosmos resume batch mismatch")
+
+
 def validate(directory, run, wave, rec):
     pod, scale, src, target, fault = (rec[k] for k in ("pod", "scale", "source", "target", "scenario"))
     name = route(pod, scale, src, target, fault)
@@ -284,6 +294,16 @@ def validate(directory, run, wave, rec):
         require(proof["observed"] <= threshold + max(1, total // 10), "late fault")
         checkpoint = proof["committed"]
         require(len(checkpoint) == 2 and 0 <= checkpoint[0] <= n and 0 <= checkpoint[1] <= e, "checkpoint")
+        # Historical drill-c receipts predate cursor sampling. A new route
+        # must provide both positions or neither, never a partial pair.
+        if wave == "drill-c":
+            if i == 0:
+                sampled = "edgePosition" in proof
+            require(sampled == ("edgePosition" in proof), "missing Cosmos edge position")
+            if sampled:
+                final = i == len(events) - 1
+                verify_edge_position(proof["edgePosition"], checkpoint[1],
+                                     report("resume") if final else None, report("status") if final else None)
         if event == "F1":
             require(proof["exit"] == -9, "SIGKILL not observed")
         elif event in ("F2", "F3"):
