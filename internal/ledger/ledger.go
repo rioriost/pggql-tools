@@ -208,12 +208,38 @@ BEGIN
       WHERE job_id IN (OLD.job_id, NEW.job_id) AND state='VERIFIED';
     RETURN NULL;
 END $$;
-CREATE OR REPLACE TRIGGER pgt_mapping_changed AFTER UPDATE OR DELETE ON pgt_meta.id_map
+CREATE OR REPLACE TRIGGER pgt_mapping_changed AFTER INSERT OR UPDATE OR DELETE ON pgt_meta.id_map
  FOR EACH ROW EXECUTE FUNCTION pgt_meta.mapping_changed();
-CREATE OR REPLACE TRIGGER pgt_mapping_changed AFTER UPDATE OR DELETE ON pgt_meta.edge_map
+CREATE OR REPLACE TRIGGER pgt_mapping_changed AFTER INSERT OR UPDATE OR DELETE ON pgt_meta.edge_map
  FOR EACH ROW EXECUTE FUNCTION pgt_meta.mapping_changed();
-CREATE OR REPLACE TRIGGER pgt_mapping_changed AFTER UPDATE OR DELETE ON pgt_meta.batch_log
+CREATE OR REPLACE TRIGGER pgt_mapping_changed AFTER INSERT OR UPDATE OR DELETE ON pgt_meta.batch_log
  FOR EACH ROW EXECUTE FUNCTION pgt_meta.mapping_changed();
+-- Older checks could survive an INSERT or TRUNCATE. A previously
+-- VERIFIED job must be rechecked once before publication after the upgrade.
+WITH stale AS (
+    UPDATE pgt_meta.migration_job SET state='FINALIZE_GRAPH', updated_at=clock_timestamp()
+    WHERE state='VERIFIED' AND job_id IN (SELECT job_id FROM pgt_meta.graph_owner)
+      AND to_regprocedure('pgt_meta.mapping_truncated()') IS NULL
+    RETURNING job_id
+)
+UPDATE pgt_meta.graph_owner SET epoch=epoch+1 WHERE job_id IN (SELECT job_id FROM stale);
+
+-- TRUNCATE has no row images. Invalidate all leases on the shared ledger.
+CREATE OR REPLACE FUNCTION pgt_meta.mapping_truncated() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    UPDATE pgt_meta.graph_owner SET epoch=epoch+1;
+    UPDATE pgt_meta.migration_job SET state='FINALIZE_GRAPH',updated_at=clock_timestamp()
+      WHERE state='VERIFIED';
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER pgt_mapping_truncated AFTER TRUNCATE ON pgt_meta.id_map
+ FOR EACH STATEMENT EXECUTE FUNCTION pgt_meta.mapping_truncated();
+CREATE OR REPLACE TRIGGER pgt_mapping_truncated AFTER TRUNCATE ON pgt_meta.edge_map
+ FOR EACH STATEMENT EXECUTE FUNCTION pgt_meta.mapping_truncated();
+CREATE OR REPLACE TRIGGER pgt_mapping_truncated AFTER TRUNCATE ON pgt_meta.batch_log
+ FOR EACH STATEMENT EXECUTE FUNCTION pgt_meta.mapping_truncated();
+
 -- The database also rejects accidental direct state promotions. A superuser
 -- who disables triggers or rewrites the ledger is outside the trust boundary.
 CREATE OR REPLACE FUNCTION pgt_meta.check_promotion() RETURNS trigger
@@ -505,7 +531,11 @@ VALUES ($1::uuid, $2, $3, $4::jsonb, $5::jsonb, $6, $7, clock_timestamp())
 }
 
 // AdvanceJobWatermark monotonically advances pgt_meta.migration_job's contiguous batch watermark for the given phase.
-func AdvanceJobWatermark(ctx context.Context, pool *pgxpool.Pool, jobID string, phase string, contiguousSeq int64, contiguousCursor model.Cursor, nextState string) error {
+func AdvanceJobWatermark(ctx context.Context, pool DBExec, jobID string, phase string, contiguousSeq int64, contiguousCursor model.Cursor, nextState string) error {
+	// This single-row UPDATE can have committed even when the client never
+	// receives a reply. Bound the wait and let resume reconcile batch_log.
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	jobUUID := NormalizeJobUUID(jobID)
 	normPhase, err := normalizeBatchPhase(phase)
 	if err != nil {

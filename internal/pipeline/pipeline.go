@@ -362,9 +362,14 @@ func runSlidingWindowBatches(
 			advanced = true
 		}
 		if advanced && onWatermarkAdvance != nil && ctx.Err() == nil {
-			if wErr := onWatermarkAdvance(contiguousSeq, contiguousCursor); wErr != nil && firstErr == nil {
-				firstErr = wErr
-				cancel()
+			if wErr := onWatermarkAdvance(contiguousSeq, contiguousCursor); wErr != nil {
+				// Drain in-flight results without issuing more updates after
+				// losing the acknowledgement of a previous watermark.
+				onWatermarkAdvance = nil
+				if firstErr == nil {
+					firstErr = wErr
+					cancel()
+				}
 			}
 		}
 	}

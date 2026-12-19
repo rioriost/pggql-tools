@@ -44,6 +44,9 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, reader source.Reader, cfg *
 		return nil, err
 	}
 	defer release()
+	if err = ledger.EnsureMetadata(ctx, pool); err != nil {
+		return nil, err
+	}
 	job, err = ledger.GetJob(ctx, c, job.JobID)
 	if err != nil {
 		return nil, err

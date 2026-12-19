@@ -96,17 +96,26 @@ func EnsureMetadata(ctx context.Context, pool *pgxpool.Pool) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var ready bool
-	if err = tx.QueryRow(ctx, `SELECT to_regprocedure('pgt_meta.check_promotion()') IS NOT NULL`).Scan(&ready); err != nil {
+	if err := ensureMetadataInTx(ctx, tx); err != nil {
 		return err
 	}
-	if !ready {
-		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('pggql_tools:bootstrap',0))`); err != nil {
-			return err
-		}
-		if err = EnsureSchema(ctx, tx); err != nil {
-			return err
-		}
-	}
 	return tx.Commit(ctx)
+}
+
+// mapping_truncated was introduced with the INSERT/TRUNCATE guards. It is
+// committed atomically with all triggers and the one-time invalidation.
+func ensureMetadataInTx(ctx context.Context, tx pgx.Tx) error {
+	const installed = `SELECT to_regprocedure('pgt_meta.mapping_truncated()') IS NOT NULL`
+	var ready bool
+	if err := tx.QueryRow(ctx, installed).Scan(&ready); err != nil || ready {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('pggql_tools:bootstrap',0))`); err != nil {
+		return err
+	}
+	// A concurrent loader may already have upgraded the same database.
+	if err := tx.QueryRow(ctx, installed).Scan(&ready); err != nil || ready {
+		return err
+	}
+	return EnsureSchema(ctx, tx)
 }

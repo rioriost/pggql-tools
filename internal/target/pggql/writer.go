@@ -842,6 +842,9 @@ func PublishGraph(ctx context.Context, pool *pgxpool.Pool, jobID, role, expected
 		return nil, err
 	}
 	defer release()
+	if err = ledger.EnsureMetadata(ctx, pool); err != nil {
+		return nil, err
+	}
 	tx, err := c.Begin(ctx)
 	if err != nil {
 		return nil, err

@@ -271,3 +271,30 @@ func TestWorkerPayloadBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLostWatermarkResponseStopsFurtherProgressWrites(t *testing.T) {
+	second := make(chan struct{})
+	writes := 0
+	err := runSlidingWindowBatches(t.Context(), 0, 1, 256<<20,
+		func(_ context.Context, emit func(model.Batch) error) error {
+			for seq := int64(1); seq <= 2; seq++ {
+				if err := emit(model.Batch{Seq: seq}); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		func(_ context.Context, _ int, b model.Batch) (bool, error) {
+			if b.Seq == 2 {
+				close(second)
+			}
+			return true, nil
+		}, nil, func(_ int64, _ model.Cursor) error {
+			<-second
+			writes++
+			return context.DeadlineExceeded
+		})
+	if !errors.Is(err, context.DeadlineExceeded) || writes != 1 {
+		t.Fatalf("expected one failed update, got %d updates and %v", writes, err)
+	}
+}
