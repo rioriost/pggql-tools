@@ -1,0 +1,38 @@
+{
+  "before": {
+    "state": "Succeeded",
+    "writers": [
+      "westus2"
+    ],
+    "readers": [
+      "westus2",
+      "westus3"
+    ],
+    "regions": {
+      "westus2": "Succeeded",
+      "westus3": "Succeeded"
+    }
+  },
+  "after": {
+    "state": "Succeeded",
+    "writers": [
+      "westus3"
+    ],
+    "readers": [
+      "westus2",
+      "westus3"
+    ],
+    "regions": {
+      "westus3": "Succeeded",
+      "westus2": "Offline"
+    }
+  },
+  "action": "offline-region",
+  "from": "westus2",
+  "to": "westus3",
+  "oldOffline": true,
+  "requestedUTC": "2026-12-19T01:49:37.845Z",
+  "confirmedUTC": "2026-12-19T01:50:12.141Z",
+  "elapsedMs": 34296.068,
+  "transitionSHA256": "b5cc67f7be46c6ea1f51b9c08b8a07732acd6311986d565244bb9a9639fa012d"
+}

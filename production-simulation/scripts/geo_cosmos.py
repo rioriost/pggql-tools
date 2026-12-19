@@ -9,7 +9,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-from evidence import ROOTS, checksum, read, require, save, sha
+from evidence import ROOTS, read, require, save, sha
 from live_cosmos import NetworkCut, SITE, SEED_CAP
 
 PRIMARY, REPLICA = "westus2", "westus3"
@@ -107,10 +107,10 @@ def ready(state):
 
 
 def switched(state):
-    return (state["writers"] == [REPLICA] and REPLICA in state["readers"]
-            and state["regions"].get(REPLICA) == "Succeeded"
-            and (PRIMARY not in state["readers"] or
-                 state["regions"].get(PRIMARY) in ("Offline", "RegionOffline")))
+    # Azure can retain the offline location in readLocations.
+    return (state["state"] == "Succeeded" and state["writers"] == [REPLICA]
+            and REPLICA in state["readers"] and state["regions"].get(REPLICA) == "Succeeded"
+            and state["regions"].get(PRIMARY) in ("Offline", "RegionOffline"))
 
 
 def verify_geo(rec, proof, pages, calls, load):
@@ -156,4 +156,10 @@ def verify_transition(folder, rows):
     require(len(group) == 4 and all(row["targetExecution"] == ("parallel" if row in group else "solo")
                                    for row in rows), "wrong geo drill overlap")
     proofs = [read(folder/r["routeId"]/"live.json") for r in group]
-    require(len({checksum(p["transition"]) for p in proofs}) == 1, "inconsistent regional transition")
+    request = read(folder.parent/"geo-request.json")
+    result = read(folder.parent/"geo-switch.json")
+    require(all(request[k] == result[k] for k in
+                ("deployment", "action", "from", "to", "before", "requestedNs", "markers"))
+            and all(p["transition"] == result for p in proofs), "inconsistent regional transition")
+    require(all(read(folder/r["routeId"]/"replica.json") == p["replica"] for r, p in zip(group, proofs)),
+            "inconsistent replica check")

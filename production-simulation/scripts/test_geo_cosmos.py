@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+import csv
 import os
 from pathlib import Path
 import tempfile
@@ -6,9 +7,10 @@ import time
 import unittest
 from unittest.mock import patch
 
-from evidence import checksum, identity, matrix, save
+from deployment import resolve
+from evidence import ROOTS, checksum, identity, matrix, read, save
 import geo_control as control
-from geo_cosmos import PRIMARY, REPLICA, GeoCut
+from geo_cosmos import PRIMARY, REPLICA, GeoCut, ready, switched
 from live_cosmos import verify_live
 
 S = 10**9
@@ -28,6 +30,15 @@ class GeoTest(unittest.TestCase):
                                  timeout=True, failure="body", waitNs=S),
                       dict(page, call=2, attempt=2, startedNs=342*S, observedNs=345*S)]
 
+    def test_deployment_rejects_an_unusable_geo_drill(self):
+        base = read(Path(__file__).resolve().parent.parent/"infra/parameters/pod-c-westus2.json")
+        params = dict(wave="drill-geo", runId=RUN, allowedAdminCidr="192.0.2.1/32", deployCosmos="true")
+        self.assertEqual(resolve(base, params)["cosmosMaxAutoscaleThroughput"], 10000)
+        for override in (dict(runId="drill-other"), dict(location=REPLICA), dict(podName="pod-a"),
+                         dict(cosmosMaxAutoscaleThroughput=1000), dict(deployCosmos="false")):
+            with self.assertRaises(ValueError):
+                resolve(base, dict(params, **override))
+
     def test_real_timeout_required(self):
         verify_live(self.rec, self.proof, self.pages)
         for bad in (dict(timeout=False), dict(startedNs=310*S), dict(synthetic=True),
@@ -45,7 +56,8 @@ class GeoTest(unittest.TestCase):
                   requestedNs=320*S, confirmedNs=345*S,
                   before=dict(state="Succeeded", readers=[PRIMARY, REPLICA], writers=[PRIMARY],
                               regions={PRIMARY: "Succeeded", REPLICA: "Succeeded"}),
-                  after=dict(readers=[REPLICA], writers=[REPLICA], regions={REPLICA: "Succeeded"}))
+                  after=dict(state="Succeeded", readers=[REPLICA], writers=[REPLICA],
+                             regions={PRIMARY: "Offline", REPLICA: "Succeeded"}))
         tr["from"] = PRIMARY
         self.proof.update(method="offline-region", transition=tr, primaryPeers=["old"],
                           replicaPeers=["new"], removeRequestedNs=350*S, endNs=351*S,
@@ -58,6 +70,16 @@ class GeoTest(unittest.TestCase):
         tr["after"]["regions"][PRIMARY] = "Succeeded"
         with self.assertRaises(ValueError):
             verify_live(self.rec, self.proof, self.pages)
+
+    def test_offline_region_may_remain_in_read_locations(self):
+        topology = dict(state="Succeeded", readers=[PRIMARY, REPLICA], writers=[REPLICA],
+                        regions={PRIMARY: "Offline", REPLICA: "Succeeded"})
+        self.assertTrue(switched(topology))
+        for status in ("Updating", "Succeeded"):
+            topology["regions"][PRIMARY] = status
+            self.assertFalse(switched(topology))
+        topology["readers"] = [REPLICA]
+        self.assertFalse(switched(topology))
 
     def test_scoped_rule_and_expiry(self):
         with patch("live_cosmos.nft") as nft:
@@ -107,10 +129,80 @@ class GeoTest(unittest.TestCase):
             az.return_value = dict(db, tags=dict(tags, runId="other"))
             with self.assertRaises(ValueError):
                 control.switch(path, markers)
-            after = dict(db, writeLocations=[other], readLocations=[other], locations=[other])
+            after = dict(db, writeLocations=[other], readLocations=[west, other],
+                         locations=[dict(west, provisioningState="Offline"), other])
             az.side_effect = [db, None, after, after]
             first = control.switch(path, markers)
             self.assertEqual(first, control.switch(path, markers))
             changes = [call.args for call in az.call_args_list if call.args[1] == "offline-region"]
             self.assertEqual(changes, [("cosmosdb", "offline-region", "--region", PRIMARY,
                                        "--subscription", "sub", "-g", group, "-n", "bench")])
+
+
+class PublishedGeoTrials(unittest.TestCase):
+    folder = Path(__file__).resolve().parent.parent/"results"/"azure-p0-cosmos-geo-20261219"
+
+    def rows(self, name):
+        with (self.folder/name).open(newline="") as f:
+            return list(csv.DictReader(f))
+
+    def test_geo_recovery_and_connection_recheck(self):
+        tr = read(self.folder/"transition.json")
+        self.assertTrue(ready(tr["before"]) and switched(tr["after"]))
+        self.assertEqual((tr["from"], tr["to"], tr["action"]), (PRIMARY, REPLICA, "offline-region"))
+        self.assertEqual(tr["after"]["regions"][PRIMARY], "Offline")
+        receipts = set()
+        original = {}
+        for recheck in (False, True):
+            routes = self.rows("recheck.csv" if recheck else "routes.csv")
+            events = self.rows("recheck-retries.csv" if recheck else "retries.csv")
+            self.assertCountEqual([r["route"] for r in routes],
+                                  [n for n in matrix("drill-geo") if not recheck or n.endswith("-timeout")])
+            self.assertEqual({r["route"] for r in routes}, {e["route"] for e in events})
+            for r in routes:
+                key = r["route"]
+                self.assertNotIn(r["receiptSHA256"], receipts)
+                receipts.add(r["receiptSHA256"])
+                self.assertEqual(r["status"], "PASS")
+                self.assertEqual((r["written"], r["replayed"], r["verified"], r["leaves"]),
+                                 ("458000", "0", "458000", "18"))
+                self.assertEqual(r["rangeRoot"], ROOTS["p0"]["gremlin" if r["source"] == "gremlin" else "range"])
+                self.assertGreater(int(r["blockedPackets"]), 0)
+                self.assertTrue(0 < int(r["committedAtCut"]) < 458000)
+                retries = [e for e in events if e["route"] == key]
+                failed = [e for e in retries if e["inCutWindow"] == "True" and e["failure"]]
+                self.assertTrue(failed)
+                self.assertEqual(len(failed), int(r["inCutFailures"]))
+                self.assertEqual(sum(e["timeout"] == "True" for e in failed), int(r["timeoutsInCut"]))
+                pages = {e["page"] for e in retries}
+                self.assertEqual(len(pages), int(r["retriedPages"]))
+                for page in pages:
+                    attempts = [e for e in retries if e["page"] == page]
+                    self.assertEqual(len({e["requestSHA256"] for e in attempts}), 1)
+                    self.assertEqual([int(e["attempt"]) for e in attempts], list(range(1, len(attempts)+1)))
+                    for e in attempts:
+                        self.assertEqual(e["successStatus"], "200")
+                        self.assertTrue(r["loadStartUTC"] <= e["startUTC"] <= e["observedUTC"]
+                                        <= e["successUTC"] <= r["loadEndUTC"])
+                if r["scenario"] == "region":
+                    self.assertEqual(r["offlineRequestedUTC"], tr["requestedUTC"])
+                    self.assertEqual(r["offlineConfirmedUTC"], tr["confirmedUTC"])
+                    self.assertTrue(any(e["observedUTC"] < tr["requestedUTC"] < e["successUTC"]
+                                        and e["successRegion"] == REPLICA for e in failed))
+                    self.assertEqual(int(r["originalPages"])+int(r["replicaPages"]), int(r["totalPages"]))
+                    continue
+                self.assertGreaterEqual(float(r["cutMs"]), 330000)
+                self.assertTrue(any(e["timeout"] == "True" and float(e["elapsedMs"]) > 25000 for e in failed))
+                self.assertTrue(all(e["successUTC"] >= r["removedUTC"] for e in failed))
+                late = [e for e in retries if e["timeout"] == "True" and e["startUTC"] >= r["removedUTC"]]
+                self.assertEqual(len(late), int(r["postCutTimeouts"]))
+                self.assertAlmostEqual(sum(float(e["elapsedMs"]) for e in late), float(r["postCutLostMs"]), delta=0.01)
+                if recheck:
+                    self.assertNotEqual(original[key]["revision"], r["revision"])
+                    self.assertEqual(late, [])
+                else:
+                    original[key] = r
+        self.assertTrue(any(int(r["postCutTimeouts"]) for r in original.values()))
+        monitor = self.rows("monitor.csv")
+        self.assertEqual({(r["container"], r["region"]) for r in monitor if int(r["count"]) > 0},
+                         {(c, region) for c in ("nosql_graph", "gremlin_graph") for region in ("West US 2", "West US 3")})

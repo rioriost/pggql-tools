@@ -217,7 +217,7 @@ Use a fresh `PRODSIM_RUN_ID` beginning with `drill-`, group `rg-pggql-$PRODSIM_R
 
 The [18 December 2026 report](results/azure-p0-bastion-20261218/README.ja.md) and [20 validated routes](results/azure-p0-bastion-20261218/drill.csv) cover Pod A and the full Pod C rerun. All five loader reboots resumed automatically. The first Pod C attempt was excluded because retries masked the injected reader error. In the drill build only, this error now bypasses SDK and REST retries. Real throttles and transient service errors retain their normal retry policy.
 
-The template provisions Bastion for `drill-a`, `drill-c` and `drill-live` only. For Wave 3 and Wave 4, plan the network and tunnels separately.
+The template provisions Bastion for `drill-a`, `drill-c`, `drill-live` and `drill-geo` only. For Wave 3 and Wave 4, plan the network and tunnels separately.
 
 Use `--wave drill-a --pod pod-a` for the 12 CSV and Neo4j cases, or `--wave drill-c --pod pod-c` for the eight Cosmos cases. Each wave is complete on its own. Neither is part of the 126-case qualification matrix. Keep the same isolated run ID, matching `drill-*`, and private work directory through teardown. The group name is `rg-pggql-$PRODSIM_RUN_ID-$POD`. A fresh deployment creates three VMs, a Standard Bastion host with tunneling, and a dedicated Bastion subnet. The admin SSH rule is omitted. Pod C accepts Cosmos traffic from the source VM through its network security perimeter.
 
@@ -268,6 +268,22 @@ For each source layout the controller seeds one container at a maximum of 10,000
 2. `live429` starts once the local controller has verified ownership, reduced that container's autoscale maximum to 1,000 RU/s and read it back. A disconnected controller can use `--reattach` with the original loader tunnel during the ten-minute wait. Caps stay reduced until the dedicated group is removed. No actual 429 means an incomplete trial.
 
 The [19 December results](results/azure-p0-cosmos-live-20261219/README.ja.md) distinguish per-load REST document requests from all container queries in Azure Monitor. The collector checks `live.json`, `pages.jsonl`, the requested retry delay, the page fingerprint and the successful response. Only identifiers hashed for correlation are retained in the page log. Both cases require full verification, publication, a range digest and zero new rows on replay. These diagnostic runs are excluded from performance comparisons and the 126-case matrix.
+
+#### Cosmos DB timeouts and regional failover on P0
+
+Use a new `drill-geo-` run ID, `WAVE=drill-geo` and `POD=pod-c` with the deployment and three Bastion tunnels above. This drill provisions a single-write Cosmos DB account in West US 2 with a West US 3 replica. Both containers retain their 10,000 RU/s autoscale maximum. Service-managed failover is disabled. Use only disposable fixtures. [Forced failover](https://learn.microsoft.com/en-us/azure/cosmos-db/how-to-manage-database-account#perform-forced-failover-for-your-azure-cosmos-db-account) takes the account's original region offline and can lose unreplicated writes. The local controller needs permission for `az cosmosdb offline-region`. Keep it connected.
+
+```sh
+"$scripts/orchestrate-pod.sh" --wave "$WAVE" --pod "$POD" --ssh-key "$KEY" \
+  --bastion-port "$SRC_PORT" --pg18-bastion-port "$PG18_PORT" --pg19-bastion-port "$PG19_PORT" \
+  --allow-cosmos-failover
+"$scripts/collect-evidence.sh" --wave "$WAVE"
+```
+
+* `timeout` runs each source and target separately. After the first committed batch the loader silently drops outbound TCP 443 traffic for that load's socket group for 330 seconds. The port expires after 390 seconds even if the runner is killed. The trace must include a timed-out page attempt lasting at least 25 seconds and a complete retry after restoration. A short TCP reset alone cannot pass.
+* `region` runs four loads together so one account operation covers both layouts and both PostgreSQL versions. The input stays frozen. Each route checks P0 counts through the replica endpoint, commits rows and rejects connections to the original gateway for that process. The rule expires after 540 seconds. Only after all four jobs report a failed page does the local controller verify ownership, account topology and job IDs and request the outage. The application continues using the global endpoint. The collector checks the actual peer against regional DNS addresses, the same page fingerprint across retries, the promoted writer and the shared transition. Collect the evidence before deleting the dedicated group.
+
+Use `--reattach` with the original run and acknowledgement if the controller disconnects. Preserve `geo-request.json` and `geo-switch.json` in the private run directory. Reattachment observes an existing request without issuing a second failover. These drills use the regular binary, require the same publication and replay checks as `drill-live` and do not count toward the 126 cases. See the [P0 timeout and regional recovery report](results/azure-p0-cosmos-geo-20261219/README.ja.md) for the observed retry delays and the separate connection pool recheck.
 
 ### 4. Teardown
 

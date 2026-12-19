@@ -79,6 +79,8 @@ The [P0 recovery drill for Pods A and C](../production-simulation/results/azure-
 
 The [Cosmos DB P0 trials](../production-simulation/results/azure-p0-cosmos-live-20261219/README.ja.md) confirmed recovery from service throttling and TCP resets on the loader. All eight published digests matched across PG18 and PG19. Record throttles separately for seeding, loading and verification in the P2 pilot.
 
+The [Cosmos DB timeout and regional recovery trials](../production-simulation/results/azure-p0-cosmos-geo-20261219/README.ja.md) passed all eight P0 cases. Four solo loads experienced 330 seconds of silent packet loss. Four concurrent loads shared one forced regional failover. The first failed page recovered on the new gateway 18.82–33.85 seconds after the controller requested the outage. Record time to first successful retry and all subsequent timeouts separately in the P2 pilot.
+
 The [January 2027 P2 and P3 plan](../production-simulation/results/azure-p2-p3-plan-202701/README.ja.md) assumes three concurrent pods with one shared source/loader VM and two dedicated targets per pod. Each region needs 48 vCPUs across three `Standard_E16bs_v5` VMs with 128 GiB each. Pod A in Japan East handles CSV and both Neo4j versions (12 cases). Pod B in East US 2 handles PostgreSQL and AGE (8). Pod C in West US 2 handles the two Cosmos layouts (8), each with a separate 100,000 RU/s autoscale maximum.
 
 |Wave|Premium SSD v2 per VM|IOPS|MB/s|Projected hours per run|USD per run|

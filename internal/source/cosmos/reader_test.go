@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -348,6 +349,10 @@ func TestBuildKeysetQuery(t *testing.T) {
 }
 
 func TestCosmosRetryDelay(t *testing.T) {
+	timeout := &url.Error{Op: "Post", Err: context.DeadlineExceeded}
+	if delay, ok := cosmosRetryDelay(timeout, 0); !ok || delay <= 0 {
+		t.Fatal("SDK request timeout must allow a delayed page retry")
+	}
 	hdr := make(http.Header)
 	hdr.Set("x-ms-retry-after-ms", "1500")
 	err429 := &azcore.ResponseError{

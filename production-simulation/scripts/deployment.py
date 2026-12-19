@@ -44,9 +44,9 @@ def resolve(base, overrides):
                 and (not p["deployCosmos"] or p["cosmosCapacityMode"] == "Provisioned"),
                 "recovery waves require autoscale on pod-c only")
     if p["wave"] == "drill-geo":
-        require(p["location"] == "westus2" and p["cosmosMaxAutoscaleThroughput"] == 10000,
-                "geo drill requires West US 2 and the original cap")
-    if p["wave"] == "drill-live":
+        require(p["location"] == "westus2" and p["runId"].startswith("drill-geo-"),
+                "geo drill requires West US 2 and a dedicated drill-geo- run ID")
+    if p["wave"] in ("drill-live", "drill-geo"):
         from live_cosmos import SEED_CAP
         require(p["cosmosMaxAutoscaleThroughput"] == SEED_CAP, "live drill requires its original seed cap")
     if p["wave"] in DRILLS:
