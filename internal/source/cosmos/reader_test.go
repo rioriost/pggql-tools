@@ -924,3 +924,47 @@ func TestPageTimeoutDoesNotCancelJob(t *testing.T) {
 		})
 	}
 }
+
+// HTTP/2 can keep a connection available after an individual stream times out.
+// Model a stale gateway that will never answer another request on that socket.
+func TestTimedOutGatewayIsNotReused(t *testing.T) {
+	var first atomic.Pointer[string]
+	var calls atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.ProtoMajor != 2 {
+			t.Error("test requires HTTP/2")
+		}
+		calls.Add(1)
+		first.CompareAndSwap(nil, &req.RemoteAddr)
+		if *first.Load() == req.RemoteAddr {
+			w.Write([]byte("part"))
+			w.(http.Flusher).Flush()
+			<-req.Context().Done()
+			return
+		}
+		w.Write([]byte("page"))
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	tr := newShardedCosmosRoundTripper(2).(*shardedCosmosRoundTripper)
+	for _, shard := range tr.shards {
+		shard.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		shard.ForceAttemptHTTP2 = true
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 250 * time.Millisecond}
+	r := &Reader{rawHTTPClient: client, key: "dGVzdA=="}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// The first retry uses the other shard. The next page cycles back.
+	for range 2 {
+		body, _, err := r.doCosmosREST(ctx, "GET", "docs", "container", srv.URL, nil, nil)
+		if err != nil || string(body) != "page" {
+			t.Fatalf("body=%q err=%v", body, err)
+		}
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("stale connection caused another timeout: %d requests, want 3", calls.Load())
+	}
+}

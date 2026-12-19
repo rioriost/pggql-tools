@@ -777,6 +777,19 @@ func requestTimedOut(err error) bool {
 	return errors.As(err, &timeout) && timeout.Timeout()
 }
 
+// A timed-out HTTP/2 stream may leave an unusable connection in its
+// transport shard. A successful retry on a different shard would only
+// postpone the next timeout until the first shard is selected again.
+func (r *Reader) waitForPageRetry(ctx context.Context, delay time.Duration, cause error) error {
+	if err := sleepWithContext(ctx, delay); err != nil {
+		return err
+	}
+	if requestTimedOut(cause) && r.rawHTTPClient != nil {
+		r.rawHTTPClient.CloseIdleConnections()
+	}
+	return nil
+}
+
 func cosmosRetryDelay(err error, attempt int) (time.Duration, bool) {
 	if err == nil || simfault.IsReaderOffline(err) || errors.Is(err, context.Canceled) {
 		return 0, false
@@ -1014,7 +1027,7 @@ func (r *Reader) queryCountWithParams(ctx context.Context, containerName, partit
 			if !retryable || attempt >= maxPageRetries || ctx.Err() != nil {
 				return 0, err
 			}
-			if sErr := sleepWithContext(ctx, delay); sErr != nil {
+			if sErr := r.waitForPageRetry(ctx, delay, err); sErr != nil {
 				return 0, sErr
 			}
 			retryOpts := *opts
@@ -1830,7 +1843,7 @@ func (r *Reader) fetchCosmosPage(
 		if !retryable || attempt >= maxPageRetries || ctx.Err() != nil {
 			return nil, fmt.Errorf("cosmos query %q on %q failed: %w", gatewayQuery, containerName, err)
 		}
-		if sErr := sleepWithContext(ctx, delay); sErr != nil {
+		if sErr := r.waitForPageRetry(ctx, delay, err); sErr != nil {
 			return nil, sErr
 		}
 	}
@@ -2215,7 +2228,7 @@ func (r *Reader) doCosmosREST(
 			return nil, nil, fmt.Errorf("cosmos REST %s %s failed (status=%d): %s", verb, resourceLink, statusCode, snippet)
 		}
 		waitStart := time.Now()
-		if sErr := sleepWithContext(ctx, delay); sErr != nil {
+		if sErr := r.waitForPageRetry(ctx, delay, reqErr); sErr != nil {
 			return nil, nil, sErr
 		}
 		if err := trace.record(req, bodyBytes, respHdr, statusCode, attempt, reqErr, waitStart, synthetic); err != nil {
