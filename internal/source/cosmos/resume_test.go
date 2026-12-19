@@ -3,8 +3,10 @@ package cosmos
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/rioriost/pggql-tools/internal/config"
@@ -66,6 +68,110 @@ func TestResumeAcrossShortenedPages(t *testing.T) {
 			if _, ok, err := it.Next(ctx); ok || err != nil {
 				t.Fatalf("unexpected tail ok=%v err=%v", ok, err)
 			}
+		})
+	}
+}
+
+// Each scan uses a new reader and a JSON round trip for the persisted cursor.
+// Range 0 has a pending page while range 1 changes its page boundaries twice.
+func TestEdgeResumeAcrossShortenedPages(t *testing.T) {
+	type page struct{ ids, next string }
+	type scanEnd int
+	const (
+		interrupt scanEnd = iota
+		exhausted
+		truncated
+	)
+	for _, mode := range []string{"nosql", "gremlin"} {
+		t.Run(mode, func(t *testing.T) {
+			scan := func(start *model.Cursor, pages map[string]page, want string, end scanEnd) *model.Cursor {
+				t.Helper()
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					token := req.Header.Get("x-ms-continuation")
+					p, ok := pages[token]
+					if req.Header.Get("x-ms-documentdb-partitionkeyrangeid") == "0" {
+						p, ok = map[string]page{"": {"x", "tail"}, "tail": {"z", ""}}[token]
+					}
+					if !ok {
+						t.Errorf("unexpected continuation %q", token)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					if p.next != "" {
+						w.Header().Set("x-ms-continuation", p.next)
+					}
+					docs := make([]map[string]any, 0, len(p.ids))
+					for _, id := range p.ids {
+						doc := map[string]any{"id": string(id), "label": "L", "from": "u", "to": "v"}
+						if mode == "gremlin" {
+							doc = map[string]any{"id": string(id), "label": "L", "_isEdge": true, "_vertexId": "u", "_sink": "v"}
+						}
+						docs = append(docs, doc)
+					}
+					json.NewEncoder(w).Encode(map[string]any{"Documents": docs})
+				}))
+				defer srv.Close()
+				r := &Reader{
+					mode: mode, endpoint: srv.URL, database: "db", key: "dGVzdA==", rawHTTPClient: srv.Client(),
+					edgeUnits: []cosmosScanUnit{{container: "c", pkRangeID: "0"}, {container: "c", pkRangeID: "1"}},
+					edgeMappings: []config.CosmosEdgeMapping{{
+						KeyPointer: "/id", LabelPointer: "/label", FromPointer: "/from", ToPointer: "/to",
+					}},
+				}
+				ctx := context.Background()
+				it, err := r.OpenEdges(ctx, start)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer it.Close()
+				var last model.Cursor
+				for _, id := range want {
+					rec, ok, err := it.Next(ctx)
+					if err != nil || !ok || rec.Key.String() != model.NewUTF8Key(model.KindEdge, "", string(id)).String() {
+						t.Fatalf("want edge %c, got %v (ok=%v, err=%v)", id, rec.Key, ok, err)
+					}
+					last = rec.Cursor
+				}
+				switch end {
+				case truncated:
+					if _, ok, err := it.Next(ctx); ok || err == nil || !strings.Contains(err.Error(), "before the first unread document") {
+						t.Fatalf("expected missing unread edge error, got ok=%v err=%v", ok, err)
+					}
+					return nil
+				case exhausted:
+					if _, ok, err := it.Next(ctx); ok || err != nil {
+						t.Fatalf("unexpected tail ok=%v err=%v", ok, err)
+					}
+					return nil
+				case interrupt:
+					consumed, _ := tokenInt(last.Token["consumed"])
+					pageLen, _ := tokenInt(last.Token["pageLen"])
+					if consumed <= 0 || consumed >= pageLen {
+						t.Fatalf("expected partial page cursor, got %d/%d", consumed, pageLen)
+					}
+				}
+				raw, err := json.Marshal(last)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var saved model.Cursor
+				if err := json.Unmarshal(raw, &saved); err != nil {
+					t.Fatal(err)
+				}
+				return &saved
+			}
+
+			first := scan(nil, map[string]page{"": {"abcdef", ""}}, "xabc", interrupt)
+			second := scan(first, map[string]page{
+				"": {"a", "empty1"}, "empty1": {"", "empty2"}, "empty2": {"", "short"},
+				"short": {"b", "rest"}, "rest": {"cdef", ""},
+			}, "d", interrupt)
+			// The second checkpoint is two documents into [c,d,e,f].
+			scan(second, map[string]page{
+				"rest": {"cd", "empty"}, "empty": {"", "last"}, "last": {"ef", ""},
+			}, "efz", exhausted)
+			// Reaching the exact skip count does not imply a clean EOF.
+			scan(second, map[string]page{"rest": {"cd", "empty"}, "empty": {"", ""}}, "", truncated)
 		})
 	}
 }
