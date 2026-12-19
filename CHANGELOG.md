@@ -8,8 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Reject incomplete and stale publication, isolate job schemas and atomically commit grants. Legacy jobs without ownership proof require migration to a fresh name.
-- Validate Neo4j seek keys, preserve decimal zero scale, persist external edge keys and check both CSR directions. Reserve pool capacity for progress updates.
+- Validate Neo4j seek keys, preserve decimal zero scale, persist external edge keys and check both CSR directions. Reserve pool capacity for progress updates and stop with a resumable error after 60 seconds without an acknowledgement.
 - Recheck input fingerprints and verification data, measure first writes and recovery separately, and require complete, run-scoped evidence.
+- Preserve exact integer resume tokens above 2^53 and reject decimal scales that would overflow during parsing. Protect input files against colliding plan and report paths.
+- Retry timed-out Cosmos DB requests while the migration context is active. Discard idle connections after timeouts, preserve the resume position across shorter or empty pages and reject missing result arrays.
+- Invalidate verification when migration mappings or batch logs are inserted into or truncated. On upgrade, owned jobs verified under the old triggers must run `verify` again before publication. Published graphs remain published.
+- Run PostgreSQL 18 and 19 compatibility tests with Zstandard WAL compression. Synchronize the crash test with the loader before graph finalization. Add dedicated [Cosmos DB timeout and regional failover drills](production-simulation/results/azure-p0-cosmos-geo-20261219/README.ja.md).
+- Separate image publication from regular pushes and dry runs. Protect existing release tags, keep prereleases off `latest`, check Debian package versions and require a matching SHA-256 entry before installing a downloaded archive.
 
 ## [1.0.0] - 2026-12-16
 

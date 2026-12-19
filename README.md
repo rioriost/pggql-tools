@@ -9,7 +9,7 @@
   <a href="https://github.com/rioriost/pggql"><img src="https://img.shields.io/badge/PostgreSQL-18%20%7C%2019-336791.svg" alt="PostgreSQL: 18 | 19"></a>
   <a href="https://hub.docker.com/r/rioriost/pggql-tools"><img src="https://img.shields.io/badge/Docker%20Hub-rioriost%2Fpggql--tools-2496ED?logo=docker&logoColor=white" alt="Docker Hub: rioriost/pggql-tools"></a>
   <a href="formal/"><img src="https://img.shields.io/badge/Formal%20Proofs-Lean%204%20%7C%20TLA%2B-2ea44f.svg" alt="Formal Proofs: Lean 4 | TLA+"></a>
-  <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white" alt="Go: 1.24+"></a>
+  <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.27.5%2B-00ADD8?logo=go&logoColor=white" alt="Go: 1.27.5+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
 </p>
 
@@ -64,7 +64,7 @@
 | Requirement | Supported Version / Setting | Notes |
 | :--- | :--- | :--- |
 | **PostgreSQL Server** | **PostgreSQL 18** (`18.7+`) or **PostgreSQL 19** (`19.0+`) | Requires `server_encoding = 'UTF8'` and `wal_level <> 'logical'` |
-| **Target Extension** | **[`pggql`](https://github.com/rioriost/pggql)** (`pg_gql` `1.0.0+`) | Storage layout `native-typed-v3` (`native_typed_v3`), validated automatically during `plan` and `load` preflight |
+| **Target Extension** | **[`pggql`](https://github.com/rioriost/pggql)** (`pg_gql` `1.0.0+`) | Storage layout `native-typed-v3`. Preflight checks run during `load` and during `plan` when the target DSN is set. |
 
 ---
 
@@ -81,7 +81,7 @@ docker pull rioriost/pggql-tools:latest
 # Run with Docker mounting the local directory containing job.yaml and CSV/plan files
 docker run --rm \
   --network host \
-  -e PGGQL_TARGET_DSN="postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable" \
+  -e PGGQL_TARGET_DSN="postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable" \
   -v "$(pwd):/work" -w /work \
   rioriost/pggql-tools:latest version
 ```
@@ -117,7 +117,7 @@ Prebuilt archives for `darwin/{amd64,arm64}`, `linux/{amd64,arm64}`, and `window
 
 ```bash
 # Download from GitHub Releases (replace amd64 with arm64 on ARM servers)
-curl -LO https://github.com/rioriost/pggql-tools/releases/latest/download/pggql-tools_1.0.0-1_amd64.deb
+curl -LO https://github.com/rioriost/pggql-tools/releases/download/v1.0.0/pggql-tools_1.0.0-1_amd64.deb
 sudo apt-get install -y ./pggql-tools_1.0.0-1_amd64.deb
 
 # Or build the .deb package locally from a repository checkout
@@ -140,8 +140,15 @@ go install github.com/rioriost/pggql-tools/cmd/pggql-tools@latest
 ```bash
 docker run -d --name pggql-db \
   -e POSTGRES_PASSWORD=postgres \
-  -p 5432:5432 \
-  rioriost/pggql:latest
+  -p 127.0.0.1:5432:5432 \
+  rioriost/pggql:1.0.0-pg18
+
+for attempt in {1..45}; do
+  docker exec pggql-db pg_isready -h 127.0.0.1 -U postgres -d postgres && break
+  sleep 1
+done
+docker exec pggql-db psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  -c 'CREATE EXTENSION IF NOT EXISTS pg_gql;'
 ```
 
 ### Step 2: Prepare Sample CSV Files and `job.yaml`
@@ -215,7 +222,7 @@ EOF
 ### Step 3: Run the Migration Workflow (`plan` → `load` → `status` → `verify` → `publish`)
 
 ```bash
-export PGGQL_TARGET_DSN="postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable"
+export PGGQL_TARGET_DSN="postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable"
 
 # 1. Inspect source, run target pggql preflight, and write deterministic plan.json
 pggql-tools plan --config job.yaml --out plan.json
@@ -233,16 +240,17 @@ pggql-tools verify --plan plan.json --report verify-report.json
 pggql-tools publish --plan plan.json --report publish-report.json
 
 # 6. Query the migrated graph using ISO/IEC 39075:2024 GQL
-docker exec -i pggql-db psql -U postgres -c "
-  SELECT *
+docker exec -i pggql-db psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "
+  SELECT count(*) AS knows_edges
   FROM gql.query(
     'social_graph',
-    'MATCH (a:Person)-[e:KNOWS]->(b:Person)
-     RETURN a.name AS src, b.name AS dst, CAST(e.since AS INT64) AS since
-     ORDER BY since'
-  ) AS t(src text, dst text, since bigint);
+    'MATCH (a:Person)-[e:KNOWS]->(b:Person) RETURN a, e, b',
+    '{}'::jsonb, 1000000, 60000
+  ) AS t(a gql.typed_node_value, e gql.typed_edge_value, b gql.typed_node_value);
 "
 ```
+
+The final query should return `knows_edges = 2`.
 
 ---
 
@@ -486,11 +494,13 @@ target:
 
 ### Subcommands & Flags
 
-All CLI subcommands emit structured, machine-readable JSON reports (`apiVersion: "pggql.tools/v1alpha1"`) to `stdout` (and optionally to a file via `-o/--out` or `-r/--report`).
+Commands write a JSON report to standard output. Use `plan --out plan.json` to save the full plan for later `--plan` commands. Standard output contains the plan summary. Where supported, `--report` also saves the report to disk. Give the configuration, input CSVs, plan and each report separate paths.
+
+If you supplied `--job` during `load`, pass the same value to subsequent commands. With `--plan` and no explicit job ID, the CLI derives the job ID from the plan hash.
 
 | Subcommand | Purpose | Supported Flags |
 | :--- | :--- | :--- |
-| `pggql-tools plan` | Inspect source metadata, run target `pggql` preflight checks, compute `planHash` and `sourceFingerprint`, and write a deterministic migration plan. | `-c, --config <file>` (required)<br>`-o, --out <plan.json>` |
+| `pggql-tools plan` | Inspect the source and compute the plan hash and source fingerprint. Check the target when the environment variable named by `target.dsnEnv` contains a DSN. | `-c, --config <file>` (required)<br>`-o, --out <plan.json>` |
 | `pggql-tools load` | Execute a staged migration into a target `pggql` graph (`STAGE_NODES -> FINALIZE_NODES -> STAGE_EDGES -> FINALIZE_GRAPH` with both CSR passes). | `-c, --config <file>` or `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>`<br>`-r, --report <file>` |
 | `pggql-tools resume` | Resume an interrupted migration job from the last committed batch cursor in `pgt_meta.migration_job`, skipping already-committed batches idempotently. | `-c, --config <file>` or `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>`<br>`-r, --report <file>` |
 | `pggql-tools status` | Inspect the current migration job state, storage schema, and last committed node/edge cursors in `pgt_meta.migration_job`. | `-c, --config <file>` or `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>` |
@@ -504,7 +514,7 @@ All CLI subcommands emit structured, machine-readable JSON reports (`apiVersion:
 | :---: | :--- | :--- |
 | `0` | `ExitOK` | Command completed successfully (`verify` returned `PASS`). |
 | `2` | `ExitInvalidInput` | Configuration error, schema/type validation failure, duplicate source key, dangling edge endpoint, or plan hash drift. |
-| `3` | `ExitResumableStop` | Transient error or concurrent advisory lock contention; safe to re-run with `pggql-tools resume`. |
+| `3` | `ExitResumableStop` | Transient error or lock contention. Once resolved, use `resume` for interrupted loads and repeat the original command for other operations. |
 | `4` | `ExitVerifyFailed` | `pggql-tools verify` detected a structural, digest, or GQL behavioral mismatch (`status: "FAIL"`). Publication is blocked. |
 | `5` | `ExitVerifyIncomplete` | `pggql-tools verify` was interrupted or could not complete all 3 verification tiers (`status: "INCOMPLETE"`). Publication is blocked. |
 
@@ -527,11 +537,12 @@ Run `verify` only after FINALIZE_GRAPH. A new attempt invalidates a prior pass. 
 ## ⚙️ Operations, Resumability & Security Best Practices
 
 - **Resuming Interrupted Loads (`pggql-tools resume`)**:
-  Each node and edge batch is committed in a single PostgreSQL transaction together with its 32-byte `payload_sha256` digest and cursor in `pgt_meta.batch_log` and `pgt_meta.migration_job`. If a network blip, container restart, or cloud rate limit interrupts `load`, simply run:
+  Each batch commits its rows, key mappings and the digest and cursor in `pgt_meta.batch_log` together. The coordinator records the last contiguous checkpoint separately in `pgt_meta.migration_job`. Use the original plan to resume an interrupted load.
   ```bash
   pggql-tools resume --plan plan.json
   ```
   Resume re-inspects the source and advances from the last contiguous checkpoint. Keep database sources frozen through publication. A snapshot label alone cannot establish immutability.
+- **Upgrading an existing ledger**. Stop older CLI processes before upgrading. When the first `load`, `resume`, `verify` or `publish` installs the new INSERT and TRUNCATE guards, all `VERIFIED` jobs with ownership records in that database return to `FINALIZE_GRAPH` once. Run `verify` with each original plan and publish only after it passes. Already published graphs remain `PUBLISHED`.
 - **Existing graphs**. Create mode rejects reserved and existing names. Jobs without the new ownership record and edge map cannot resume. Keep the original and migrate under a new name.
 - **Memory**. `limits.memoryBytes` budgets estimated in-flight batches. Measure reader buffers, sorting, temporary space and PostgreSQL separately.
 
@@ -595,7 +606,7 @@ pggql-tools/
 │   │   ├── neo4j/            #   - Neo4j 5 Bolt v5 reader with deterministic keyset pagination
 │   │   ├── cosmos/           #   - Azure Cosmos DB reader (NoSQL JSON Pointer mode & Gremlin GraphSON mode)
 │   │   └── factory/          #   - Connector instantiation from JobConfig
-│   ├── ledger/               # pgt_meta schema (migration_job, id_map, batch_log, verify_result) & UUID normalization
+│   ├── ledger/               # pgt_meta schema (migration_job, graph_owner, id_map, edge_map, batch_log, checks) & UUID normalization
 │   ├── target/pggql/         # Preflight checks, pgx.CopyFrom batch staging, endpoint resolution, CSR rebuild, publish
 │   ├── pipeline/             # Bounded-memory node & edge streaming coordinator
 │   ├── verify/               # Tier 1 (structural), Tier 2 (canonical SHA-256), Tier 3 (live ISO GQL) verifier
@@ -627,7 +638,7 @@ pggql-tools/
 
 ### Prerequisites
 
-- **Go**: `1.24+` (module built with Go standard toolchain)
+- **Go**: `1.27.5+` (module built with Go standard toolchain)
 - **Container Runtime** (for E2E tests against `pggql` on PostgreSQL 18 & 19): [Apple `container`](https://github.com/apple/container) or `docker`
 - **Lean 4** (optional, for verifying formal proofs in `formal/Migration.lean`): `leanprover/lean4`
 
@@ -637,7 +648,7 @@ pggql-tools/
 # Build the binary into ./bin/pggql-tools
 make build
 
-# Run all Go unit and integration tests
+# Run Go tests with the race detector
 make test
 
 # Run static analysis
@@ -657,23 +668,20 @@ make docker-test
 make package-deb
 ```
 
-### Running End-to-End Tests Against PostgreSQL 18 & 19 and Azure Cosmos DB
+### PostgreSQL 18 and 19 end-to-end tests and Azure Cosmos DB deployment preview
 
 ```bash
-# Start pggql on PostgreSQL 18 and PostgreSQL 19
-docker run -d --name pggql-pg18 -e POSTGRES_PASSWORD=postgres -p 5432:5432 rioriost/pggql:pg18
-docker run -d --name pggql-pg19 -e POSTGRES_PASSWORD=postgres -p 5433:5432 rioriost/pggql:pg19
+# Run on disposable PG18 and PG19 containers with Docker, psql and Python 3.
+PGGQL_CONTRACT_TESTS=1 sh tools/test-pggql-compat.sh rioriost/pggql:1.0.0-pg18 55418
+PGGQL_CONTRACT_TESTS=1 sh tools/test-pggql-compat.sh rioriost/pggql:1.0.0-pg19 55419
 
-# Run the test suite against the live target instances
-export PGGQL_TARGET_DSN="postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable"
-go test -v ./...
-
-# Optional: Provision ephemeral Azure Cosmos DB (NoSQL + Gremlin) test resources via Bicep
-az deployment group create \
-  --resource-group <your-rg> \
-  --template-file infra/main.bicep \
-  --parameters principalId="$(az ad signed-in-user show --query id -o tsv)"
+# Optional Azure preview. Set AZURE_LOCATION, TEST_ENV and DEVELOPER_IP (your public IPv4 address).
+az deployment sub what-if --location "$AZURE_LOCATION" --template-file infra/main.bicep \
+  --parameters environmentName="$TEST_ENV" location="$AZURE_LOCATION" \
+    developerPrincipalId="$(az ad signed-in-user show --query id -o tsv)" developerIp="$DEVELOPER_IP"
 ```
+
+To provision the Azure environment after reviewing the preview, replace `az deployment sub what-if` with `az deployment sub create` and keep the same arguments. Azure resource charges apply.
 
 ---
 

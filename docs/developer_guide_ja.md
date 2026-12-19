@@ -10,7 +10,7 @@
 
 1. [パッケージ別アーキテクチャ](#1-パッケージ別アーキテクチャ)
 2. [ターゲット Writer の内部構造 (`internal/target/pggql/writer.go`)](#2-ターゲット-writer-の内部構造-internaltargetpggqlwritergo)
-3. [新規 `source.SourceReader` コネクタの実装方法](#3-新規-sourcesourcereader-コネクタの実装方法)
+3. [新規 `source.Reader` コネクタの実装方法](#3-新規-sourcereader-コネクタの実装方法)
 4. [ローカル E2E テスト (Apple Container `container` & Docker)](#4-ローカル-e2e-テスト-apple-container-container--docker)
 5. [Azure Cosmos DB クラウド E2E テスト (`infra/main.bicep`)](#5-azure-cosmos-db-クラウド-e2e-テスト-inframainbicep)
 6. [リリース＆マルチプラットフォーム・パッケージング](#6-リリースマルチプラットフォームパッケージング)
@@ -51,183 +51,46 @@ pggql-tools/
 
 | パッケージ | 主要な型・関数 | アーキテクチャ上の役割 |
 | :--- | :--- | :--- |
-| **`internal/model`** | `Key`, `Value`, `DecimalValue`, `NodeRecord`, `EdgeRecord`, `Batch`, `MultisetDigest` | メモリ上の正規化グラフ表現を定義。自己区切りバイナリキー符号化（`Key.CanonicalBytes()`）、`INT32_MIN`（`-2147483648`）の境界昇格（`WriteCanonicalDigest`）、`ParseDecimal` によるスケール保持、および順序非依存の 256ビットマルチセット累積器（`XOR` + `ADD mod 2^256`）を実装します。 |
-| **`internal/config`** | `JobSpec`, `LoadSpec`, `Validate`, `PlanHash` | `job.yaml` を解析し、デフォルト値（`batchRows: 5000`、`batchBytes: 16 MiB`、`apiVersion: pggql.tools/v1alpha1`）の適用、認証情報のマスク（`sanitizedCopy`）、および決定論的 SHA-256 `planHash` の算出を行います。 |
-| **`internal/source`** | `Reader` (`SourceReader`), `NodeIterator`, `EdgeIterator`, `Metadata` | データソースとストリーミングパイプライン間の共通契約を定義。`internal/source/factory` が `spec.Source.Kind` に応じて各コネクタを初期化します。 |
-| **`internal/ledger`** | `Store`, `JobRecord`, `EnsureSchema`, `InitOrLoadJob`, `IncrementEpoch`, `CheckBatchInTx`, `RecordBatchInTx`, `RecordVerification` | ターゲット PostgreSQL の `pgt_meta` スキーマ（`pgt_meta.migration_job`、`pgt_meta.batch_log`、`pgt_meta.id_map`）を管理。フェンシング世代 `epoch` の更新と冪等バッチコミットを保証します。 |
-| **`internal/target/pggql`** | `Writer`, `PreflightCheck`, `EnsureShadowGraph`, `CommitNodeBatch`, `CommitEdgeBatch`, `FinalizeGraph`, `PublishGraph`, `GrantReadPrivileges` | PostgreSQL 18 / 19 上の `pg_gql` とのブリッジ層。事前チェック、`COPY` による一括ステージング、`gql.pack_property_scalar` / `gql.pack_property_map` によるバイナリパック、`_ids` での連続 ID 予約、`gql.compact()` の収束実行、アトミックなスキーマ公開を担います。 |
-| **`internal/pipeline`** | `StreamNodes`, `StreamEdges`, `BatchSink` | `NodeIterator` / `EdgeIterator` からレコードを読み取り、`batchRows`（`5000`）および `batchBytes`（`16 MiB`）の上限管理、バッチ SHA-256 ダイジェスト計算、および容量 `2` のダブルバッファチャネルを介した `Writer` への供給を行います。 |
-| **`internal/verify`** | `Run`, `Report`, `Tier1Metrics`, `Tier2Metrics`, `Tier3Metrics` | ソースコネクタのストリームと、`native-typed-v3` ターゲットテーブルからアンパックしたデータ（`gql.unpack_property_map` ＋ワイヤタグ分岐）を照合する `MIG-04` 3階層等価性検証を実行します。 |
-| **`internal/plan`** | `Build`, `PlanReport` | ターゲットの状態を変更せずに `source.Inspect(ctx)` と `writer.PreflightCheck(ctx)` を実行し、`plan.json` を生成します。 |
-| **`internal/job`** | `RunLoad`, `RunResume`, `Status`, `RunOptions` | `ledger.Store`、`pipeline`、`pggql.Writer` を統合制御します。クラッシュリカバリ検証用の `--fail-after-batches` フォルトインジェクション機能も備えます。 |
-| **`internal/report`** | `WriteJSON`, `CodedError`, `ExitCodeForError` | ドメインエラー（`ERR_*`）を決定論的終了コード（`0`, `2`, `3`, `4`, `5`）へマッピングし、構造化 JSON レポートを出力します。 |
+| [`internal/model`](../internal/model) | `Key`, `DecimalValue`, `NodeRecord`, `EdgeRecord`, `Cursor` | 型付き値、外部キー、再開位置 |
+| [`internal/config`](../internal/config) | `JobConfig`, `LoadJobConfig`, `LoadPlanDocument` | 設定の既定値（1バッチ4,096行、8 MiB）とプランの整合性検査 |
+| [`internal/source`](../internal/source) | `Reader`, `Inspection`, `NodeIterator`, `EdgeIterator` | 移行元の調査と再開可能な読み取り |
+| [`internal/ledger`](../internal/ledger) | `EnsureMetadata`, `GetOrCreateJob`, `AdvanceJobWatermark` | ジョブの所有権、バッチ記録、連続して確定した範囲の管理 |
+| [`internal/target/pggql`](../internal/target/pggql) | `PrepareJob`, `FinalizeNodes`, `FinalizeGraph`, `PublishGraph` | 隔離されたグラフへの書き込み、隣接情報の構築、公開 |
+| [`internal/pipeline`](../internal/pipeline) | `RunLoadWithJobID`, `RunStats` | 頂点・辺の並列書き込みとチェックポイント管理 |
+| [`internal/verify`](../internal/verify) | `RunVerify`, `Result` | 構造、ダイジェスト、GQLの照合 |
+| [`internal/plan`](../internal/plan) | `RunPlan` | 移行元の調査と接続設定がある場合の移行先確認 |
+| [`internal/job`](../internal/job) | `ExecuteLoad`, `ExecuteStatus`, `ExecuteVerify`, `ExecutePublish` | CLI操作と移行先の状態の調整 |
+| [`internal/report`](../internal/report) | `NewLoadReport`, `NewVerifyReport`, `WriteJSON` | CLIのJSON出力 |
 
 ---
 
 ## 2. ターゲット Writer の内部構造 (`internal/target/pggql/writer.go`)
 
-`internal/target/pggql/writer.go` が PostgreSQL 上の `pggql`（`pg_gql`）とどのように連携しているかを理解することは、ターゲット書き込み処理の拡張やパフォーマンス最適化において重要です。
+1. `PrepareJob` は作業用グラフをジョブとスキーマに対応付けます。グラフ名だけで所有権を判定できません。識別情報の不一致は `pgt_meta.graph_owner` と `gql.graphs` を確認してください。
+2. `CommitNodeBatchWorker` と `CommitEdgeBatchWorker` はトランザクション内で設定を切り替え、一時表と `pgx.CopyFrom` で書き込みます。頂点の対応表は辺の端点解決に使い、辺の対応表は外部キーを保存します。各ワーカーが独立にバッチを確定し、`AdvanceJobWatermark` が連続して確定した位置まで進めます。確定済みバッチと異なる内容での再試行はエラーになります。
+3. `FinalizeGraph` は辺から入方向と出方向の隣接情報を再構築し、`_adj_delta` が空であることを確認して `pgt_meta.edge_map` を含む統計を更新します。検証完了まで移行元の更新を止めてください。
+4. 公開には現在のグラフと台帳に対する検証が必要です。再検証に失敗したり中断したりすると公開できません。`PublishGraph` は所有権と検証結果を照合し、グラフ名の変更と任意の読み取り権限の付与を同じトランザクションで確定します。一括書き込みのためのトリガー停止設定を手作業での台帳編集に使わないでください。
 
-### 2.1 カタログ解決 (`gql.graphs` と物理ストレージスキーマ)
-
-`pggql` で `SELECT gql.create_graph(<graph_name>)` を実行すると、拡張カタログ `gql.graphs`（概念設計上の `gql.graph_catalog` / `gql.label_catalog` / `gql.property_catalog` に対応）にエントリが登録され、以下の内部テーブル群を持つ物理ストレージスキーマが作成されます。
-
-- `<storage_schema>._graph`: グラフメタデータ（`graph_name`、ストレージ形式バージョン）。
-- `<storage_schema>._ids`: `'node'` および `'edge'` の次に割り当てる `graphid` を管理するシーケンステーブル（`kind TEXT PRIMARY KEY, next_id BIGINT`）。
-- `<storage_schema>.nodes`: カスタム Table Access Method（`USING gql_node`）による頂点テーブル `(id graphid, labels text[], properties gql.property_map)`。
-- `<storage_schema>.edges`: カスタム Table Access Method（`USING gql_edge`）によるエッジテーブル `(id graphid, src graphid, dst graphid, label text, directed boolean, properties gql.property_map)`。行挿入時に `AFTER INSERT` トリガー `gql._record_adjacency()` が発火し、`_adj_delta` に隣接差分を記録します。
-- `<storage_schema>._adj_delta`: エッジ挿入時に追記される可変隣接デルタテーブル。
-- `<storage_schema>._adj_base`: `SELECT gql.compact(<storage_schema>, 4096)` によって構築される圧縮隣接チャンク（`chunk-v2`）テーブル。
-
-`ResolveStorageSchema` はスキーマ名をハードコードせず、常に `gql.graphs` から動的に解決します。
-
-```sql
-SELECT storage_schema::text
-FROM gql.graphs
-WHERE graph_name = $1;
-```
-
-### 2.2 ステージングテーブル、キーマップ (`pgt_meta.id_map`)、`gql.pack_property_scalar`
-
-1行ずつの SQL 往復オーバーヘッドを排除するため、`CommitNodeBatch` と `CommitEdgeBatch` は PostgreSQL の `COPY` プロトコル（`pgx.CopyFrom`）でトランザクションスコープの一時ステージングテーブル（`ON COMMIT DROP`）へ一括転送し、永続キー全単射テーブル `pgt_meta.id_map`（ノード用の `kind = 'N'` / 概念設計上の `pgt_meta.key_map_node`、およびエッジ用の `kind = 'E'` / 概念設計上の `pgt_meta.key_map_edge` を統合）と結合してネイティブ形式へ変換します。
-
-#### ノードバッチのコミットフロー (`CommitNodeBatch`)
-
-単一の `pgx.Tx` トランザクション内で以下のステップを実行します。
-
-1. **冪等性ガード**: `ledger.CheckBatchInTx` で `pgt_meta.batch_log` の `(job_id, 'NODES', batch.Seq)` を確認します。
-2. **`COPY` によるステージング**:
-   - `_pgt_stage_nodes (ord INT PRIMARY KEY, scope TEXT, src_key BYTEA, labels TEXT[])` および `_pgt_stage_node_props (ord INT, prop_key TEXT, val_kind SMALLINT, bool_val BOOLEAN, int_val BIGINT, float_val DOUBLE PRECISION, str_val TEXT, num_val TEXT)`（概念設計上の `pgt_meta.stg_nodes_*` に相当）を作成し、`tx.CopyFrom` で一括投入します。
-3. **`_ids` での連続 `graphid` ブロック予約**:
-   - `<storage_schema>._ids` の `'node'` 行を `FOR UPDATE` でロックし、`startID = next_id` を取得した上で、`next_id = startID + len(batch.Nodes)` へ1回の `UPDATE` で進めます。
-   - `dst_id = ($1::bigint + s.ord)::graphid` を計算した `_pgt_alloc_nodes` を生成します。
-4. **ベクトル化された属性マップのパック (`gql.pack_property_scalar` & `gql.pack_property_map`)**:
-   - `val_kind`（`1=Bool`, `2=Int64`, `3=Float64`, `4=String`, `5=Decimal`）に応じて `gql.pack_property_scalar` を呼び出し、頂点単位で `gql.pack_property_map` に集約して `<storage_schema>.nodes` に一括挿入します。
-     ```sql
-     INSERT INTO <storage_schema>.nodes (id, labels, properties)
-     SELECT
-       a.dst_id,
-       a.labels,
-       COALESCE(p.props, gql.pack_property_map(ARRAY[]::text[], ARRAY[]::gql.property_scalar[]))
-     FROM _pgt_alloc_nodes a
-     LEFT JOIN (
-       SELECT
-         ord,
-         gql.pack_property_map(
-           ARRAY_AGG(prop_key ORDER BY prop_key),
-           ARRAY_AGG(
-             CASE val_kind
-               WHEN 1 THEN gql.pack_property_scalar(bool_val)
-               WHEN 2 THEN gql.pack_property_scalar(int_val)
-               WHEN 3 THEN gql.pack_property_scalar(float_val)
-               WHEN 4 THEN gql.pack_property_scalar(str_val)
-               WHEN 5 THEN gql.pack_property_scalar(num_val::numeric)
-             END
-             ORDER BY prop_key
-           )
-         ) AS props
-       FROM _pgt_stage_node_props
-       GROUP BY ord
-     ) p ON p.ord = a.ord
-     ORDER BY a.ord;
-     ```
-5. **全単射マップと台帳のコミット**:
-   - `(job_id, 'N', scope, src_key, dst_id::bigint, batch_seq)` を `pgt_meta.id_map` に挿入し、`ledger.RecordBatchInTx` で `pgt_meta.batch_log` と `pgt_meta.migration_job` を更新します。
-
-#### エッジバッチのコミットフロー (`CommitEdgeBatch`)
-
-1. **`COPY` によるステージング**:
-   - `_pgt_stage_edges` および `_pgt_stage_edge_props`（概念設計上の `pgt_meta.stg_edges_*`）へ一括ロードします。
-2. **未解決端点の検証 (`ERR_DANGLE_EDGE`)**:
-   - ステージングされた全エッジの `(src_scope, src_key)` および `(dst_scope, dst_key)` が `pgt_meta.id_map`（`kind = 'N'`）に存在するか検証します。1件でも存在しない場合は `ERR_DANGLE_EDGE` でロールバックします。
-3. **連続エッジ `graphid` の予約と挿入**:
-   - `<storage_schema>._ids`（`WHERE kind = 'edge' FOR UPDATE`）で連続 ID を予約します。
-   - `_pgt_alloc_edges` と `pgt_meta.id_map` を始点用（`m_src`）・終点用（`m_dst`）に2回結合して 64ビット `graphid` を解決し、`gql.pack_property_map` でパックした属性とともに `<storage_schema>.edges` に挿入します。
-   - `<storage_schema>.edges` への挿入により `gql._record_adjacency()` トリガーが実行され、`<storage_schema>._adj_delta` に差分が記録されます。
-
-### 2.3 隣接チャンク・コンパクションループ (`FinalizeGraph` & `gql.compact`)
-
-全エッジバッチのコミット完了後（`state = 'FINALIZE_GRAPH'`）、`FinalizeGraph` は `<storage_schema>._adj_delta` の行を `4096` 件単位で `<storage_schema>._adj_base` の圧縮チャンクへ統合します。
-
-```sql
-SELECT gql.compact($1::regnamespace, 4096);
-```
-
-- `gql.compact` の戻り値が `0` になり、かつ `SELECT COUNT(*) FROM <storage_schema>._adj_delta` が `0` になるまで反復実行します。
-- 収束後、`ANALYZE <storage_schema>.nodes`、`ANALYZE <storage_schema>.edges`、`ANALYZE <storage_schema>._adj_base`、`ANALYZE <storage_schema>._adj_delta` を実行し、公開直後から `pggql` のコストベースオプティマイザが正確な統計情報を利用できるようにします。
+台帳の更新時に、所有記録があるジョブの旧 `VERIFIED` 結果を一度だけ無効化します。公開前に `verify` を再実行してください。所有記録がないジョブは、新しいグラフ名で再移行してください。
 
 ---
 
-## 3. 新規 `source.SourceReader` コネクタの実装方法
+## 3. 新規 `source.Reader` コネクタの実装方法
 
-新しいデータソース用のコネクタを追加するには、`internal/source/source.go` のインターフェースを実装し、2つのファイルに登録します。
-
-### ステップ 1: `source.Reader`、`source.NodeIterator`、`source.EdgeIterator` の実装
-
-`internal/source/<myconnector>/reader.go` を作成します。
+`internal/source/<connector>` に[読み取りと反復処理のインターフェース](../internal/source/source.go)を実装します。[config](../internal/config/config.go) に設定を追加し、[factory.OpenReader](../internal/source/factory/factory.go) に生成処理を登録します。
 
 ```go
-package myconnector
-
-import (
-	"context"
-	"github.com/rioriost/pggql-tools/internal/config"
-	"github.com/rioriost/pggql-tools/internal/model"
-	"github.com/rioriost/pggql-tools/internal/source"
-)
-
-type Reader struct {
-	cfg     config.MyConnectorSourceConfig
-	mapping config.MappingConfig
+type Reader interface {
+    Inspect(context.Context) (*source.Inspection, error)
+    OpenNodes(context.Context, *model.Cursor) (source.NodeIterator, error)
+    OpenEdges(context.Context, *model.Cursor) (source.EdgeIterator, error)
+    Close() error
 }
-
-func New(cfg config.MyConnectorSourceConfig, mapping config.MappingConfig) (*Reader, error) {
-	return &Reader{cfg: cfg, mapping: mapping}, nil
-}
-
-// 1. Inspect は `pggql-tools plan` 用の決定論的メタデータを返します。
-func (r *Reader) Inspect(ctx context.Context) (source.Metadata, error) {
-	return source.Metadata{
-		SourceFingerprint: "myconnector:endpoint/db",
-		EstimatedNodes:    1000,
-		EstimatedEdges:    5000,
-		SupportsResume:    true,
-	}, nil
-}
-
-// 2. OpenNodes は `cursor` の直後から読み出す NodeIterator を返します。
-func (r *Reader) OpenNodes(ctx context.Context, cursor string) (source.NodeIterator, error) {
-	// cursor が空でない場合は JSON を解析し、最後にコミットされた位置の次から開始します。
-	return &nodeIter{}, nil
-}
-
-// 3. OpenEdges は `cursor` の直後から読み出す EdgeIterator を返します。
-func (r *Reader) OpenEdges(ctx context.Context, cursor string) (source.EdgeIterator, error) {
-	return &edgeIter{}, nil
-}
-
-func (r *Reader) Close() error { return nil }
 ```
 
-### ステップ 2: コネクタが満たすべき4つの不変条件
+固定した移行元を識別できるフィンガープリントを返します。各レコードに `Cursor` を含め、nil なら先頭、保存済みカーソルなら最初の未読レコードから開始します。JSONの保存と復元で整数キーの精度を保ってください。ページ境界とページ途中で中断し、再試行でページサイズが変わる場合も検証します。
 
-すべてのコネクタ実装は以下の4つの不変条件を守る必要があります。
-
-1. **決定論的順序と厳密なカーソル再開**:
-   - `Cursor()` は直前に返却したレコードの正確な位置を表す JSON 文字列を返すこと。
-   - その JSON 文字列を `OpenNodes(ctx, cursor)` / `OpenEdges(ctx, cursor)` に渡した際、重複や欠落なく **次のレコード** から再開されること。
-2. **正規化キー (`model.Key`) の構築**:
-   - `model.NewInt64Key`、`model.NewUTF8Key`、`model.NewBytesKey`、`model.NewCompositeKey` を使用すること。
-   - エッジの `SrcKey` および `DstKey` は、対応する `NodeRecord.Key` と同一の `Scope` および `KeyType` を使用すること。
-3. **ラベル正規化 (`model.NormalizeNodeLabels`)**:
-   - 頂点ラベルは必ず `model.NormalizeNodeLabels(rawLabels, r.mapping.DeduplicateLabels)` を通し、辞書順ソートと個数制限（1〜16個）を保証すること。
-4. **正規化属性値 (`model.Value`)**:
-   - `model.BoolValue`、`model.Int64Value`、`model.Float64Value`（`NaN`/`±Inf` 拒否）、`model.StringValue`（UTF-8 検証）、`model.DecimalValueFromString`（末尾ゼロのスケール保持）を使用すること。
-
-### ステップ 3: `internal/config/config.go` と `internal/source/factory/factory.go` への登録
-
-1. `internal/config/config.go` に `KindMyConnector = "myconnector"` および設定構造体を追加し、`JobSpec.Validate()` にバリデーションを記述します。
-2. `internal/source/factory/factory.go` の `Open` 関数内の `switch spec.Source.Kind` に新しい `case` を追加します。
+キーは `model.NewInt64Key`、`model.NewUTF8Key`、`model.NewGraphIDKey` のいずれかで生成します。`FromKey` と `ToKey` のスコープ・型を参照先の頂点キーにそろえます。ラベルの正規化とプロパティの検証を行い、中断前に確定した分と再開後の出力を連結して、中断なしの場合と一致することをテストします。
 
 ---
 
@@ -246,75 +109,27 @@ func (r *Reader) Close() error { return nil }
 
 ### ユニットテストおよび形式検証の実行
 
-```bash
-# Go 全ユニットテスト、ビルド検証、および Lean 4 形式証明の一括実行
-make check
-
-# Go ユニットテストのみ実行
+```sh
+make vet
 make test
-
-# Lean 4 形式証明の検証のみ実行 (formal/Migration.lean)
-make formal
+go test -race -tags=simfault ./...
+make test-formal
+make test-tla
+python3 -m unittest discover -s packaging
 ```
 
-### Apple Container (`container`) または Docker によるローカルコンテナ起動
+### ローカル統合試験
 
-macOS 上で **Apple Container（`container`）** を使用する場合:
+PGのバージョンごとに使い捨ての移行先を用意します。Go、Python 3、`psql`、起動済みのコンテナ環境が必要です。macOSでApple Containerを使うときは `CONTAINER=container` に変更してください。`PGGQL_TOOLS_BIN` に既存の実行ファイルを指定しなければ、スクリプトは現在の作業ツリーからビルドします。
 
-```bash
-# 1. ターゲット pggql (PostgreSQL 18) の起動
-container run -d --name pgt-target-pg18 \
-  -e POSTGRES_PASSWORD=postgres \
-  -p 55432:5432 \
-  rioriost/pggql:pg18 \
-  postgres -c wal_level=replica -c max_wal_size=4GB
-
-# 2. ターゲット pggql (PostgreSQL 19) の起動
-container run -d --name pgt-target-pg19 \
-  -e POSTGRES_PASSWORD=postgres \
-  -p 55433:5432 \
-  rioriost/pggql:pg19 \
-  postgres -c wal_level=replica -c max_wal_size=4GB
-
-# 3. ソース Apache AGE コンテナの起動
-container run -d --name pgt-source-age \
-  -e POSTGRES_PASSWORD=postgres \
-  -p 55434:5432 \
-  apache/age:latest
-
-# 4. ソース Neo4j 5 Community コンテナの起動
-container run -d --name pgt-source-neo4j \
-  -e NEO4J_AUTH=neo4j/testpassword \
-  -p 57687:7687 -p 57474:7474 \
-  neo4j:5-community
+```sh
+export CONTAINER=docker PGGQL_CONTRACT_TESTS=1
+for pg in 18 19; do
+  sh tools/test-pggql-compat.sh "docker.io/rioriost/pggql:1.0.0-pg$pg" "554$pg" || exit 1
+done
 ```
 
-*(Docker を使用する場合は `container run` を `docker run` に置き換えてください。)*
-
-### クラッシュリカバリと等価性検証の E2E 実行手順
-
-```bash
-# バイナリのビルド
-make build
-
-# 1. 移行計画の作成
-./bin/pggql-tools plan --spec job.yaml --out plan.json
-
-# 2. 2バッチ完了後に意図的なクラッシュを発生させる (--fail-after-batches 2 は終了コード 3 を返す)
-./bin/pggql-tools load --spec job.yaml --job e2e-test-01 --fail-after-batches 2 || echo "Expected exit code: $?"
-
-# 3. pgt_meta.migration_job に保存されたカーソルとステートを確認
-./bin/pggql-tools status --target-dsn "postgres://postgres:postgres@localhost:55432/postgres?sslmode=disable" --job e2e-test-01
-
-# 4. 永続化カーソルから残りのバッチを再開して完了させる
-./bin/pggql-tools resume --spec job.yaml --job e2e-test-01
-
-# 5. Tier 3 等価性検証の実行
-./bin/pggql-tools verify --spec job.yaml --job e2e-test-01 --tier 3 --out verify.json
-
-# 6. シャドウグラフを本番 targetGraph へアトミックに公開
-./bin/pggql-tools publish --target-dsn "postgres://postgres:postgres@localhost:55432/postgres?sslmode=disable" --job e2e-test-01
-```
+中断・再開、再実行、公開、GQLの直接実行、tiny CSVの記録検査を `wal_compression=zstd` で実行します。Neo4jの再開キーの検査には [CIのテストデータ](../.github/workflows/ci.yml) を使います。
 
 ---
 
@@ -375,35 +190,8 @@ go test -v ./internal/source/cosmos -run TestSeedAndReadAzureCosmosDB
 
 ## 6. リリース＆マルチプラットフォーム・パッケージング
 
-`pggql-tools` は CGO に依存しない単一静的バイナリ（`CGO_ENABLED=0`）としてビルドされ、以下の5つの配布チャネルで提供されます。
+[リリース処理](../.github/workflows/release.yml)は試験後、Linux・macOS・Windows向けのamd64版とarm64版をビルドします。[Debian用スクリプト](../tools/build-deb-package.sh)でもamd64版とarm64版を作成します。計8ファイルを `SHA256SUMS` と照合します。[Homebrewの定義](../packaging/homebrew/pggql-tools.rb)はソースのコミットを固定しているため、別途更新が必要です。
 
-| 配布チャネル | アーティファクト／座標 | 対応プラットフォーム |
-| :--- | :--- | :--- |
-| **1. Docker Hub** | `rioriost/pggql-tools:<tag>` & `rioriost/pggql-tools:latest` | `linux/amd64`, `linux/arm64`（マルチアーキテクチャ OCI イメージ） |
-| **2. GitHub Container Registry (GHCR)** | `ghcr.io/rioriost/pggql-tools:<tag>` | `linux/amd64`, `linux/arm64` |
-| **3. Homebrew Tap** | `brew install rioriost/tap/pggql-tools` | `darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64` |
-| **4. Debian / Ubuntu パッケージ (`.deb`)** | `pggql-tools_<version>_linux_amd64.deb` / `arm64.deb` | Debian 12+, Ubuntu 22.04 / 24.04（GoReleaser + `nfpm`） |
-| **5. スタンドアロンアーカイブ (`.tar.gz` / `.zip`)** | GitHub Releases + `checksums.txt` (SHA-256) | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` |
+公開前に[上流との同期処理](../.github/workflows/pggql-sync.yml)で両PGバージョンとの互換性を確認します。手動でリハーサルする場合はバージョンを指定し、`create_release` を無効にします。ローカルでは `make build VERSION="$VERSION"` と `./bin/pggql-tools version` でバージョン情報を確認します。リンカー変数は `main.Version`、`main.Commit`、`main.BuildDate` です。
 
-### `pggql` 新規リリース連動の自動ビルド・テスト・リリースパイプライン (`.github/workflows/pggql-sync.yml`)
-
-アップストリームの [`rioriost/pggql`](https://github.com/rioriost/pggql) で新しいリリースが公開されると、`pggql-tools` は自動的にビルド・PostgreSQL 18 / 19 での E2E 互換性テスト・リリース公開を実行します。
-
-1. **最新リリース検知 (`tools/resolve-pggql-release.py`)**:
-   - 6時間ごとの定期スケジュール（`0 */6 * * *`）、`repository_dispatch`（`types: [pggql-release]`）、または `workflow_dispatch` で起動します。
-   - `rioriost/pggql` の最新リリース／タグを取得し、`rioriost/pggql-tools` の GitHub Releases および Docker Hub（`rioriost/pggql-tools`）の公開状態と比較して未リリースバージョンを判定します。
-2. **PostgreSQL 18 / 19 ライブ E2E 互換性検証 (`tools/test-pggql-compat.sh`)**:
-   - **PostgreSQL 18** および **PostgreSQL 19** の `rioriost/pggql` コンテナを起動（Docker Hub に未反映の場合は `rioriost/pggql` の該当タグから直接ビルド）します。
-   - `pggql-tools inspect`、`migrate --mode fresh`、`migrate --mode resume`、`verify --level structural --level statistical`、`gql.execute` による GQL クエリ検証、および `clean` を一気通貫で検証します。
-3. **自動リリース＆マルチアーキテクチャ配信 (`.github/workflows/release.yml` & `docker-publish.yml`)**:
-   - 新しい `pggql` バージョンが検知され、PG 18 / 19 の全 E2E テストを通過すると、自動的に `v<version>` タグを作成し、GitHub Release（6環境向けアーカイブ、`.deb` パッケージ、`SHA256SUMS`）と Docker Hub（`rioriost/pggql-tools`）・GHCR（`ghcr.io/rioriost/pggql-tools`）のマルチアーキテクチャイメージを公開します。
-
-### リリース前チェックリスト
-
-リリースタグ（`vX.Y.Z`）を作成する前に、以下の全項目を確認します。
-
-1. **ユニット＆統合テストスイート**: `make test` がデータ競合なしで全件パスすること。
-2. **形式検証スイート**: `make formal`（`lean formal/Migration.lean`）が警告ゼロ・`sorry` ゼロで成功すること。
-3. **バージョン埋め込み確認**: `-ldflags "-s -w -X main.version=vX.Y.Z"` でビルドし、`./bin/pggql-tools version` の出力を確認。
-4. **マルチアーキテクチャコンテナ＆GoReleaser 配布**:
-   - GoReleaser により `linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64` 向けバイナリのクロスコンパイル、`.deb` パッケージの生成、Homebrew Formula の更新、および `rioriost/pggql-tools`（Docker Hub）と `ghcr.io/rioriost/pggql-tools` へのマルチアーキテクチャマニフェストのプッシュを実行します。
+リリースタグまたは公開を明示した実行でGitHubの成果物を公開し、[イメージ配布](../.github/workflows/docker-publish.yml)を呼び出します。通常のブランチへのpushではCIを実行します。プレリリースで `latest` を上書きしたり、既存の公開タグを別のコミットに移動したりしないでください。

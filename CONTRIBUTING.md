@@ -15,10 +15,10 @@ pggql-tools/
 ├── cmd/pggql-tools/          # Cobra CLI entry points (plan, load, status, resume, verify, publish, version)
 ├── internal/
 │   ├── config/               # JobConfig & PlanDocument schema validation, SHA-256 plan hashing
-│   ├── model/                # Canonical GraphRecord IR, numeric_v1 coercion, SHA-256 multiset digest
-│   ├── source/               # 5 source connectors: CSV, PostgreSQL, Apache AGE, Neo4j 5, Azure Cosmos DB
+│   ├── model/                # Canonical GraphRecord IR, rc3-numeric-v1 coercion, SHA-256 multiset digest
+│   ├── source/               # 5 source connectors: CSV, PostgreSQL, Apache AGE, Neo4j 4.4 and 5, Azure Cosmos DB
 │   ├── ledger/               # pgt_meta schema DDL, job/step state machine, external-to-graphid key ledger
-│   ├── target/               # pggql native_typed_v3 bulk writer (pgx.CopyFrom + CTE + gql.compact())
+│   ├── target/               # pggql native_typed_v3 bulk writer (pgx.CopyFrom + CTE + CSR rebuild)
 │   ├── pipeline/             # Resumable batch orchestration and cursor checkpointing
 │   ├── verify/               # 3-Tier equivalence verifier (Structural, SHA-256 Multiset, Live GQL)
 │   ├── plan/                 # Source discovery, target preflight, deterministic plan generation
@@ -37,7 +37,7 @@ pggql-tools/
 ## 2. Development Workflow & Prerequisites
 
 ### Prerequisites
-- **Go:** Go 1.24+ (`GOTOOLCHAIN=auto`)
+- **Go:** Go 1.27.5+ (`GOTOOLCHAIN=auto`)
 - **Container Runtime:** [Apple Container](https://github.com/apple/container) (`container`) or Docker (`CONTAINER=docker`)
 - **Formal Verification (Optional for local dev, required in CI):**
   - [Lean 4](https://lean-lang.org/) (`elan` / `lean`) for verifying `formal/Migration.lean`
@@ -51,8 +51,13 @@ make build
 # Run Go static analysis
 make vet
 
-# Run the full unit and integration test suite with race detector
+# Run Go tests with the race detector
 make test
+
+# Check migration, ledger upgrades and recovery on disposable databases.
+# Requires Docker, psql and Python 3.
+PGGQL_CONTRACT_TESTS=1 sh tools/test-pggql-compat.sh rioriost/pggql:1.0.0-pg18 55418
+PGGQL_CONTRACT_TESTS=1 sh tools/test-pggql-compat.sh rioriost/pggql:1.0.0-pg19 55419
 
 # Verify Lean 4 formal proofs (zero sorry check)
 make test-formal
@@ -72,8 +77,8 @@ make docker-test
    - Maintain zero warnings under `go vet ./...` and pass `go test -race ./...`.
 
 2. **Determinism & Resumability (`spec/MIG-01` – `spec/MIG-04`):**
-   - Numeric normalization must strictly follow the `numeric_v1` rule set (`spec/MIG-01-type-mapping.md`) so Tier 2 SHA-256 multiset digests remain identical across CSV, PostgreSQL, AGE, Neo4j, and Azure Cosmos DB sources.
-   - Batch checkpoints (`pgt_meta.migration_step`) and key mappings (`pgt_meta.node_key_map`, `pgt_meta.edge_key_map`) must commit atomically with each target batch so `pggql-tools resume` is idempotent.
+   - Numeric normalization must strictly follow the `rc3-numeric-v1` rule set (`spec/MIG-01-type-mapping.md`) so Tier 2 SHA-256 multiset digests remain identical across CSV, PostgreSQL, AGE, Neo4j, and Azure Cosmos DB sources.
+   - Commit `pgt_meta.batch_log` and the relevant key mappings (`pgt_meta.id_map` or `pgt_meta.edge_map`) atomically with each target batch. Advance the cursor in `pgt_meta.migration_job` only through consecutive committed batches. Ledger upgrades must invalidate stale verification records without changing published graphs.
    - If you change key mapping, batch replay, or digest rules, update [`formal/Migration.lean`](formal/Migration.lean) with zero `sorry` axioms and run `make test-formal`.
 
 3. **Cloud & Database Security:**

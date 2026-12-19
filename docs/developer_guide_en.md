@@ -10,7 +10,7 @@ This guide explains the internal architecture of **pggql-tools**, how `internal/
 
 1. [Package-by-Package Architecture](#1-package-by-package-architecture)
 2. [Target Writer Internals (`internal/target/pggql/writer.go`)](#2-target-writer-internals-internaltargetpggqlwritergo)
-3. [How to Implement a New `source.SourceReader` Connector](#3-how-to-implement-a-new-sourcesourcereader-connector)
+3. [How to Implement a New `source.Reader` Connector](#3-how-to-implement-a-new-sourcereader-connector)
 4. [Local E2E Testing (Apple Container `container` & Docker)](#4-local-e2e-testing-apple-container-container--docker)
 5. [Cloud E2E Testing with Azure Cosmos DB (`infra/main.bicep`)](#5-cloud-e2e-testing-with-azure-cosmos-db-inframainbicep)
 6. [Release & Multi-Platform Packaging Workflow](#6-release--multi-platform-packaging-workflow)
@@ -51,185 +51,46 @@ pggql-tools/
 
 | Package | Key Types & Functions | Architectural Responsibility |
 | :--- | :--- | :--- |
-| **`internal/model`** | `Key`, `Value`, `DecimalValue`, `NodeRecord`, `EdgeRecord`, `Batch`, `MultisetDigest` | Defines the canonical in-memory graph representation. Implements self-delimiting binary key encoding (`Key.CanonicalBytes()`), `INT32_MIN` (`-2147483648`) boundary promotion (`WriteCanonicalDigest`), `ParseDecimal` scale preservation, and order-independent 256-bit multiset accumulators (`XOR` + modular `ADD mod 2^256`). |
-| **`internal/config`** | `JobSpec`, `LoadSpec`, `Validate`, `PlanHash` | Parses `job.yaml`, applies defaults (`batchRows: 5000`, `batchBytes: 16 MiB`, `apiVersion: pggql.tools/v1alpha1`), redacts credentials (`sanitizedCopy`), and computes the deterministic SHA-256 `planHash`. |
-| **`internal/source`** | `Reader` (`SourceReader`), `NodeIterator`, `EdgeIterator`, `Metadata` | Defines the contract between data sources and the streaming pipeline. Includes `internal/source/factory` to instantiate the concrete connector from `spec.Source.Kind`. |
-| **`internal/ledger`** | `Store`, `JobRecord`, `EnsureSchema`, `InitOrLoadJob`, `IncrementEpoch`, `CheckBatchInTx`, `RecordBatchInTx`, `RecordVerification` | Manages the durable PostgreSQL migration ledger in `pgt_meta` (`pgt_meta.migration_job`, `pgt_meta.batch_log`, `pgt_meta.id_map`). Enforces fencing `epoch` increments and idempotent batch commits. |
-| **`internal/target/pggql`** | `Writer`, `PreflightCheck`, `EnsureShadowGraph`, `CommitNodeBatch`, `CommitEdgeBatch`, `FinalizeGraph`, `PublishGraph`, `GrantReadPrivileges` | Bridges `pggql-tools` to `pg_gql` on PostgreSQL 18/19. Executes preflight checks, bulk `COPY` staging, `gql.pack_property_scalar` / `gql.pack_property_map` encoding, `_ids` block allocation, `gql.compact()` convergence, and atomic schema publication. |
-| **`internal/pipeline`** | `StreamNodes`, `StreamEdges`, `BatchSink` | Reads records from `NodeIterator` / `EdgeIterator`, enforces `batchRows` (`5000`) and `batchBytes` (`16 MiB`) thresholds, computes batch SHA-256 digests, and feeds a double-buffered channel (`capacity = 2`) into `Writer`. |
-| **`internal/verify`** | `Run`, `Report`, `Tier1Metrics`, `Tier2Metrics`, `Tier3Metrics` | Implements `MIG-04` 3-tier mathematical verification by streaming the source connector and comparing against unpacked `native-typed-v3` target tables (`gql.unpack_property_map` with wire-tag dispatch). |
-| **`internal/plan`** | `Build`, `PlanReport` | Executes `source.Inspect(ctx)` and `writer.PreflightCheck(ctx)` without mutating target state, producing `plan.json`. |
-| **`internal/job`** | `RunLoad`, `RunResume`, `Status`, `RunOptions` | Coordinates state transitions across `ledger.Store`, `pipeline`, and `pggql.Writer`, including `--fail-after-batches` fault-injection hooks for crash-recovery testing. |
-| **`internal/report`** | `WriteJSON`, `CodedError`, `ExitCodeForError` | Maps domain errors (`ERR_*`) to deterministic process exit codes (`0`, `2`, `3`, `4`, `5`) and serializes JSON reports. |
+| [`internal/model`](../internal/model) | `Key`, `DecimalValue`, `NodeRecord`, `EdgeRecord`, `Cursor` | Typed values, external keys and restart positions |
+| [`internal/config`](../internal/config) | `JobConfig`, `LoadJobConfig`, `LoadPlanDocument` | Configuration defaults of 4,096 rows and 8 MiB per batch, and plan integrity checks |
+| [`internal/source`](../internal/source) | `Reader`, `Inspection`, `NodeIterator`, `EdgeIterator` | Source inspection and resumable scans |
+| [`internal/ledger`](../internal/ledger) | `EnsureMetadata`, `GetOrCreateJob`, `AdvanceJobWatermark` | Job ownership, batch records and contiguous progress |
+| [`internal/target/pggql`](../internal/target/pggql) | `PrepareJob`, `FinalizeNodes`, `FinalizeGraph`, `PublishGraph` | Isolated writes, adjacency construction and publication |
+| [`internal/pipeline`](../internal/pipeline) | `RunLoadWithJobID`, `RunStats` | Dispatch and checkpoint node and edge batches |
+| [`internal/verify`](../internal/verify) | `RunVerify`, `Result` | Structural, digest and GQL checks |
+| [`internal/plan`](../internal/plan) | `RunPlan` | Inspect the source and optionally check the target |
+| [`internal/job`](../internal/job) | `ExecuteLoad`, `ExecuteStatus`, `ExecuteVerify`, `ExecutePublish` | Coordinate CLI operations with target state |
+| [`internal/report`](../internal/report) | `NewLoadReport`, `NewVerifyReport`, `WriteJSON` | Structured CLI output |
 
 ---
 
 ## 2. Target Writer Internals (`internal/target/pggql/writer.go`)
 
-Understanding how `internal/target/pggql/writer.go` interacts with `pggql` (`pg_gql`) is essential when modifying target ingestion or supporting new `pggql` storage features.
+1. `PrepareJob` binds a private graph to its job and schema. A matching graph name alone does not establish ownership. Check `pgt_meta.graph_owner` and `gql.graphs` when diagnosing identity errors.
+2. `CommitNodeBatchWorker` and `CommitEdgeBatchWorker` use transaction-local settings, temporary staging tables and `pgx.CopyFrom`. The node map resolves endpoints. The edge map preserves external edge keys. Workers commit batches independently. `AdvanceJobWatermark` advances only through contiguous committed batches. Retrying a committed batch with a different payload must fail.
+3. `FinalizeGraph` rebuilds incoming and outgoing adjacency slices from edges, checks that `_adj_delta` is empty and refreshes planner statistics, including `pgt_meta.edge_map`. Keep the source frozen until verification finishes.
+4. Verification must cover the current graph and ledger. A failed or interrupted recheck blocks publication. `PublishGraph` checks ownership and verification before committing the rename and optional read grants together. Do not use triggers disabled for bulk writes to edit the ledger manually.
 
-### 2.1 Catalog Discovery (`gql.graphs` & Physical Storage Schema)
-
-When `SELECT gql.create_graph(<graph_name>)` is executed in `pggql`, the extension registers the graph in `gql.graphs` (the primary graph catalog; conceptual architectures also refer to `gql.graph_catalog`, `gql.label_catalog`, and `gql.property_catalog`) and provisions a physical storage schema containing:
-
-- `<storage_schema>._graph`: Graph metadata (`graph_name`, storage format version).
-- `<storage_schema>._ids`: Sequence counter table (`kind TEXT PRIMARY KEY, next_id BIGINT`) tracking the next available `graphid` for `'node'` and `'edge'`.
-- `<storage_schema>.nodes`: Custom Table Access Method (`USING gql_node`) storing `(id graphid, labels text[], properties gql.property_map)`.
-- `<storage_schema>.edges`: Custom Table Access Method (`USING gql_edge`) storing `(id graphid, src graphid, dst graphid, label text, directed boolean, properties gql.property_map)` with an `AFTER INSERT` trigger (`gql._record_adjacency()`) that logs adjacency updates into `_adj_delta`.
-- `<storage_schema>._adj_delta`: Mutable adjacency delta buffer populated during edge inserts.
-- `<storage_schema>._adj_base`: Compressed CSR-like adjacency chunks (`chunk-v2`) populated by `SELECT gql.compact(<storage_schema>, 4096)`.
-
-`ResolveStorageSchema` always queries `gql.graphs` dynamically:
-
-```sql
-SELECT storage_schema::text
-FROM gql.graphs
-WHERE graph_name = $1;
-```
-
-### 2.2 Staging Tables, Key Maps & `gql.pack_property_scalar`
-
-To achieve maximum bulk ingestion throughput without row-by-row SQL round trips, `CommitNodeBatch` and `CommitEdgeBatch` use PostgreSQL `COPY` (`pgx.CopyFrom`) into transaction-scoped staging tables (`ON COMMIT DROP`) and join against the persistent key bijection table `pgt_meta.id_map` (which unifies node key mapping `kind = 'N'` / conceptual `pgt_meta.key_map_node` and edge key mapping `kind = 'E'` / conceptual `pgt_meta.key_map_edge`).
-
-#### Node Batch Ingestion Flow (`CommitNodeBatch`)
-
-Inside a single `pgx.Tx` transaction:
-
-1. **Idempotency Guard**: `ledger.CheckBatchInTx` checks `pgt_meta.batch_log` for `(job_id, 'NODES', batch.Seq)`.
-2. **Staging via `COPY`**:
-   - Creates `_pgt_stage_nodes (ord INT PRIMARY KEY, scope TEXT, src_key BYTEA, labels TEXT[])` and `_pgt_stage_node_props (ord INT, prop_key TEXT, val_kind SMALLINT, bool_val BOOLEAN, int_val BIGINT, float_val DOUBLE PRECISION, str_val TEXT, num_val TEXT)` (corresponding to conceptual `pgt_meta.stg_nodes_*` staging relations).
-   - Streams all node headers and flattened property rows via `tx.CopyFrom`.
-3. **Contiguous `graphid` Block Reservation in `_ids`**:
-   - Locks `<storage_schema>._ids` (`WHERE kind = 'node' FOR UPDATE`), reads `startID = next_id`, and advances `next_id = startID + len(batch.Nodes)` in a single `UPDATE`.
-   - Materializes `_pgt_alloc_nodes (ord, scope, src_key, labels, dst_id)` where `dst_id = ($1::bigint + s.ord)::graphid`.
-4. **Vectorized Property Map Packing (`gql.pack_property_scalar` & `gql.pack_property_map`)**:
-   - Packs each property value into a `gql.property_scalar` according to `val_kind` (`1=Bool`, `2=Int64`, `3=Float64`, `4=String`, `5=Decimal`), aggregates arrays per vertex, and inserts into `<storage_schema>.nodes`:
-     ```sql
-     INSERT INTO <storage_schema>.nodes (id, labels, properties)
-     SELECT
-       a.dst_id,
-       a.labels,
-       COALESCE(p.props, gql.pack_property_map(ARRAY[]::text[], ARRAY[]::gql.property_scalar[]))
-     FROM _pgt_alloc_nodes a
-     LEFT JOIN (
-       SELECT
-         ord,
-         gql.pack_property_map(
-           ARRAY_AGG(prop_key ORDER BY prop_key),
-           ARRAY_AGG(
-             CASE val_kind
-               WHEN 1 THEN gql.pack_property_scalar(bool_val)
-               WHEN 2 THEN gql.pack_property_scalar(int_val)
-               WHEN 3 THEN gql.pack_property_scalar(float_val)
-               WHEN 4 THEN gql.pack_property_scalar(str_val)
-               WHEN 5 THEN gql.pack_property_scalar(num_val::numeric)
-             END
-             ORDER BY prop_key
-           )
-         ) AS props
-       FROM _pgt_stage_node_props
-       GROUP BY ord
-     ) p ON p.ord = a.ord
-     ORDER BY a.ord;
-     ```
-5. **Bijection & Ledger Commit**:
-   - Inserts `(job_id, 'N', scope, src_key, dst_id::bigint, batch_seq)` into `pgt_meta.id_map`.
-   - Calls `ledger.RecordBatchInTx` to update `pgt_meta.batch_log` and `pgt_meta.migration_job`.
-
-#### Edge Batch Ingestion Flow (`CommitEdgeBatch`)
-
-1. **Staging via `COPY`**:
-   - Populates `_pgt_stage_edges` and `_pgt_stage_edge_props` (conceptual `pgt_meta.stg_edges_*`).
-2. **Dangling Endpoint Verification (`ERR_DANGLE_EDGE`)**:
-   - Verifies that every staged edge's `(src_scope, src_key)` and `(dst_scope, dst_key)` exist in `pgt_meta.id_map` (`WHERE kind = 'N'`). If any endpoint is missing, the transaction aborts with `ERR_DANGLE_EDGE`.
-3. **Contiguous Edge `graphid` Reservation & Insertion**:
-   - Reserves `len(batch.Edges)` IDs in `<storage_schema>._ids` (`WHERE kind = 'edge' FOR UPDATE`).
-   - Joins `_pgt_alloc_edges` with `pgt_meta.id_map` twice (`m_src` and `m_dst`) to resolve 64-bit `src` and `dst` `graphid`s, packs edge properties via `gql.pack_property_map`, and inserts into `<storage_schema>.edges`.
-   - Inserting into `<storage_schema>.edges` automatically fires `pggql`'s `gql._record_adjacency()` trigger, appending delta entries to `<storage_schema>._adj_delta`.
-
-### 2.3 Adjacency Compaction Loop (`FinalizeGraph` & `gql.compact`)
-
-After all edge batches are committed (`state = 'FINALIZE_GRAPH'`), `FinalizeGraph` drains `<storage_schema>._adj_delta` into compressed `<storage_schema>._adj_base` chunks by calling `gql.compact` in bounded steps of `4096`:
-
-```sql
-SELECT gql.compact($1::regnamespace, 4096);
-```
-
-- `FinalizeGraph` loops until `gql.compact` returns `0` AND `SELECT COUNT(*) FROM <storage_schema>._adj_delta` equals `0`.
-- It then runs `ANALYZE <storage_schema>.nodes`, `ANALYZE <storage_schema>.edges`, `ANALYZE <storage_schema>._adj_base`, and `ANALYZE <storage_schema>._adj_delta` so the `pggql` cost-based query planner has accurate cardinality statistics immediately upon publication.
+The metadata upgrade invalidates old `VERIFIED` results for owned graphs once. Re-run `verify` before publishing those jobs. Jobs without ownership records require migration under a fresh graph name.
 
 ---
 
-## 3. How to Implement a New `source.SourceReader` Connector
+## 3. How to Implement a New `source.Reader` Connector
 
-Adding a new graph or relational source connector requires implementing three interfaces from `internal/source/source.go` and registering the connector in two files.
-
-### Step 1: Implement `source.Reader`, `source.NodeIterator`, and `source.EdgeIterator`
-
-Create a new package `internal/source/<myconnector>/reader.go`:
+Implement [the reader and iterator interfaces](../internal/source/source.go) under `internal/source/<connector>`. Register configuration in [config](../internal/config/config.go) and construction in [factory.OpenReader](../internal/source/factory/factory.go).
 
 ```go
-package myconnector
-
-import (
-	"context"
-	"github.com/rioriost/pggql-tools/internal/config"
-	"github.com/rioriost/pggql-tools/internal/model"
-	"github.com/rioriost/pggql-tools/internal/source"
-)
-
-type Reader struct {
-	cfg     config.MyConnectorSourceConfig
-	mapping config.MappingConfig
+type Reader interface {
+    Inspect(context.Context) (*source.Inspection, error)
+    OpenNodes(context.Context, *model.Cursor) (source.NodeIterator, error)
+    OpenEdges(context.Context, *model.Cursor) (source.EdgeIterator, error)
+    Close() error
 }
-
-func New(cfg config.MyConnectorSourceConfig, mapping config.MappingConfig) (*Reader, error) {
-	return &Reader{cfg: cfg, mapping: mapping}, nil
-}
-
-// 1. Inspect returns deterministic source metadata for `pggql-tools plan`.
-func (r *Reader) Inspect(ctx context.Context) (source.Metadata, error) {
-	return source.Metadata{
-		SourceFingerprint: "myconnector:endpoint/db",
-		EstimatedNodes:    1000,
-		EstimatedEdges:    5000,
-		SupportsResume:    true,
-	}, nil
-}
-
-// 2. OpenNodes opens a forward-only iterator positioned strictly AFTER `cursor`.
-func (r *Reader) OpenNodes(ctx context.Context, cursor string) (source.NodeIterator, error) {
-	// Parse `cursor` JSON if non-empty and seek past the last committed record.
-	return &nodeIter{}, nil
-}
-
-// 3. OpenEdges opens a forward-only iterator positioned strictly AFTER `cursor`.
-func (r *Reader) OpenEdges(ctx context.Context, cursor string) (source.EdgeIterator, error) {
-	return &edgeIter{}, nil
-}
-
-func (r *Reader) Close() error { return nil }
 ```
 
-### Step 2: Enforce Connector Invariants in `NodeIterator` & `EdgeIterator`
+Return a stable snapshot fingerprint. Each record carries its own `Cursor`. A nil cursor starts a scan, and a restored cursor starts at the first unread record. Keep exact integer keys through JSON round trips. Test interrupted scans at page boundaries and inside a page, including a different page size on retry.
 
-Every connector implementation must uphold four invariants:
-
-1. **Deterministic Ordering & Strict Post-Cursor Resumption**:
-   - `Cursor()` must return a valid JSON string representing the exact position of the most recently returned record.
-   - Passing that JSON string back to `OpenNodes(ctx, cursor)` / `OpenEdges(ctx, cursor)` must start at the **next** record without duplicating or skipping records.
-2. **Canonical Keys (`model.Key`)**:
-   - Construct keys via `model.NewInt64Key`, `model.NewUTF8Key`, `model.NewBytesKey`, or `model.NewCompositeKey`.
-   - Ensure edge `SrcKey` and `DstKey` use the exact same `Scope` and `KeyType` as the corresponding `NodeRecord.Key`.
-3. **Label Normalization (`model.NormalizeNodeLabels`)**:
-   - Always normalize vertex labels via `model.NormalizeNodeLabels(rawLabels, r.mapping.DeduplicateLabels)` so labels are lexicographically sorted and bounded to `1..16`.
-4. **Canonical Values (`model.Value`)**:
-   - Construct property values using `model.BoolValue`, `model.Int64Value`, `model.Float64Value` (which rejects `NaN`/`±Inf`), `model.StringValue` (which validates UTF-8), and `model.DecimalValueFromString` (which preserves scale).
-
-### Step 3: Register in `internal/config/config.go` and `internal/source/factory/factory.go`
-
-1. Add `KindMyConnector = "myconnector"` and `MyConnectorSourceConfig` to `internal/config/config.go`, and add validation rules in `JobSpec.Validate()`.
-2. Add a `case config.KindMyConnector:` branch in `internal/source/factory/factory.go` (`Open`).
+Use `model.NewInt64Key`, `model.NewUTF8Key` or `model.NewGraphIDKey`. The scope and type of `FromKey` and `ToKey` must match the referenced node keys. Normalize labels and validate properties before writing. Include a test that compares uninterrupted output to the concatenation of the committed prefix and resumed suffix.
 
 ---
 
@@ -248,75 +109,27 @@ Every connector implementation must uphold four invariants:
 
 ### Running Unit & Formal Verification Checks
 
-```bash
-# Run all Go unit tests, Build tags, and Lean 4 formal proofs
-make check
-
-# Run Go unit tests only
+```sh
+make vet
 make test
-
-# Run Lean 4 formal proof check (formal/Migration.lean)
-make formal
+go test -race -tags=simfault ./...
+make test-formal
+make test-tla
+python3 -m unittest discover -s packaging
 ```
 
-### Starting Local Containers with Apple Container (`container`) or Docker
+### Local integration tests
 
-Using **Apple Container (`container`)** on macOS:
+Use a disposable target for each PostgreSQL version. The script needs Go, Python 3, `psql` and a running container engine. On macOS with Apple Container, set `CONTAINER=container`. The script builds the current checkout unless `PGGQL_TOOLS_BIN` points to an existing executable.
 
-```bash
-# 1. Start Target pggql on PostgreSQL 18
-container run -d --name pgt-target-pg18 \
-  -e POSTGRES_PASSWORD=postgres \
-  -p 55432:5432 \
-  rioriost/pggql:pg18 \
-  postgres -c wal_level=replica -c max_wal_size=4GB
-
-# 2. Start Target pggql on PostgreSQL 19
-container run -d --name pgt-target-pg19 \
-  -e POSTGRES_PASSWORD=postgres \
-  -p 55433:5432 \
-  rioriost/pggql:pg19 \
-  postgres -c wal_level=replica -c max_wal_size=4GB
-
-# 3. Start Source Apache AGE container
-container run -d --name pgt-source-age \
-  -e POSTGRES_PASSWORD=postgres \
-  -p 55434:5432 \
-  apache/age:latest
-
-# 4. Start Source Neo4j 5 Community container
-container run -d --name pgt-source-neo4j \
-  -e NEO4J_AUTH=neo4j/testpassword \
-  -p 57687:7687 -p 57474:7474 \
-  neo4j:5-community
+```sh
+export CONTAINER=docker PGGQL_CONTRACT_TESTS=1
+for pg in 18 19; do
+  sh tools/test-pggql-compat.sh "docker.io/rioriost/pggql:1.0.0-pg$pg" "554$pg" || exit 1
+done
 ```
 
-*(If using Docker, replace `container run` with `docker run`.)*
-
-### Executing an End-to-End Crash-Recovery & Verification Cycle
-
-```bash
-# Build the binary
-make build
-
-# 1. Plan
-./bin/pggql-tools plan --spec job.yaml --out plan.json
-
-# 2. Simulate a crash after 2 batches (--fail-after-batches 2 returns exit code 3)
-./bin/pggql-tools load --spec job.yaml --job e2e-test-01 --fail-after-batches 2 || echo "Expected exit code: $?"
-
-# 3. Inspect persisted cursor & state in pgt_meta.migration_job
-./bin/pggql-tools status --target-dsn "postgres://postgres:postgres@localhost:55432/postgres?sslmode=disable" --job e2e-test-01
-
-# 4. Resume remaining batches to completion
-./bin/pggql-tools resume --spec job.yaml --job e2e-test-01
-
-# 5. Run Tier 3 equivalence verification
-./bin/pggql-tools verify --spec job.yaml --job e2e-test-01 --tier 3 --out verify.json
-
-# 6. Atomically publish shadow graph to production targetGraph
-./bin/pggql-tools publish --target-dsn "postgres://postgres:postgres@localhost:55432/postgres?sslmode=disable" --job e2e-test-01
-```
+This covers interruption, replay, publication, direct GQL queries and tiny CSV evidence with `wal_compression=zstd`. For Neo4j seek-key checks, see [the CI fixture](../.github/workflows/ci.yml).
 
 ---
 
@@ -380,35 +193,8 @@ go test -v ./internal/source/cosmos -run TestSeedAndReadAzureCosmosDB
 
 ## 6. Release & Multi-Platform Packaging Workflow
 
-`pggql-tools` is built as a pure, static CGO-free Go binary (`CGO_ENABLED=0`) and distributed across five release channels:
+[Release](../.github/workflows/release.yml) runs tests and compiles Linux, macOS and Windows archives for amd64 and arm64. The [Debian builder](../tools/build-deb-package.sh) also produces amd64 and arm64 packages. Verify all eight artifacts against `SHA256SUMS`. The [Homebrew formula](../packaging/homebrew/pggql-tools.rb) pins a source revision and needs a separate update.
 
-| Channel | Artifact / Coordinates | Target Platforms |
-| :--- | :--- | :--- |
-| **1. Docker Hub** | `rioriost/pggql-tools:<tag>` & `rioriost/pggql-tools:latest` | `linux/amd64`, `linux/arm64` (multi-arch OCI image) |
-| **2. GitHub Container Registry (GHCR)** | `ghcr.io/rioriost/pggql-tools:<tag>` | `linux/amd64`, `linux/arm64` |
-| **3. Homebrew Tap** | `brew install rioriost/tap/pggql-tools` | `darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64` |
-| **4. Debian / Ubuntu Package (`.deb`)** | `pggql-tools_<version>_linux_amd64.deb` / `arm64.deb` | Debian 12+, Ubuntu 22.04 / 24.04 (`nfpm` via GoReleaser) |
-| **5. Standalone Archives (`.tar.gz` / `.zip`)** | GitHub Releases + `checksums.txt` (SHA-256) | `linux/{amd64,arm64}`, `darwin/{amd64,arm64}` |
+Run the [upstream sync](../.github/workflows/pggql-sync.yml) compatibility checks against both PostgreSQL versions before publishing. For a manual rehearsal, supply a version and leave `create_release` disabled. To inspect embedded metadata locally, run `make build VERSION="$VERSION"` and `./bin/pggql-tools version`. The linker symbols are `main.Version`, `main.Commit` and `main.BuildDate`.
 
-### Automated Upstream `pggql` Release Sync Pipeline (`.github/workflows/pggql-sync.yml`)
-
-Whenever a new release of [`rioriost/pggql`](https://github.com/rioriost/pggql) is published, `pggql-tools` automatically builds, runs full E2E compatibility tests against PostgreSQL 18 and PostgreSQL 19, and publishes a synchronized release:
-
-1. **Release Resolution (`tools/resolve-pggql-release.py`)**:
-   - Triggered on a 6-hour schedule (`0 */6 * * *`), via `repository_dispatch` (`types: [pggql-release]`), or manually via `workflow_dispatch`.
-   - Inspects the latest release/tag on `rioriost/pggql` and compares it against published GitHub Releases on `rioriost/pggql-tools` and container tags on Docker Hub (`rioriost/pggql-tools`).
-2. **Live E2E Compatibility Gate (`tools/test-pggql-compat.sh`)**:
-   - Launches `rioriost/pggql` on both **PostgreSQL 18** and **PostgreSQL 19** (pulling from Docker Hub or building directly from the `rioriost/pggql` release tag if Docker Hub publishing is still in progress).
-   - Executes `pggql-tools inspect`, `migrate --mode fresh`, `migrate --mode resume`, `verify --level structural --level statistical`, direct `gql.execute` query verification, and `clean`.
-3. **Automated Multi-Channel Release (`.github/workflows/release.yml` & `docker-publish.yml`)**:
-   - When a new `pggql` release version is detected and all PG 18 & PG 19 E2E checks pass, the pipeline automatically tags `v<version>`, publishes the GitHub Release (`linux`/`darwin`/`windows` `amd64`/`arm64` archives, `.deb` package, `SHA256SUMS`), and pushes multi-arch container images to Docker Hub (`rioriost/pggql-tools`) and GHCR (`ghcr.io/rioriost/pggql-tools`).
-
-### Pre-Release Verification Checklist
-
-Before cutting a release tag (`vX.Y.Z`):
-
-1. **Unit & Integration Suite**: `make test` passes with zero race conditions.
-2. **Formal Verification Suite**: `make formal` (`lean formal/Migration.lean`) completes with zero warnings and zero `sorry` axioms.
-3. **Version Embedding**: Build with `-ldflags "-s -w -X main.version=vX.Y.Z"` and verify `./bin/pggql-tools version`.
-4. **Multi-Arch Container & GoReleaser Publish**:
-   - GoReleaser compiles `linux/amd64`, `linux/arm64`, `darwin/amd64`, and `darwin/arm64` binaries, packages `.deb` archives via `nfpm`, updates the Homebrew formula, and publishes multi-arch container manifests to `rioriost/pggql-tools` (Docker Hub) and `ghcr.io/rioriost/pggql-tools`.
+A release tag or explicit release run publishes the GitHub artifacts and invokes [image publication](../.github/workflows/docker-publish.yml). Regular branch pushes run CI. A prerelease must not replace `latest`. Never move a published version to a new commit.

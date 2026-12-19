@@ -9,7 +9,7 @@
   <a href="https://github.com/rioriost/pggql"><img src="https://img.shields.io/badge/PostgreSQL-18%20%7C%2019-336791.svg" alt="PostgreSQL: 18 | 19"></a>
   <a href="https://hub.docker.com/r/rioriost/pggql-tools"><img src="https://img.shields.io/badge/Docker%20Hub-rioriost%2Fpggql--tools-2496ED?logo=docker&logoColor=white" alt="Docker Hub: rioriost/pggql-tools"></a>
   <a href="formal/"><img src="https://img.shields.io/badge/Formal%20Proofs-Lean%204%20%7C%20TLA%2B-2ea44f.svg" alt="Formal Proofs: Lean 4 | TLA+"></a>
-  <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white" alt="Go: 1.24+"></a>
+  <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.27.5%2B-00ADD8?logo=go&logoColor=white" alt="Go: 1.27.5+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
 </p>
 
@@ -64,7 +64,7 @@
 | 要件項目 | 対応バージョン / 設定 | 備考 |
 | :--- | :--- | :--- |
 | **PostgreSQL サーバー** | **PostgreSQL 18**（`18.7+`）または **PostgreSQL 19**（`19.0+`） | `server_encoding = 'UTF8'` かつ `wal_level <> 'logical'` が必須 |
-| **ターゲット拡張** | **[`pggql`](https://github.com/rioriost/pggql)**（`pg_gql` `1.0.0+`） | ストレージ形式 `native-typed-v3`（`native_typed_v3`）。`plan` および `load` 実行時の Preflight で自動検証されます |
+| **ターゲット拡張** | **[`pggql`](https://github.com/rioriost/pggql)**（`pg_gql` `1.0.0+`） | ストレージ形式は `native-typed-v3`。移行先の事前確認は `load` 時と、接続先 DSN を設定した `plan` 時に実施します。 |
 
 ---
 
@@ -81,7 +81,7 @@ docker pull rioriost/pggql-tools:latest
 # カレントディレクトリの設定ファイル・CSV をマウントして実行
 docker run --rm \
   --network host \
-  -e PGGQL_TARGET_DSN="postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable" \
+  -e PGGQL_TARGET_DSN="postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable" \
   -v "$(pwd):/work" -w /work \
   rioriost/pggql-tools:latest version
 ```
@@ -117,7 +117,7 @@ curl -fsSL https://raw.githubusercontent.com/rioriost/pggql-tools/main/tools/ins
 
 ```bash
 # GitHub Releases から .deb パッケージを取得してインストール（ARM 環境では amd64 を arm64 に変更）
-curl -LO https://github.com/rioriost/pggql-tools/releases/latest/download/pggql-tools_1.0.0-1_amd64.deb
+curl -LO https://github.com/rioriost/pggql-tools/releases/download/v1.0.0/pggql-tools_1.0.0-1_amd64.deb
 sudo apt-get install -y ./pggql-tools_1.0.0-1_amd64.deb
 
 # またはソースツリーから .deb パッケージをローカルビルドしてインストール
@@ -140,8 +140,15 @@ go install github.com/rioriost/pggql-tools/cmd/pggql-tools@latest
 ```bash
 docker run -d --name pggql-db \
   -e POSTGRES_PASSWORD=postgres \
-  -p 5432:5432 \
-  rioriost/pggql:latest
+  -p 127.0.0.1:5432:5432 \
+  rioriost/pggql:1.0.0-pg18
+
+for attempt in {1..45}; do
+  docker exec pggql-db pg_isready -h 127.0.0.1 -U postgres -d postgres && break
+  sleep 1
+done
+docker exec pggql-db psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  -c 'CREATE EXTENSION IF NOT EXISTS pg_gql;'
 ```
 
 ### Step 2: サンプル CSV ファイル（`persons.csv`, `knows.csv`）と `job.yaml` を作成
@@ -213,7 +220,7 @@ EOF
 ### Step 3: 移行ワークフローの実行（`plan` → `load` → `status` → `verify` → `publish`）と GQL クエリ確認
 
 ```bash
-export PGGQL_TARGET_DSN="postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable"
+export PGGQL_TARGET_DSN="postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable"
 
 # 1. ソースの検査とターゲット pggql の Preflight 検証を実行し、決定論的な plan.json を出力
 pggql-tools plan --config job.yaml --out plan.json
@@ -231,16 +238,17 @@ pggql-tools verify --plan plan.json --report verify-report.json
 pggql-tools publish --plan plan.json --report publish-report.json
 
 # 6. 公開されたグラフに対して ISO/IEC 39075:2024 GQL クエリを実行
-docker exec -i pggql-db psql -U postgres -c "
-  SELECT *
+docker exec -i pggql-db psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "
+  SELECT count(*) AS knows_edges
   FROM gql.query(
     'social_graph',
-    'MATCH (a:Person)-[e:KNOWS]->(b:Person)
-     RETURN a.name AS src, b.name AS dst, CAST(e.since AS INT64) AS since
-     ORDER BY since'
-  ) AS t(src text, dst text, since bigint);
+    'MATCH (a:Person)-[e:KNOWS]->(b:Person) RETURN a, e, b',
+    '{}'::jsonb, 1000000, 60000
+  ) AS t(a gql.typed_node_value, e gql.typed_edge_value, b gql.typed_node_value);
 "
 ```
+
+最後のクエリの期待値は `knows_edges = 2` です。
 
 ---
 
@@ -484,11 +492,13 @@ target:
 
 ### サブコマンドとフラグ一覧
 
-すべての CLI サブコマンドは、機械可読な JSON レポート（`apiVersion: "pggql.tools/v1alpha1"`）を標準出力（および `-o/--out` または `-r/--report` で指定したファイル）に出力します。
+コマンドの実行結果は JSON で標準出力に表示されます。`plan --out plan.json` は、後続の `--plan` で読み込める移行計画を別途保存します。標準出力には計画の概要のみが含まれます。`--report` は実行結果をファイルにも保存します。設定ファイル、入力 CSV、計画、各工程のレポートには異なるパスを指定してください。
+
+`load` で `--job` を指定した場合、以降のコマンドでも同じ値を指定してください。省略時は `--plan` に記録された計画ハッシュからジョブ ID を決定します。
 
 | サブコマンド | 役割 | 主なフラグ |
 | :--- | :--- | :--- |
-| `pggql-tools plan` | ソースのメタデータ検査、ターゲット `pggql` の Preflight 検証、`planHash` と `sourceFingerprint` の算出を行い、決定論的な移行計画ファイルを出力します。 | `-c, --config <file>`（必須）<br>`-o, --out <plan.json>` |
+| `pggql-tools plan` | 移行元を調べ、計画ハッシュと入力の指紋を算出します。`target.dsnEnv` の環境変数に接続先が設定されている場合は移行先も事前確認します。 | `-c, --config <file>`（必須）<br>`-o, --out <plan.json>` |
 | `pggql-tools load` | ターゲット `pggql` グラフへの段階的バッチ移行（`STAGE_NODES -> FINALIZE_NODES -> STAGE_EDGES -> FINALIZE_GRAPH` および 両方向の隣接構築）を実行します。 | `-c, --config <file>` または `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>`<br>`-r, --report <file>` |
 | `pggql-tools resume` | 中断された移行ジョブを `pgt_meta.migration_job` の最終コミット済みバッチカーソルから再開します（コミット済みバッチは冪等にスキップ）。 | `-c, --config <file>` または `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>`<br>`-r, --report <file>` |
 | `pggql-tools status` | `pgt_meta.migration_job` に記録されたジョブの状態、ストレージスキーマ、最終コミット済みノード・エッジカーソルを表示します。 | `-c, --config <file>` または `-p, --plan <plan.json>`<br>`--job <id>`<br>`--target-dsn <dsn>` |
@@ -502,7 +512,7 @@ target:
 | :---: | :--- | :--- |
 | `0` | `ExitOK` | 正常終了（`verify` の場合は全 Tier が `PASS`）。 |
 | `2` | `ExitInvalidInput` | 設定不正、スキーマ・型検証エラー、重複ソースキー、未解決の孤立エッジ端点、または計画ハッシュ不一致（Drift）。 |
-| `3` | `ExitResumableStop` | 一時的な通信エラーまたは Advisory Lock 競合による停止。`pggql-tools resume` で安全に再開可能です。 |
+| `3` | `ExitResumableStop` | 一時的な通信障害やロック競合。原因が解消したら、ロード中の停止には `resume` を使い、他の工程では停止したコマンドを再実行します。 |
 | `4` | `ExitVerifyFailed` | `pggql-tools verify` で構造・SHA-256 ダイジェスト・GQL 実行結果のいずれかに不一致が検出された（`status: "FAIL"`）。公開はブロックされます。 |
 | `5` | `ExitVerifyIncomplete` | `pggql-tools verify` が中断された、または全3段階の検証を完了できなかった（`status: "INCOMPLETE"`）。公開はブロックされます。 |
 
@@ -525,11 +535,12 @@ target:
 ## ⚙️ 運用・再開（Resume）・セキュリティのベストプラクティス
 
 - **中断されたジョブの再開（`pggql-tools resume`）**:
-  各ノード・エッジバッチは、32バイトの `payload_sha256` ダイジェストおよびカーソルとともに単一の PostgreSQL トランザクション内で `pgt_meta.batch_log` と `pgt_meta.migration_job` にコミットされます。ネットワーク瞬断やレート制限で `load` が停止した場合は、以下のコマンドを実行するだけで再開できます。
+  各バッチの移行データ、ID 対応表、`pgt_meta.batch_log` のダイジェストとカーソルは同一トランザクションで確定します。連続して確定した位置は別途 `pgt_meta.migration_job` に記録されます。ロードを再開するには元の計画を指定します。
   ```bash
   pggql-tools resume --plan plan.json
   ```
   再開時には入力の指紋を再取得し、連続して確定した位置から再開します。DB のスナップショット名だけでは不変性を保証できないため、公開まで入力を凍結してください。
+- **旧台帳からのアップグレード**　新旧の CLI を同じ移行先で並行実行しないでください。旧台帳に挿入・全件削除の検知機能を追加する際、最初の `load`、`resume`、`verify` または `publish` で、そのデータベース内の所有権記録がある全 `VERIFIED` ジョブが一度だけ `FINALIZE_GRAPH` に戻ります。各ジョブで元の計画を使って `verify` を実行し、合格後に `publish` してください。`PUBLISHED` のグラフは公開状態を維持します。
 - **既存グラフの扱い**　`create` は既存の公開名を拒否します。旧台帳に所有権記録や辺の対応表がないジョブは再開できません。既存グラフを残し、新しい名前で再移行してください。
 - **メモリ**　`limits.memoryBytes` は処理中バッチの見積もりに適用します。読み取りバッファ、ソート、一時領域、PostgreSQL の使用量は別途計測してください。
 
@@ -593,7 +604,7 @@ pggql-tools/
 │   │   ├── neo4j/            #   - Neo4j 5 Bolt v5 リーダー（決定論的キーセットページネーション）
 │   │   ├── cosmos/           #   - Azure Cosmos DB リーダー（NoSQL JSON Pointer モード & Gremlin GraphSON モード）
 │   │   └── factory/          #   - JobConfig からのコネクタ生成ファクトリ
-│   ├── ledger/               # pgt_meta スキーマ管理 (migration_job, id_map, batch_log, verify_result) と UUID 正規化
+│   ├── ledger/               # pgt_meta スキーマ管理 (migration_job, graph_owner, id_map, edge_map, batch_log, checks) と UUID 正規化
 │   ├── target/pggql/         # Preflight 検査、pgx.CopyFrom バッチ投入、端点解決、CSR rebuild、publish 処理
 │   ├── pipeline/             # ヒープ上限付きノード・エッジストリーミング実行パイプライン
 │   ├── verify/               # Tier 1（構造）、Tier 2（正規化 SHA-256）、Tier 3（実機 ISO GQL）等価性検証器
@@ -625,7 +636,7 @@ pggql-tools/
 
 ### 前提条件
 
-- **Go**: `1.24+`
+- **Go**: `1.27.5+`
 - **コンテナランタイム**（PostgreSQL 18 / 19 上の `pggql` に対する E2E テスト用）: [Apple `container`](https://github.com/apple/container) または `docker`
 - **Lean 4**（任意、`formal/Migration.lean` の定理証明を検証する場合）: `leanprover/lean4`
 
@@ -635,7 +646,7 @@ pggql-tools/
 # ./bin/pggql-tools バイナリのビルド
 make build
 
-# 全 Go ユニットテスト・結合テストの実行
+# Go テストを競合検出付きで実行
 make test
 
 # go vet による静的解析
@@ -655,23 +666,20 @@ make docker-test
 make package-deb
 ```
 
-### PostgreSQL 18 & 19 および Azure Cosmos DB に対する E2E テスト実行
+### PostgreSQL 18・19 の E2E テストと Azure Cosmos DB 構成の事前確認
 
 ```bash
-# PostgreSQL 18 および PostgreSQL 19 の pggql コンテナを起動
-docker run -d --name pggql-pg18 -e POSTGRES_PASSWORD=postgres -p 5432:5432 rioriost/pggql:pg18
-docker run -d --name pggql-pg19 -e POSTGRES_PASSWORD=postgres -p 5433:5432 rioriost/pggql:pg19
+# PG18 と PG19 の使い捨てコンテナで実行。Docker、psql、Python 3 が必要です。
+PGGQL_CONTRACT_TESTS=1 sh tools/test-pggql-compat.sh rioriost/pggql:1.0.0-pg18 55418
+PGGQL_CONTRACT_TESTS=1 sh tools/test-pggql-compat.sh rioriost/pggql:1.0.0-pg19 55419
 
-# 実機ターゲットに対してテストスイートを実行
-export PGGQL_TARGET_DSN="postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable"
-go test -v ./...
-
-# 任意: Bicep を用いて Azure Cosmos DB (NoSQL + Gremlin) 検証環境をデプロイ
-az deployment group create \
-  --resource-group <your-rg> \
-  --template-file infra/main.bicep \
-  --parameters principalId="$(az ad signed-in-user show --query id -o tsv)"
+# 任意の Azure 構成プレビュー。AZURE_LOCATION、TEST_ENV、DEVELOPER_IP（公開 IPv4）を指定してください。
+az deployment sub what-if --location "$AZURE_LOCATION" --template-file infra/main.bicep \
+  --parameters environmentName="$TEST_ENV" location="$AZURE_LOCATION" \
+    developerPrincipalId="$(az ad signed-in-user show --query id -o tsv)" developerIp="$DEVELOPER_IP"
 ```
+
+プレビューを確認して環境を作成する場合は、同じ引数で `az deployment sub what-if` を `az deployment sub create` に変更します。Azure リソースの利用料が発生します。
 
 ---
 
