@@ -1408,6 +1408,12 @@ func (w *cosmosUnitWindow) nextPage(ctx context.Context) (int, *cosmosOpenPage, 
 		act := w.active[w.unitIdx]
 		select {
 		case res, ok := <-act.ch:
+			// Closing the prefetch channel can race with cancellation.
+			// Do not report that race as a successfully exhausted scan.
+			if err := ctx.Err(); err != nil {
+				w.closeAll()
+				return w.unitIdx, nil, false, err
+			}
 			if !ok {
 				if act.cancel != nil {
 					act.cancel()
@@ -1446,6 +1452,10 @@ type nodeIterator struct {
 }
 
 func (it *nodeIterator) Next(ctx context.Context) (model.NodeRecord, bool, error) {
+	if err := ctx.Err(); err != nil {
+		it.win.closeAll()
+		return model.NodeRecord{}, false, err
+	}
 	for it.bufIdx >= len(it.buffer) {
 		if it.exhausted {
 			return model.NodeRecord{}, false, nil
@@ -1642,6 +1652,7 @@ func startCosmosPrefetcher(
 		hasCont := startHasCont
 		cont := startCont
 		skip := firstSkip
+		resuming := firstSkip > 0
 		for {
 			page, err := reader.fetchCosmosUnitPage(pctx, unit, lastID, hasCont, cont)
 			if err != nil {
@@ -1652,12 +1663,20 @@ func startCosmosPrefetcher(
 				return
 			}
 			origLen := len(page.docs)
-			if skip > 0 {
-				if skip > origLen {
-					skip = origLen
+			if resuming {
+				// Replaying the continuation may yield shorter or even empty
+				// pages. The cursor's consumed count spans all such responses.
+				// A partial-page cursor also guarantees an unread document.
+				if skip >= origLen && !page.hasNextContinuation {
+					select {
+					case ch <- cosmosPrefetchResult{err: fmt.Errorf("cosmos unit %d ended before the first unread document at resume", unitIdx)}:
+					case <-pctx.Done():
+					}
+					return
 				}
-				page.docIdx = skip
-				skip = 0
+				page.docIdx = min(skip, origLen)
+				skip -= page.docIdx
+				resuming = page.docIdx == origLen
 			}
 			if page.docIdx < origLen {
 				var pErr error
@@ -1699,6 +1718,10 @@ type edgeIterator struct {
 }
 
 func (it *edgeIterator) Next(ctx context.Context) (model.EdgeRecord, bool, error) {
+	if err := ctx.Err(); err != nil {
+		it.win.closeAll()
+		return model.EdgeRecord{}, false, err
+	}
 	for it.bufIdx >= len(it.buffer) {
 		if it.exhausted {
 			return model.EdgeRecord{}, false, nil
@@ -2303,6 +2326,21 @@ func (r *Reader) queryUnitCount(ctx context.Context, u cosmosScanUnit, query str
 	return r.queryCountWithParams(ctx, u.container, u.partitionKey, query, cfgParams)
 }
 
+func decodeCosmosDocuments(body []byte) ([]json.RawMessage, error) {
+	var page struct {
+		Documents []json.RawMessage `json:"Documents"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
+		return nil, err
+	}
+	// An empty array is a valid result (even mid-stream). A missing or null
+	// result set must not silently count as zero or terminate a scan.
+	if page.Documents == nil {
+		return nil, errors.New("missing Cosmos Documents array")
+	}
+	return page.Documents, nil
+}
+
 func (r *Reader) queryPKRangeCount(ctx context.Context, containerName, pkRangeID, query string, cfgParams []config.CosmosQueryParam) (int64, error) {
 	base := strings.TrimRight(r.endpoint, "/")
 	resourceLink := fmt.Sprintf("dbs/%s/colls/%s", r.database, containerName)
@@ -2341,16 +2379,14 @@ func (r *Reader) queryPKRangeCount(ctx context.Context, containerName, pkRangeID
 		if err != nil {
 			return 0, err
 		}
-		var qr struct {
-			Documents []json.RawMessage `json:"Documents"`
-		}
-		if err := json.Unmarshal(respBody, &qr); err != nil {
+		documents, err := decodeCosmosDocuments(respBody)
+		if err != nil {
 			return 0, fmt.Errorf("decode cosmos count response: %w", err)
 		}
 		if isValueOneProjection {
-			total += int64(len(qr.Documents))
+			total += int64(len(documents))
 		} else {
-			for _, raw := range qr.Documents {
+			for _, raw := range documents {
 				dec := json.NewDecoder(bytes.NewReader(raw))
 				dec.UseNumber()
 				var v any
@@ -2454,15 +2490,13 @@ func (r *Reader) fetchCosmosPKRangePage(
 		return nil, err
 	}
 
-	var qr struct {
-		Documents []json.RawMessage `json:"Documents"`
-	}
-	if err := json.Unmarshal(respBody, &qr); err != nil {
+	documents, err := decodeCosmosDocuments(respBody)
+	if err != nil {
 		return nil, fmt.Errorf("decode cosmos query response: %w", err)
 	}
 
-	docs := make([]map[string]any, len(qr.Documents))
-	if len(qr.Documents) >= 256 {
+	docs := make([]map[string]any, len(documents))
+	if len(documents) >= 256 {
 		workers := runtime.GOMAXPROCS(0)
 		if workers > 8 {
 			workers = 8
@@ -2473,21 +2507,21 @@ func (r *Reader) fetchCosmosPKRangePage(
 		var wg sync.WaitGroup
 		var firstErr error
 		var errOnce sync.Once
-		chunkSize := (len(qr.Documents) + workers - 1) / workers
+		chunkSize := (len(documents) + workers - 1) / workers
 		for w := 0; w < workers; w++ {
 			startIdx := w * chunkSize
-			if startIdx >= len(qr.Documents) {
+			if startIdx >= len(documents) {
 				break
 			}
 			endIdx := startIdx + chunkSize
-			if endIdx > len(qr.Documents) {
-				endIdx = len(qr.Documents)
+			if endIdx > len(documents) {
+				endIdx = len(documents)
 			}
 			wg.Add(1)
 			go func(s, e int) {
 				defer wg.Done()
 				for i := s; i < e; i++ {
-					doc, err := UnmarshalCosmosDocument(qr.Documents[i])
+					doc, err := UnmarshalCosmosDocument(documents[i])
 					if err != nil {
 						errOnce.Do(func() {
 							firstErr = fmt.Errorf("unmarshal cosmos item: %w", err)
@@ -2503,7 +2537,7 @@ func (r *Reader) fetchCosmosPKRangePage(
 			return nil, firstErr
 		}
 	} else {
-		for i, raw := range qr.Documents {
+		for i, raw := range documents {
 			doc, err := UnmarshalCosmosDocument(raw)
 			if err != nil {
 				return nil, fmt.Errorf("unmarshal cosmos item: %w", err)

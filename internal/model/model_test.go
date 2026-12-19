@@ -2,6 +2,7 @@ package model
 
 import (
 	"bytes"
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
@@ -123,6 +124,36 @@ func TestLeanKeyVectors(t *testing.T) {
 		}
 		if _, err := DecodeKey(want[:len(want)-1]); err == nil {
 			t.Fatal("accepted truncated payload")
+		}
+	}
+}
+
+func TestParseDecimalRejectsExponentOverflow(t *testing.T) {
+	for _, input := range []string{"1e-9223372036854775808", "1.0e-9223372036854775807", "1e9223372036854775807", "1e-16384"} {
+		if _, err := ParseDecimal(input); err == nil {
+			t.Errorf("expected an out-of-range exponent for %s", input)
+		}
+	}
+	d, err := ParseDecimal("1e-16383")
+	if err != nil || d.Scale != MaxExactScale || d.Coefficient.Int64() != 1 {
+		t.Fatalf("upper scale boundary: scale=%d err=%v", d.Scale, err)
+	}
+}
+
+func TestCursorPreservesIntegerSeekKeys(t *testing.T) {
+	for _, k := range []int64{1<<53 + 1, 1<<53 + 3, math.MaxInt64, math.MinInt64 + 1} {
+		c := Cursor{HasLastKey: true, LastKey: k, Token: map[string]any{"lastId": k}}
+		raw, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resumed Cursor
+		if err = json.Unmarshal(raw, &resumed); err != nil {
+			t.Fatal(err)
+		}
+		again, err := json.Marshal(resumed)
+		if err != nil || !bytes.Equal(raw, again) {
+			t.Errorf("seek key changed on resume: %s -> %s (err=%v)", raw, again, err)
 		}
 	}
 }

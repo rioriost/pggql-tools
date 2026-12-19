@@ -9,6 +9,7 @@ import (
 	"math"
 	"math/big"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -191,12 +192,11 @@ func ParseDecimal(s string) (DecimalValue, error) {
 	if idx := strings.IndexAny(raw, "eE"); idx >= 0 {
 		mantissa = raw[:idx]
 		expStr := raw[idx+1:]
-		var ok bool
-		expBig, ok := new(big.Int).SetString(expStr, 10)
-		if !ok || !expBig.IsInt64() {
+		var err error
+		exp, err = strconv.ParseInt(expStr, 10, 64)
+		if err != nil {
 			return DecimalValue{}, fmt.Errorf("invalid decimal exponent in %q", s)
 		}
-		exp = expBig.Int64()
 	} else {
 		mantissa = raw
 	}
@@ -222,6 +222,11 @@ func ParseDecimal(s string) (DecimalValue, error) {
 			return DecimalValue{}, fmt.Errorf("invalid fractional digit in decimal %q", s)
 		}
 	}
+	// Check the lower bound before subtraction: a large negative exponent
+	// can otherwise overflow the scale and panic while padding the integer.
+	if exp < int64(len(fracPart))-MaxExactScale {
+		return DecimalValue{}, fmt.Errorf("decimal scale exceeds %d", MaxExactScale)
+	}
 	digits := intPart + fracPart
 	scale := int64(len(fracPart)) - exp
 	if scale < 0 {
@@ -230,9 +235,6 @@ func ParseDecimal(s string) (DecimalValue, error) {
 		}
 		digits += strings.Repeat("0", int(-scale))
 		scale = 0
-	}
-	if scale > MaxExactScale {
-		return DecimalValue{}, fmt.Errorf("decimal scale %d exceeds %d", scale, MaxExactScale)
 	}
 	var canonicalInt, canonicalFrac string
 	if int(scale) >= len(digits) {
@@ -444,6 +446,15 @@ type Cursor struct {
 	HasLastKey   bool           `json:"hasLastKey"`
 	LastKey      int64          `json:"lastKey,omitempty"`
 	Token        map[string]any `json:"token,omitempty"`
+}
+
+// UnmarshalJSON preserves integer seek keys in the opaque token. Decoding
+// through float64 can move a resume boundary by one or more records.
+func (c *Cursor) UnmarshalJSON(raw []byte) error {
+	type wire Cursor
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	return d.Decode((*wire)(c))
 }
 
 func (c Cursor) TokenJSON() ([]byte, error) {

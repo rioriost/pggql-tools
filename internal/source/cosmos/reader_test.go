@@ -895,8 +895,11 @@ func TestPageTimeoutDoesNotCancelJob(t *testing.T) {
 			}))
 			defer srv.Close()
 			client := srv.Client()
-			deadline := 5 * time.Second
-			client.Timeout = 150 * time.Millisecond
+			// Leave room for the loopback connection under -race and parallel
+			// builds. The first handler waits for cancellation, so only the
+			// request or job deadline can release it.
+			deadline := 10 * time.Second
+			client.Timeout = time.Second
 			if kind == "job" {
 				deadline, client.Timeout = client.Timeout, deadline
 			}
@@ -958,7 +961,7 @@ func TestTimedOutGatewayIsNotReused(t *testing.T) {
 		shard.ForceAttemptHTTP2 = true
 	}
 	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, Timeout: 250 * time.Millisecond}
+	client := &http.Client{Transport: tr, Timeout: time.Second}
 	r := &Reader{rawHTTPClient: client, key: "dGVzdA=="}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

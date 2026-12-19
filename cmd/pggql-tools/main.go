@@ -4,9 +4,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -112,6 +114,80 @@ func loadConfigOrPlan(configPath, planPath string) (*config.JobConfig, *config.P
 	return nil, nil, fmt.Errorf("either --config or --plan must be provided")
 }
 
+var errOutputConflict = errors.New("output would overwrite input")
+
+// Check aliases before executing the job. A report error after publication
+// would be too late to prevent a conflicting output from destroying input.
+func checkOutput(path string, cfg *config.JobConfig, inputs ...string) error {
+	if path == "" {
+		return nil
+	}
+	dest, err := os.Stat(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if cfg != nil && cfg.Source.CSV != nil {
+		for _, node := range cfg.Source.CSV.Nodes {
+			inputs = append(inputs, node.Path)
+		}
+		for _, edge := range cfg.Source.CSV.Edges {
+			inputs = append(inputs, edge.Path)
+		}
+	}
+	out, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	// An unreadable path must not hide a conflict with a later input.
+	var inspectErr error
+	for _, input := range inputs {
+		if input == "" {
+			continue
+		}
+		abs, err := filepath.Abs(input)
+		if err != nil {
+			inspectErr = err
+			continue
+		}
+		if abs == out {
+			return errOutputConflict
+		}
+		if dest != nil {
+			info, err := os.Stat(input)
+			if err != nil && !os.IsNotExist(err) {
+				inspectErr = err
+				continue
+			}
+			if err == nil && os.SameFile(dest, info) {
+				return errOutputConflict
+			}
+		}
+	}
+	return inspectErr
+}
+
+// If the plan cannot be decoded we cannot enumerate its inputs. Only
+// invalidate a recognizable report in that case, never an arbitrary file.
+func invalidateVerifyReport(path string, decoded bool) error {
+	if path == "" {
+		return nil
+	}
+	if !decoded {
+		f, err := os.Open(path)
+		if err == nil {
+			var old struct{ Command string }
+			err = json.NewDecoder(f).Decode(&old)
+			f.Close()
+			if err != nil || old.Command != "verify" {
+				return nil
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return writeReportFile(path, report.NewVerifyReport(nil))
+}
+
 func writeReportFile(path string, v any) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if err != nil {
@@ -147,6 +223,9 @@ func newPlanCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := checkOutput(outPath, cfg, configPath); err != nil {
+				return err
+			}
 			doc, err := plan.RunPlan(cmd.Context(), cfg, outPath)
 			if err != nil {
 				return err
@@ -173,6 +252,9 @@ func newLoadCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, doc, err := loadConfigOrPlan(configPath, planPath)
 			if err != nil {
+				return err
+			}
+			if err := checkOutput(outPath, cfg, configPath, planPath); err != nil {
 				return err
 			}
 			stats, err := job.ExecuteLoad(cmd.Context(), cfg, doc, jobID, targetDSN)
@@ -247,7 +329,10 @@ func newResumeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			stats, err := job.ExecuteLoad(context.Background(), cfg, doc, jobID, targetDSN)
+			if err := checkOutput(outPath, cfg, configPath, planPath); err != nil {
+				return err
+			}
+			stats, err := job.ExecuteLoad(cmd.Context(), cfg, doc, jobID, targetDSN)
 			if err != nil {
 				return err
 			}
@@ -278,22 +363,16 @@ func newVerifyCmd() *cobra.Command {
 		Use:   "verify",
 		Short: "Run Tier 1, Tier 2, and Tier 3 equivalence verification between source and target pggql graph",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// Invalidate an old report before any fallible input or DB operation.
-			if outPath != "" {
-				if old, statErr := os.Stat(outPath); statErr == nil {
-					for _, path := range []string{configPath, planPath} {
-						if input, e := os.Stat(path); e == nil && os.SameFile(old, input) {
-							return fmt.Errorf("report would overwrite input")
-						}
-					}
-				}
-				if err := writeReportFile(outPath, report.NewVerifyReport(nil)); err != nil {
-					return err
-				}
+			cfg, doc, inputErr := loadConfigOrPlan(configPath, planPath)
+			pathErr := checkOutput(outPath, cfg, configPath, planPath)
+			if errors.Is(pathErr, errOutputConflict) {
+				return pathErr
 			}
-			cfg, doc, err := loadConfigOrPlan(configPath, planPath)
-			if err != nil {
+			if err := invalidateVerifyReport(outPath, inputErr == nil && pathErr == nil); err != nil {
 				return err
+			}
+			if inputErr != nil || pathErr != nil {
+				return errors.Join(inputErr, pathErr)
 			}
 			res, verifyErr := job.ExecuteVerify(cmd.Context(), cfg, doc, jobID, targetDSN)
 			rep := report.NewVerifyReport(res)
@@ -348,6 +427,9 @@ func newPublishCmd() *cobra.Command {
 			planHash := ""
 			if doc != nil {
 				planHash = doc.PlanHash
+			}
+			if err := checkOutput(outPath, cfg, configPath, planPath); err != nil {
+				return err
 			}
 			rec, err := job.ExecutePublish(cmd.Context(), cfg, jobID, appRole, targetDSN, planHash)
 			if err != nil {
