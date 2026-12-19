@@ -7,14 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Reject incomplete and stale publication, isolate job schemas and atomically commit grants. Legacy jobs without ownership proof require migration to a fresh name.
-- Validate Neo4j seek keys, preserve decimal zero scale, persist external edge keys and check both CSR directions. Reserve pool capacity for progress updates and stop with a resumable error after 60 seconds without an acknowledgement.
-- Recheck input fingerprints and verification data, measure first writes and recovery separately, and require complete, run-scoped evidence.
-- Preserve exact integer resume tokens above 2^53 and reject decimal scales that would overflow during parsing. Protect input files against colliding plan and report paths.
-- Retry timed-out Cosmos DB requests while the migration context is active. Discard idle connections after timeouts, preserve the resume position across shorter or empty pages and reject missing result arrays.
-- Invalidate verification when migration mappings or batch logs are inserted into or truncated. On upgrade, owned jobs verified under the old triggers must run `verify` again before publication. Published graphs remain published.
-- Run PostgreSQL 18 and 19 compatibility tests with Zstandard WAL compression. Synchronize the crash test with the loader before graph finalization. Add dedicated [Cosmos DB timeout and regional failover drills](production-simulation/results/azure-p0-cosmos-geo-20261219/README.ja.md).
-- Separate image publication from regular pushes and dry runs. Protect existing release tags, keep prereleases off `latest`, check Debian package versions and require a matching SHA-256 entry before installing a downloaded archive.
+## [1.0.1] - 2026-12-19
+
+### Upgrade notes
+
+- The target stays on `pg_gql` 1.0.0 for PostgreSQL 18 and 19. No target extension upgrade is required.
+- Run `verify` again before publishing an owned job verified with the previous ledger triggers. The metadata upgrade invalidates those checks once. Published graphs stay published. Legacy jobs without proof of ownership require a fresh target name.
+
+### Fixed
+
+- Isolate job schemas, reject incomplete or stale verification, and commit publication and grants together. Changes to mappings or batch logs, including inserts and truncation, invalidate earlier checks.
+- Preserve integer resume keys above 2^53, external edge keys and decimal zero scale. Reject overflowing decimal scales, missing or duplicate Neo4j seek keys and inconsistencies in either direction of the adjacency index.
+- Protect configuration, plan and CSV inputs against colliding output paths. Invalidate stale verification reports when input checks fail.
+- Reserve target connections for progress updates. If PostgreSQL does not acknowledge an update within 60 seconds, stop with exit code 3. Check `status` and resume the same job after connectivity returns.
+- Retry interrupted Cosmos DB responses at the original page while the job remains active. Discard idle connections after timeouts, retain the resume offset across shorter or empty pages, and reject missing result arrays.
+- Bound decoded prefetch in PostgreSQL, Apache AGE and Neo4j readers. Analyze edge mappings before finalizing the graph to avoid slow verification plans.
+- Require a matching SHA-256 checksum before installing downloaded archives. Protect existing release tags and keep ordinary branch pushes, dry runs and prereleases from moving the stable image tag.
+
+### Validation and benchmarks
+
+- [Azure P0 Cosmos DB recovery](production-simulation/results/azure-p0-cosmos-rc-20261219/README.ja.md) passed all 24 cases across PostgreSQL 18 and 19, covering NoSQL and Gremlin storage layouts through the NoSQL API. Each published graph matched all 458,000 rows across 18 ranges. Replay wrote zero rows.
+- All eight interruptions left a cursor inside a page. The loaders recovered from 28 real HTTP 429 responses, TCP resets and four 330-second network cuts. No new timeout occurred after connectivity returned. Four loads shared one forced regional failover and recovered the interrupted page in West US 3 within 22.89–23.27 seconds of the request.
+- [Azure P1](production-simulation/results/azure-p1-solo-20261218/README.ja.md) covered all 28 routes. Performance comparisons now run targets separately with Zstandard WAL compression and record stage timings, PostgreSQL statistics, source CPU waits, checkpoints and vacuum activity. P2 and P3 remain pending.
+- Verify release archives on Linux, macOS and Windows, and check Debian packages and container images on both Linux architectures.
 
 ## [1.0.0] - 2026-12-16
 

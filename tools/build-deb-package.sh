@@ -10,7 +10,7 @@
 set -eu
 
 CONTAINER="${CONTAINER:-docker}"
-RAW_VERSION="${1:-1.0.0}"
+RAW_VERSION="${1:-1.0.1}"
 OUT_DIR="${2:-.}"
 ARCH_LIST="${3:-}"
 

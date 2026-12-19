@@ -9,7 +9,7 @@ IMAGE ?= rioriost/pggql-tools:latest
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 
-VERSION ?= 1.0.0
+VERSION ?= 1.0.1
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || printf 'unknown')
 BUILD_DATE ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 LDFLAGS := -s -w -X main.Version=$(VERSION) -X main.Commit=$(COMMIT) -X main.BuildDate=$(BUILD_DATE)

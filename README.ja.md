@@ -117,8 +117,8 @@ curl -fsSL https://raw.githubusercontent.com/rioriost/pggql-tools/main/tools/ins
 
 ```bash
 # GitHub Releases から .deb パッケージを取得してインストール（ARM 環境では amd64 を arm64 に変更）
-curl -LO https://github.com/rioriost/pggql-tools/releases/download/v1.0.0/pggql-tools_1.0.0-1_amd64.deb
-sudo apt-get install -y ./pggql-tools_1.0.0-1_amd64.deb
+curl -LO https://github.com/rioriost/pggql-tools/releases/download/v1.0.1/pggql-tools_1.0.1-1_amd64.deb
+sudo apt-get install -y ./pggql-tools_1.0.1-1_amd64.deb
 
 # またはソースツリーから .deb パッケージをローカルビルドしてインストール
 sh tools/build-deb-package.sh

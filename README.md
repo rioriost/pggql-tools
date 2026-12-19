@@ -117,8 +117,8 @@ Prebuilt archives for `darwin/{amd64,arm64}`, `linux/{amd64,arm64}`, and `window
 
 ```bash
 # Download from GitHub Releases (replace amd64 with arm64 on ARM servers)
-curl -LO https://github.com/rioriost/pggql-tools/releases/download/v1.0.0/pggql-tools_1.0.0-1_amd64.deb
-sudo apt-get install -y ./pggql-tools_1.0.0-1_amd64.deb
+curl -LO https://github.com/rioriost/pggql-tools/releases/download/v1.0.1/pggql-tools_1.0.1-1_amd64.deb
+sudo apt-get install -y ./pggql-tools_1.0.1-1_amd64.deb
 
 # Or build the .deb package locally from a repository checkout
 sh tools/build-deb-package.sh

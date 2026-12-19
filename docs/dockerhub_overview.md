@@ -28,6 +28,7 @@ All `rioriost/pggql-tools` images are multi-architecture manifests built for **`
 | Tag | Architectures | Description |
 | :--- | :--- | :--- |
 | **`latest`** | `linux/amd64`, `linux/arm64` | Latest stable General Availability build of `pggql-tools` (Recommended) |
+| **`1.0.1`**, **`v1.0.1`** | `linux/amd64`, `linux/arm64` | Stable patch release for `pg_gql` 1.0.0 on PostgreSQL 18 and 19 |
 | **`1.0.0`**, **`v1.0.0`** | `linux/amd64`, `linux/arm64` | Pinned `pggql-tools 1.0.0` GA release paired with `rioriost/pggql:1.0.0` |
 
 ---
@@ -165,7 +166,7 @@ services:
       retries: 10
 
   pggql-tools:
-    image: rioriost/pggql-tools:1.0.0
+    image: rioriost/pggql-tools:1.0.1
     depends_on:
       pggql:
         condition: service_healthy

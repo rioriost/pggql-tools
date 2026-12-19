@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: MIT
+name: Verify published release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  distribution:
+    if: github.ref_type == 'tag'
+    name: Check ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-latest, platform: linux/amd64}
+          - {runner: ubuntu-24.04-arm, platform: linux/arm64}
+          - {runner: macos-15-intel, platform: darwin/amd64}
+          - {runner: macos-latest, platform: darwin/arm64}
+          - {runner: windows-latest, platform: windows/amd64}
+          - {runner: windows-11-arm, platform: windows/arm64}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Download, validate and run public artifacts
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python packaging/verify_published.py
+          else
+            python3 packaging/verify_published.py
+          fi

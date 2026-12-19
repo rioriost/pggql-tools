@@ -30,5 +30,5 @@ keywords:
   - lean4
   - tla-plus
 license: MIT
-version: "1.0.0"
-date-released: "2026-12-16"
+version: "1.0.1"
+date-released: "2026-12-19"

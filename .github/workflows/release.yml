@@ -9,7 +9,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: "Explicit pggql-tools version to release (e.g. 1.0.0)"
+        description: "Explicit pggql-tools version to release (e.g. 1.0.1)"
         required: false
         default: ""
         type: string
@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Optional explicit version override (e.g. 1.0.0)"
+        description: "Optional explicit version override (e.g. 1.0.1)"
         required: false
         default: ""
         type: string
