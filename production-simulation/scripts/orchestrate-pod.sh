@@ -23,6 +23,7 @@ SKIP_FAULT="false"
 PARALLEL_TARGETS=false
 CONTINUE_REBOOT=false
 ALLOW_REBOOT=""
+ALLOW_GEO=""
 BASTION_PORT=""
 PG18_PORT=""
 PG19_PORT=""
@@ -42,6 +43,7 @@ while [ "$#" -gt 0 ]; do
         --pg18-bastion-port) PG18_PORT="$2"; shift 2 ;;
         --pg19-bastion-port) PG19_PORT="$2"; shift 2 ;;
         --bastion-port) BASTION_PORT="$2"; shift 2 ;;
+        --allow-cosmos-failover) ALLOW_GEO="${PRODSIM_RUN_ID:-}"; shift ;;
         --allow-loader-reboot) ALLOW_REBOOT="${PRODSIM_RUN_ID:-}"; shift ;;
         --skip-fault) SKIP_FAULT="true"; shift 1 ;;
         --parallel-targets) PARALLEL_TARGETS=true; shift ;;
@@ -54,12 +56,16 @@ done
 start_run cloud
 mkdir -p "$WORK_ROOT"
 PRODSIM_METRICS_DRIVER="${PRODSIM_METRICS_DRIVER:-/home/$ADMIN_USER/pggql-sim/production-simulation/scripts/azure_metrics.py}"
-[[ "$WAVE" =~ ^(wave[1-4]|drill|drill-[ac]|drill-live)$ ]] || die "Invalid wave"
+[[ "$WAVE" =~ ^(wave[1-4]|drill|drill-[ac]|drill-live|drill-geo)$ ]] || die "Invalid wave"
 pod_default_sources "$POD" >/dev/null
 if [[ "$WAVE" = drill* ]]; then
     [[ "$SKIP_FAULT" = false && "$PARALLEL_TARGETS" = false && -z "$SCALES_OVERRIDE" &&
-       -z "${PRODSIM_FAULT_DRIVER:-}" ]] || die "Use the built-in P0 drill with solo targets"
-    if [ "$WAVE" = drill-live ]; then
+       -z "${PRODSIM_FAULT_DRIVER:-}" ]] || die "Use the built-in P0 drill schedule"
+    if [ "$WAVE" = drill-geo ]; then
+        [[ "$ALLOW_GEO" = "$PRODSIM_RUN_ID" && "$PRODSIM_RUN_ID" = drill-geo-* ]] \
+            || die "Use a dedicated drill-geo- run and --allow-cosmos-failover"
+    fi
+    if [[ "$WAVE" = drill-live || "$WAVE" = drill-geo ]]; then
         [[ "$POD" = pod-c && "$CONTINUE_REBOOT" = false ]] || die "Live Cosmos drills require Pod C without reboot"
     fi
     if [ "$WAVE" != drill ]; then
@@ -234,7 +240,7 @@ else
     ssh "${SSH_OPTS[@]}" "${ADMIN_USER}@${SRC_PUB_IP}" "chmod +x ~/pggql-sim/bin/* ~/pggql-sim/production-simulation/scripts/*.sh ~/pggql-sim/production-simulation/scripts/azure_*.py && cp -f ~/pggql-sim/bin/pggql-tools ~/pggql-sim/bin/pggql-sim /data/bin/ && sudo install -m 0755 ~/pggql-sim/bin/pggql-tools /usr/local/bin/pggql-tools && sudo install -m 0755 ~/pggql-sim/bin/pggql-sim /usr/local/bin/pggql-sim"
 fi
 
-if [ "$WAVE" = drill-live ] && [ "$REATTACH" != true ]; then
+if [[ "$WAVE" = drill-live || "$WAVE" = drill-geo ]] && [ "$REATTACH" != true ]; then
     # No simulation hooks, target control keys or reboot privileges are needed.
     ssh "${SSH_OPTS[@]}" "$ADMIN_USER@$SRC_PUB_IP" \
         "sudo install -d -m 0700 /etc/pggql-sim && sudo tee /etc/pggql-sim/deployment.json >/dev/null &&
@@ -293,6 +299,9 @@ run_remote_resilient() {
             cap_query+="if sudo test -f /etc/pggql-sim/$source_kind-ready && ! sudo test -f /etc/pggql-sim/$source_kind-cap.json; then echo __ORCH_CAP__$source_kind; fi
 "
         done
+    elif [ "$WAVE" = drill-geo ]; then
+        cap_query='if [ "$(sudo find /etc/pggql-sim -name "pod-c-p0-*-fault-region.ready" | wc -l)" -eq 4 ] &&
+            ! sudo test -f /etc/pggql-sim/geo-switch.json; then echo __ORCH_GEO__; fi'
     fi
     local printed_lines=0 missed=0 inactive=0
     while true; do
@@ -338,6 +347,14 @@ run_remote_resilient() {
                             sudo mv /etc/pggql-sim/$source_kind-cap.tmp /etc/pggql-sim/$source_kind-cap.json" || return 1
                     fi
                 done
+            elif [ "$WAVE" = drill-geo ] && grep -qx __ORCH_GEO__ <<< "$status_out"; then
+                local transition
+                transition="$(ssh "${SSH_OPTS[@]}" "$ADMIN_USER@$SRC_PUB_IP" \
+                    "sudo -n python3 '${service%/*}/geo_control.py' markers" |
+                    python3 "$SCRIPT_DIR/geo_control.py" "$DEPLOY_RECEIPT" --allow-cosmos-failover)" || return 1
+                printf '%s\n' "$transition" | ssh "${SSH_OPTS[@]}" "$ADMIN_USER@$SRC_PUB_IP" \
+                    "sudo tee /etc/pggql-sim/geo-switch.tmp >/dev/null &&
+                     sudo mv /etc/pggql-sim/geo-switch.tmp /etc/pggql-sim/geo-switch.json" || return 1
             fi
             local new_lines
             new_lines="$(printf '%s\n' "$status_out" | sed -n 's/^__ORCH_META__ lines=\([0-9]*\).*/\1/p' | tail -n 1)"
@@ -373,7 +390,7 @@ run_remote_resilient() {
                 inactive=0
             fi
         fi
-        sleep 15
+        if [ "$WAVE" = drill-geo ]; then sleep 5; else sleep 15; fi
     done
 }
 

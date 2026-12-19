@@ -865,3 +865,62 @@ func TestHTTPThrottleTrace(t *testing.T) {
 		t.Fatalf("wrong trace %s", trace)
 	}
 }
+
+func TestPageTimeoutDoesNotCancelJob(t *testing.T) {
+	for _, kind := range []string{"headers", "body", "job"} {
+		t.Run(kind, func(t *testing.T) {
+			log := filepath.Join(t.TempDir(), "trace")
+			t.Setenv("PGGQL_COSMOS_RETRY_LOG", log)
+			var n atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Header.Get("x-ms-continuation") != "original" {
+					t.Error("changed cursor")
+				}
+				if n.Add(1) == 1 {
+					if kind == "body" {
+						w.Header().Set("Content-Length", "999")
+						w.Header().Set("x-ms-continuation", "partial")
+						w.Write([]byte("truncated"))
+						w.(http.Flusher).Flush()
+					}
+					<-req.Context().Done()
+					return
+				}
+				w.Write([]byte("page"))
+			}))
+			defer srv.Close()
+			client := srv.Client()
+			deadline := 5 * time.Second
+			client.Timeout = 150 * time.Millisecond
+			if kind == "job" {
+				deadline, client.Timeout = client.Timeout, deadline
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), deadline)
+			defer cancel()
+			r := &Reader{rawHTTPClient: client, key: "dGVzdA=="}
+			body, _, err := r.doCosmosREST(ctx, "GET", "docs", "container", srv.URL, nil, func(h http.Header) { h.Set("x-ms-continuation", "original") })
+			if kind == "job" {
+				if ctx.Err() != context.DeadlineExceeded || err == nil || n.Load() != 1 {
+					t.Fatalf("retry past job deadline: calls=%d err=%v", n.Load(), err)
+				}
+			} else if err != nil || n.Load() != 2 || string(body) != "page" {
+				t.Fatalf("failed to retry page: calls=%d body=%q err=%v", n.Load(), body, err)
+			} else {
+				var first, last struct {
+					Timeout                bool
+					Peer, Request, Failure string
+					StartedNs, ObservedNs  int64
+				}
+				trace, err := os.ReadFile(log)
+				d := json.NewDecoder(strings.NewReader(string(trace)))
+				if err != nil || d.Decode(&first) != nil || d.Decode(&last) != nil ||
+					!first.Timeout || last.Timeout || first.StartedNs >= first.ObservedNs ||
+					first.ObservedNs >= last.StartedNs || first.Request != last.Request ||
+					len(first.Peer) != 64 || first.Peer != last.Peer || strings.Contains(string(trace), "127.0.0.1") ||
+					(kind == "body") != (first.Failure == "body") {
+					t.Fatalf("invalid timeout observations: %s", trace)
+				}
+			}
+		})
+	}
+}

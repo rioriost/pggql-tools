@@ -20,6 +20,7 @@ param location string = resourceGroup().location
   'drill-a'
   'drill-c'
   'drill-live'
+  'drill-geo'
 ])
 @description('Production simulation wave identifier.')
 param wave string = 'wave1'
@@ -89,7 +90,7 @@ var resourceTags = {
   autoDelete: 'true'
 }
 
-var useBastion = wave == 'drill-a' || wave == 'drill-c' || wave == 'drill-live'
+var useBastion = wave == 'drill-a' || wave == 'drill-c' || wave == 'drill-live' || wave == 'drill-geo'
 var bastionSubnet = '10.42.2.0/26'
 var vnetName = 'vnet-${podName}-${wave}'
 var subnetName = 'snet-${podName}'
@@ -272,6 +273,7 @@ module cosmosSource 'cosmos-source.bicep' = if (deployCosmos) {
   params: {
     accountName: cosmosAccountName
     location: location
+    geoDrill: wave == 'drill-geo'
     capacityMode: cosmosCapacityMode
     maxAutoscaleThroughput: cosmosMaxAutoscaleThroughput
     databaseName: 'sim_cosmos_db'
@@ -302,6 +304,7 @@ module cosmosSourcePerimeter 'cosmos-source.bicep' = if (deployCosmos) {
   params: {
     accountName: cosmosAccountName
     location: location
+    geoDrill: wave == 'drill-geo'
     capacityMode: cosmosCapacityMode
     maxAutoscaleThroughput: cosmosMaxAutoscaleThroughput
     databaseName: 'sim_cosmos_db'

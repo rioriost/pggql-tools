@@ -35,14 +35,14 @@ def authorize(dep, vm, role, event, run, source, target, job):
               and dep["resourceGroup"] == f"rg-pggql-{run}-{pod}")) and source in SOURCES[pod] and target in ("pg18", "pg19"),
             "outside recovery matrix")
     scale, = WAVES[wave]
-    if wave == "drill-live":
-        from evidence import LIVE_SCENARIOS
-        require(role == "sourceVm" and event in LIVE_SCENARIOS, "invalid live drill")
+    from evidence import COSMOS_DRILLS
+    if wave in COSMOS_DRILLS:
+        require(role == "sourceVm" and event in COSMOS_DRILLS[wave], "invalid live drill")
         scenario = event
     else:
         scenario = scenarios(scale, source, target, wave)
     name = route(pod, scale, source, target, scenario)
-    require((wave == "drill-live" or event in ("F2", "F3", "F4")) and event in scenario.split("+") and
+    require((wave in COSMOS_DRILLS or event in ("F2", "F3", "F4")) and event in scenario.split("+") and
             identity(run, wave, name)[0] == job, "wrong fault or job")
     require(role == "sourceVm" or (role == "targetPg19Vm" and event == "F3"), "wrong VM role")
     tags = {item["name"]: item["value"] for item in vm["tagsList"]}

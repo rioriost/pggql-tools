@@ -62,6 +62,11 @@ def nft(*args, **kwargs):
 
 class NetworkCut:
     """Only the child has the temporary socket GID. The kernel timeout survives a controller crash."""
+    duration = CUT_SECONDS
+    ttl = 20
+    verdict = "reject with tcp reset"
+    destination = ""
+
     def __init__(self, job, progress):
         self.progress = progress
         self.table = "pggql_" + job.replace("-", "")
@@ -82,19 +87,19 @@ class NetworkCut:
         if committed <= 0:
             return
         self.committed = committed
-        # Atomic transaction. A timed set makes the rule inert after 20 s even
+        # Atomic transaction. A timed set makes the rule inert even
         # if the entire service is killed before its finally block runs.
         # A socket may fail before the nft process returns. Bound both
         # transitions and only count errors in the confirmed interval.
         self.install_requested = time.time_ns()
         nft("-f", "-", input=f"""create table inet {self.table}
 add set inet {self.table} ports {{ type inet_service; flags timeout; }}
-add element inet {self.table} ports {{ 443 timeout 20s }}
+add element inet {self.table} ports {{ 443 timeout {self.ttl}s }}
 add chain inet {self.table} outbound {{ type filter hook output priority 0; policy accept; }}
-add rule inet {self.table} outbound meta skgid {self.gid} tcp dport @ports counter reject with tcp reset
+add rule inet {self.table} outbound meta skgid {self.gid} tcp dport @ports {self.destination}counter {self.verdict}
 """)
         self.start = time.time_ns()
-        self.deadline = time.monotonic() + CUT_SECONDS
+        self.deadline = time.monotonic() + self.duration
 
     def restore(self):
         if self.start is None or self.end is not None:
@@ -114,15 +119,19 @@ def exercise(directory, rec, progress):
     from azure_fault import authorize, metadata
     dep = read(SITE/"deployment.json")
     scenario, source = rec["scenario"], rec["source"]
-    require(dep["cosmos"]["observedMaxRU"][dep["cosmos"][CONTAINERS[source]]] == SEED_CAP
-            and dep["wave"] == "drill-live" and dep["cosmos"]["endpoint"].rstrip("/") ==
+    require(dep["wave"] == rec["wave"] and dep["cosmos"]["observedMaxRU"][dep["cosmos"][CONTAINERS[source]]] == SEED_CAP
+            and dep["cosmos"]["endpoint"].rstrip("/") ==
             os.environ["PGGQL_COSMOS_ENDPOINT"].rstrip("/")
             and dep["cosmos"]["databaseName"] == os.environ["PGGQL_COSMOS_DATABASE"], "wrong Cosmos endpoint")
     proof = dict(jobId=rec["jobId"], source=source, deployment=dep["receiptSHA256"], maxRU=SEED_CAP)
     require(authorize(dep, metadata(), "sourceVm", scenario, rec["runId"], source, rec["target"],
                       rec["jobId"]) == rec["routeId"], "wrong live route")
-    if scenario == "network":
-        cut = NetworkCut(rec["jobId"], progress)
+    if scenario in ("network", "timeout", "region"):
+        if scenario == "network":
+            cut = NetworkCut(rec["jobId"], progress)
+        else:
+            from geo_cosmos import GeoCut
+            cut = GeoCut(directory, rec, progress, dep)
         try:
             yield cut
         finally:
@@ -131,6 +140,8 @@ def exercise(directory, rec, progress):
         proof.update(installRequestedNs=cut.install_requested, startNs=cut.start,
                      removeRequestedNs=cut.remove_requested, endNs=cut.end,
                      committed=cut.committed, packets=cut.packets)
+        if scenario != "network":
+            cut.complete(proof)
     else:
         require(read(SITE/(source+"-cap.json")) ==
                 dict(source=source, deployment=proof["deployment"], maxRU=READ_CAP), "wrong Cosmos cap")
@@ -163,6 +174,8 @@ def verify_live(rec, proof, pages):
             require(not page["failure"] and re.fullmatch("[a-f0-9]{64}", page["activity"])
                     and page["waitNs"] >= page["retryAfterMs"] * 1000000 > 0, "invalid service throttle")
             throttles.append(page)
+        elif rec["scenario"] == "region" and page["status"] in (408, 449, 500, 502, 503, 504):
+            require(not page["failure"] and page["waitNs"] > 0, "invalid service retry")
         elif page["failure"] in ("transport", "body"):
             require(page["waitNs"] > 0 and page["status"] == (0 if page["failure"] == "transport" else 200),
                     "invalid network failure")
@@ -171,7 +184,10 @@ def verify_live(rec, proof, pages):
             require(page["status"] == 200 and not page["failure"] and page["waitNs"] == 0,
                     "unexpected page response")
     require(calls and all(p["waitNs"] == 0 for p in calls.values()), "unrecovered page")
-    if rec["scenario"] == "network":
+    if rec["scenario"] in ("timeout", "region"):
+        from geo_cosmos import verify_geo
+        verify_geo(rec, proof, pages, calls, load)
+    elif rec["scenario"] == "network":
         start, end = proof["startNs"], proof["endNs"]
         # The first Azure trial recorded command completions only.
         install, remove = start, end

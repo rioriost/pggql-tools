@@ -18,7 +18,7 @@ from urllib.parse import urlsplit, unquote, parse_qsl
 import activity
 from azure_metrics import disk_sample
 from target_stats import snapshot
-from evidence import (LIVE_SCENARIOS, RECOVERY, ROOTS, WAVES, SOURCES, checksum, file_sha, identity, read, require, route,
+from evidence import (COSMOS_DRILLS, GEO_SCENARIOS, LIVE_SCENARIOS, RECOVERY, ROOTS, WAVES, SOURCES, checksum, file_sha, identity, read, require, route,
                       save, scenarios, sha, threshold_rows, validate)
 
 
@@ -256,8 +256,9 @@ def recover_stage(d, rec, key):
 def execute(a, tmp):
     run, wave = os.environ["PRODSIM_RUN_ID"], a.wave
     fault = scenarios(a.scale, a.source, a.target, wave) if a.scenario == "auto" else a.scenario
-    live = wave == "drill-live"
-    require(live == (fault in LIVE_SCENARIOS), "live scenarios require the dedicated wave")
+    live = wave in COSMOS_DRILLS
+    require((fault in COSMOS_DRILLS[wave]) if live else fault not in LIVE_SCENARIOS + GEO_SCENARIOS,
+            "live scenarios require the dedicated wave")
     name = route(a.pod, a.scale, a.source, a.target, fault)
     job, graph = identity(run, wave, name)
     folder = Path(os.environ["RESULTS_ROOT"]) / "runs" / run / wave
@@ -348,6 +349,9 @@ def execute(a, tmp):
         rec["planHash"] = read(plan)["planHash"]
         if Path(env.get("PRODSIM_FAULT_DRIVER", "")).name == "azure_fault.py":
             rec["faultDriver"] = "azure-v1"
+        if fault == "region":
+            from geo_cosmos import verify_replica
+            verify_replica(cli, cfg, d, env, rec)
         if fault and not live and fault != "429":
             for i, event in enumerate(fault.split("+")):
                 op = "resume" if i else "load"
@@ -401,7 +405,7 @@ def main():
     p.add_argument("--parallel-targets", action="store_true", help="Mark a concurrent diagnostic pair")
     p.add_argument("--fixture", type=Path, required=True)
     p.add_argument("--batch", type=int, default=5000)
-    p.add_argument("--scenario", default="", choices=("", "auto", "F1", "F2", "F3", "F4", "F1+F2", "F3+F4", "429", *LIVE_SCENARIOS))
+    p.add_argument("--scenario", default="", choices=("", "auto", "F1", "F2", "F3", "F4", "F1+F2", "F3+F4", "429", *LIVE_SCENARIOS, *GEO_SCENARIOS))
     p.add_argument("--continue-reboot", action="store_true")
     p.add_argument("--output", type=Path)
     a = p.parse_args()

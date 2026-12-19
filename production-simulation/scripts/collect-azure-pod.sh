@@ -22,8 +22,8 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 pod_default_sources "$pod" >/dev/null
-[[ "$wave" =~ ^(wave[1-4]|drill|drill-[ac]|drill-live)$ ]] || die "Invalid wave"
-if [[ ( "$wave" = drill-[ac] || "$wave" = drill-live ) && -z "$port" ]]; then
+[[ "$wave" =~ ^(wave[1-4]|drill|drill-[ac]|drill-live|drill-geo)$ ]] || die "Invalid wave"
+if [[ ( "$wave" = drill-[ac] || "$wave" = drill-live || "$wave" = drill-geo ) && -z "$port" ]]; then
     die "This drill requires the Bastion tunnel to the source VM (--bastion-port)"
 fi
 folder="$RUN_ROOT/$wave"

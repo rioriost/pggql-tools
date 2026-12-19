@@ -4,6 +4,9 @@ param accountName string
 @description('Azure region for the Cosmos DB account.')
 param location string
 
+@description('Provision the disposable West US 3 replica for the regional drill.')
+param geoDrill bool = false
+
 @allowed([
   'Serverless'
   'Provisioned'
@@ -78,13 +81,19 @@ resource cosmosAccount 'Microsoft.DocumentDB/databaseAccounts@2025-04-15' = {
     enableAutomaticFailover: false
     enableMultipleWriteLocations: false
     enableFreeTier: false
-    locations: [
+    locations: concat([
       {
         locationName: location
         failoverPriority: 0
         isZoneRedundant: false
       }
-    ]
+    ], geoDrill ? [
+      {
+        locationName: 'westus3'
+        failoverPriority: 1
+        isZoneRedundant: false
+      }
+    ] : [])
   }
 }
 

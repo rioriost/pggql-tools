@@ -23,8 +23,10 @@ SOURCES = {"pod-a": ("csv", "neo4j44", "neo4j526"), "pod-b": ("postgres", "age")
 SCALES = {"wave0": ("tiny",), "wave1": ("tiny", "p0"), "wave2": ("p1",),
           "wave3": ("p2",), "wave4": ("p3",)}
 
-DRILLS = {"drill": "pod-b", "drill-a": "pod-a", "drill-c": "pod-c", "drill-live": "pod-c"}
+DRILLS = {"drill": "pod-b", "drill-a": "pod-a", "drill-c": "pod-c", "drill-live": "pod-c", "drill-geo": "pod-c"}
 LIVE_SCENARIOS = ("network", "live429")
+GEO_SCENARIOS = ("timeout", "region")
+COSMOS_DRILLS = {"drill-live": LIVE_SCENARIOS, "drill-geo": GEO_SCENARIOS}
 RECOVERY = ("wave3", "wave4", *DRILLS)
 WAVES = {**SCALES, **dict.fromkeys(DRILLS, ("p0",))}
 
@@ -46,7 +48,7 @@ def threshold_rows(total, event):
 
 
 def scenarios(scale, source, target, wave=None):
-    require(wave != "drill-live", "live drills require an explicit scenario")
+    require(wave not in COSMOS_DRILLS, "live drills require an explicit scenario")
     if wave in DRILLS:
         require(scale == "p0" and source in SOURCES[DRILLS[wave]], "invalid drill scope")
         scale = "p3"
@@ -65,8 +67,8 @@ def matrix(wave):
         for pod, sources in pods.items():
             for source in sources:
                 for target in ("pg18", "pg19"):
-                    if wave == "drill-live":
-                        for scenario in LIVE_SCENARIOS:
+                    if wave in COSMOS_DRILLS:
+                        for scenario in COSMOS_DRILLS[wave]:
                             yield route(pod, scale, source, target, scenario)
                         continue
                     yield route(pod, scale, source, target, "")
@@ -198,11 +200,13 @@ def validate(directory, run, wave, rec):
     manifest = report("manifest")
     require((manifest["seed"], manifest["shards"], manifest["rootSha256"]) ==
             (20260829, spec["shards"], spec["fixture"]), "input manifest")
-    live = wave == "drill-live"
-    require(live == (fault in LIVE_SCENARIOS), "wrong wave for live fault")
+    live = wave in COSMOS_DRILLS
+    require((fault in COSMOS_DRILLS[wave]) if live else fault not in LIVE_SCENARIOS + GEO_SCENARIOS,
+            "wrong wave for live fault")
     if live:
         from live_cosmos import verify_live
-        require(name in matrix(wave) and rec["format"] == 4 and rec["targetExecution"] == "solo"
+        expected_execution = "parallel" if fault == "region" else "solo"
+        require(name in matrix(wave) and rec["format"] == 4 and rec["targetExecution"] == expected_execution
                 and "429.jsonl" not in files and "injections" not in rec, "unexpected live scenario")
         verify_live(rec, report("live"), [json.loads(line) for line in artifact("pages.jsonl").splitlines()])
     events = [] if live or fault in ("", "429") else fault.split("+")
@@ -445,7 +449,7 @@ def collect(folder, wave, run, clean_only=False):
         require(rec.pop("receiptSHA256") == checksum(rec), "receipt checksum " + name)
         require(rec["routeId"] == name, "wrong filename")
         rows.append(validate(folder / name, run, wave, rec))
-        if wave == "drill-live":
+        if wave in COSMOS_DRILLS:
             require(read(folder/name/"live.json")["deployment"] == checksum(dep), "wrong Cosmos deployment")
         if rec.get("faultDriver") == "azure-v1" and rec["scenario"].endswith("F4"):
             require(read(folder/name/"F4-request.json")["vmId"] == loaders[rec["pod"]], "wrong reboot VM")
@@ -459,6 +463,9 @@ def collect(folder, wave, run, clean_only=False):
         for key in ("afterBoot", "invocation"):
             require(len({r[key] for r in resumes}) == len(resumes), "duplicate reboot evidence")
     classify_execution(rows)
+    if wave == "drill-geo":
+        from geo_cosmos import verify_transition
+        verify_transition(folder, rows)
     if wave == "drill-live":
         require(all(row["targetExecution"] == "solo" for row in rows), "overlapping live trials")
     return rows
@@ -595,7 +602,7 @@ def main():
     runs = [args.run_id] + args.compare_run
     require(len(set(runs)) == len(runs), "duplicate trial")
     require(not args.clean_only or args.wave not in DRILLS, "a drill must include all faults")
-    require(not args.performance or args.wave != "drill-live", "live faults are not performance trials")
+    require(not args.performance or args.wave not in COSMOS_DRILLS, "live faults are not performance trials")
     trials = []
     for i, run in enumerate(runs):
         identity(run, args.wave, "")

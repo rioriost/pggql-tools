@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -768,12 +769,20 @@ func uniqueUnitContainers(units ...[]cosmosScanUnit) []string {
 	return out
 }
 
+// The HTTP client has a per-request deadline. Its timeout can wrap
+// context.DeadlineExceeded even while the job is healthy. Every retry loop
+// separately checks the caller's context before sleeping or retrying.
+func requestTimedOut(err error) bool {
+	var timeout net.Error
+	return errors.As(err, &timeout) && timeout.Timeout()
+}
+
 func cosmosRetryDelay(err error, attempt int) (time.Duration, bool) {
-	if err == nil || simfault.IsReaderOffline(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if err == nil || simfault.IsReaderOffline(err) || errors.Is(err, context.Canceled) {
 		return 0, false
 	}
 	var retryAfter time.Duration
-	retryable := false
+	retryable := requestTimedOut(err)
 	var respErr *azcore.ResponseError
 	if errors.As(err, &respErr) && respErr != nil {
 		switch respErr.StatusCode {
@@ -2054,7 +2063,7 @@ func (r *Reader) cosmosRESTAuthHeader(ctx context.Context, verb, resourceType, r
 }
 
 func cosmosRESTRetryDelay(statusCode int, hdr http.Header, reqErr error, attempt int) (time.Duration, bool) {
-	if simfault.IsReaderOffline(reqErr) || errors.Is(reqErr, context.Canceled) || errors.Is(reqErr, context.DeadlineExceeded) {
+	if simfault.IsReaderOffline(reqErr) || errors.Is(reqErr, context.Canceled) {
 		return 0, false
 	}
 	var retryAfter time.Duration
@@ -2164,6 +2173,7 @@ func (r *Reader) doCosmosREST(
 			h.Set("x-ms-retry-after-ms", "10")
 			resp = &http.Response{StatusCode: http.StatusTooManyRequests, Header: h, Body: http.NoBody}
 		} else {
+			req = trace.start(req)
 			resp, reqErr = r.rawHTTPClient.Do(req)
 		}
 		var respBody []byte
