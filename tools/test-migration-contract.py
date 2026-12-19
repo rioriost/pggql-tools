@@ -1,4 +1,5 @@
 """Black-box regression tests. Only run against disposable pggql containers."""
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -51,31 +52,41 @@ def plan(name, source, size=1):
     return ["-p", graph + ".json"]
 
 
-def interrupted(op, args, statement, blocked, other):
+@contextmanager
+def held_lock(statement):
     lock = subprocess.Popen(["psql", "-d", dsn, "-XAtq", "-v", "ON_ERROR_STOP=1"],
                             text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    proc = None
     try:
-        lock.stdin.write(f"BEGIN; {statement}; SELECT 'locked';\n")
+        lock.stdin.write(f"BEGIN; SET LOCAL lock_timeout = '15s'; {statement}; SELECT 'locked';\n")
         lock.stdin.flush()
-        while lock.stdout.readline().strip() != "locked":
-            assert lock.poll() is None
-        proc = subprocess.Popen([binary, op, *args], stdout=subprocess.DEVNULL)
-        for _ in range(400):
-            if int(sql("select count(*) from pg_stat_activity where wait_event_type='Lock' "
-                       f"and query like '%{blocked}%'")):
+        for line in lock.stdout:
+            if line.strip() == "locked":
                 break
-            assert proc.poll() is None
-            time.sleep(.01)
         else:
-            raise AssertionError("never reached " + blocked)
-        other()
+            raise AssertionError("could not acquire test lock")
+        yield
     finally:
-        if proc and proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=5)
         lock.stdin.close()
         lock.wait(timeout=10)
+
+
+def interrupted(op, args, statement, blocked, other):
+    with held_lock(statement):
+        proc = subprocess.Popen([binary, op, *args], stdout=subprocess.DEVNULL)
+        try:
+            for _ in range(400):
+                if int(sql("select count(*) from pg_stat_activity where wait_event_type='Lock' "
+                           f"and query like '%{blocked}%'")):
+                    break
+                assert proc.poll() is None
+                time.sleep(.01)
+            else:
+                raise AssertionError("never reached " + blocked)
+            other()
+        finally:
+            if proc and proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
 
 
 def test_contract():
@@ -153,35 +164,34 @@ def test_contract():
     nodes.write_text(initial + "".join(f"{i},P{i}\n" for i in range(3, 603)))
     p = plan("crash", csv)
     graph = prefix + "_crash"
-    lock = subprocess.Popen(["psql", "-d", dsn,"-XAt", "-v", "ON_ERROR_STOP=1"], text=True,
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    child = subprocess.Popen([binary, "load", *p], stdout=subprocess.DEVNULL)
+    # Stop the first node write until the private schema exists and the
+    # adjacency barrier is installed. Polling STAGE_NODES alone can miss
+    # the entire phase on a fast server or with slow client startup.
+    child = None
+    barrier = ExitStack()
     try:
-        for _ in range(300):
-            shadow = sql("select storage_schema from pgt_meta.migration_job "
-                         f"where target_graph='{graph}' and state='STAGE_NODES'")
-            if shadow:
-                break
-            time.sleep(.01)
-        assert shadow
-        lock.stdin.write(f"BEGIN; LOCK TABLE {shadow}._graph IN SHARE MODE; SELECT 'ready';\n")
-        lock.stdin.flush()
-        assert [lock.stdout.readline().strip() for _ in range(3)][-1] == "ready"
-        for _ in range(500):
-            if sql(f"""select count(*) from pg_stat_activity where wait_event_type='Lock'
-                       and query like '%{shadow}%generation = generation + 1%'""") == "1":
-                break
-            assert child.poll() is None
-            time.sleep(.01)
-        else:
-            raise AssertionError("did not reach adjacency rebuild")
+        with held_lock("LOCK TABLE pgt_meta.id_map IN SHARE MODE"):
+            child = subprocess.Popen([binary, "load", *p], stdout=subprocess.DEVNULL)
+            deadline = time.monotonic() + 45
+            while True:
+                shadow = sql("select storage_schema from pgt_meta.migration_job "
+                             f"where target_graph='{graph}'")
+                if shadow:
+                    break
+                assert child.poll() is None and time.monotonic() < deadline, "job was not created"
+                time.sleep(.05)
+            barrier.enter_context(held_lock(f"LOCK TABLE {shadow}._graph IN SHARE MODE"))
+        deadline = time.monotonic() + 60
+        while sql(f"""select count(*) from pg_stat_activity where wait_event_type='Lock'
+                      and query like '%{shadow}%generation = generation + 1%'""") != "1":
+            assert child.poll() is None and time.monotonic() < deadline, "did not reach adjacency rebuild"
+            time.sleep(.05)
         run("resume", *p, code=3)
     finally:
-        if child.poll() is None:
+        if child is not None and child.poll() is None:
             child.kill()
-        child.wait()
-        lock.stdin.close()
-        lock.wait(timeout=10)
+            child.wait(timeout=10)
+        barrier.close()
     assert run("status", *p)["state"] == "STAGE_EDGES"
     for state in ("VERIFIED", "PUBLISHED"):
         try:

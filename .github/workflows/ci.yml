@@ -64,7 +64,7 @@ jobs:
       - name: Prepare missing and duplicate Neo4j seek keys
         run: |
           docker run -d --name test-keys -p 127.0.0.1:57687:7687 -e NEO4J_AUTH=neo4j/fixture-only neo4j:5.26.33-community
-          for attempt in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if docker exec test-keys cypher-shell -u neo4j -p fixture-only 'RETURN 1' >/dev/null 2>&1; then break; fi
             sleep 2
           done
@@ -108,6 +108,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Check release version and tag policy
+        run: python3 -m unittest discover -s packaging
 
       - name: Build production Dockerfile
         run: |

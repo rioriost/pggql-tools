@@ -15,7 +15,9 @@ OUT_DIR="${2:-.}"
 ARCH_LIST="${3:-}"
 
 CLEAN_VERSION=$(printf '%s' "$RAW_VERSION" | sed 's/^pggql-tools-//; s/^v//')
-DEB_VERSION=$(printf '%s' "$CLEAN_VERSION" | sed 's/-rc/~rc/; s/-alpha/~alpha/; s/-beta/~beta/')
+# Debian orders '~' before the corresponding stable version. Convert only
+# the separator, leaving any hyphens within the pre-release identifier intact.
+DEB_VERSION=$(printf '%s' "$CLEAN_VERSION" | sed 's/-/~/')
 VCS_REF="${VCS_REF:-$(git rev-parse --short HEAD 2>/dev/null || printf 'unknown')}"
 BUILD_DATE="${BUILD_DATE:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}"
 

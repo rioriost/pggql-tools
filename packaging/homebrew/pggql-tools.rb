@@ -7,7 +7,9 @@
 class PggqlTools < Formula
   desc "Offline, batch-first, resumable graph migration and verification CLI for PostgreSQL pggql"
   homepage "https://github.com/rioriost/pggql-tools"
-  url "https://github.com/rioriost/pggql-tools/archive/refs/tags/v1.0.0.tar.gz"
+  url "https://github.com/rioriost/pggql-tools.git",
+      tag:      "v1.0.0",
+      revision: "64d9a710fd0e6277b228dcbd3a7c19e6891c4048"
   version "1.0.0"
   license "MIT"
   head "https://github.com/rioriost/pggql-tools.git", branch: "main"

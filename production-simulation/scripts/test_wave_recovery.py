@@ -320,11 +320,13 @@ ssh() {
     echo "$line"
 }
 """
+        # Each poll forks several tools. Keep the exact poll limit below and allow
+        # for slow process startup on a busy host. The real sleeps are stubbed.
         for events, status in [(["EXITED_NO_RC", "RUNNING", "RC__ 0"], 0),
                                (["EXITED_NO_RC", "RC__ 1"], 1), (["EXITED_NO_RC"] * 20, 1)]:
             lines = "".join("__ORCH_" + e + ("" if " " in e else "__") + "\n" for e in events)
             result = subprocess.run(["bash", "-c", stub + loop + 'run_remote_resilient clean-matrix ""'],
-                                    input=lines, capture_output=True, text=True, timeout=5)
+                                    input=lines, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, status, result.stderr)
 
 

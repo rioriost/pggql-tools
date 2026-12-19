@@ -2,12 +2,6 @@
 name: Docker Hub & GHCR Publish
 
 on:
-  push:
-    branches:
-      - main
-    tags:
-      - "v*"
-      - "pggql-tools-*"
   release:
     types: [published]
   workflow_call:
@@ -48,21 +42,26 @@ jobs:
     name: Validate & Smoke-Test Runtime Image
     if: ${{ inputs.overview_only != true }}
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      image_tags: ${{ steps.meta.outputs.image_tags }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate release version and existing tags
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          PUBLISH: "true"
+        run: python3 packaging/release.py
 
       - name: Build runtime image for smoke check
         env:
-          INPUT_VERSION: ${{ inputs.version }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          VERSION="${INPUT_VERSION#v}"
-          if [ -z "$VERSION" ]; then
-            VERSION=$(awk -F'[][]' '/^## \[[0-9]/ {print $2; exit}' CHANGELOG.md)
-          fi
-          if [ -z "$VERSION" ]; then
-            VERSION="1.0.0"
-          fi
           docker build \
             --build-arg PGGQL_TOOLS_VERSION="${VERSION}" \
             --build-arg VCS_REF="${{ github.sha }}" \
@@ -86,45 +85,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Resolve version and image tags
+      - name: Resolve registry tags
+        if: ${{ inputs.overview_only != true }}
         id: meta
         env:
-          INPUT_VERSION: ${{ inputs.version }}
+          IMAGE_TAGS: ${{ needs.validate.outputs.image_tags }}
+          OWNER: ${{ github.repository_owner }}
         run: |
-          RAW_REF="${INPUT_VERSION:-${GITHUB_REF_NAME:-}}"
-          case "$RAW_REF" in
-            pggql-tools-*)
-              VERSION="${RAW_REF#pggql-tools-}"
-              ;;
-            v[0-9]*)
-              VERSION="${RAW_REF#v}"
-              ;;
-            [0-9]*)
-              VERSION="${RAW_REF}"
-              ;;
-            *)
-              VERSION=$(awk -F'[][]' '/^## \[[0-9]/ {print $2; exit}' CHANGELOG.md)
-              ;;
-          esac
-          if [ -z "$VERSION" ]; then
-            VERSION="1.0.0"
-          fi
-          OWNER_LC=$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          DH_USER="${DOCKERHUB_USER}"
-          BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-
-          GHCR_TAGS="ghcr.io/${OWNER_LC}/pggql-tools:latest,ghcr.io/${OWNER_LC}/pggql-tools:${VERSION},ghcr.io/${OWNER_LC}/pggql-tools:v${VERSION}"
-          DH_TAGS="docker.io/${DH_USER}/pggql-tools:latest,docker.io/${DH_USER}/pggql-tools:${VERSION},docker.io/${DH_USER}/pggql-tools:v${VERSION}"
-
-          if [ "${HAS_DOCKERHUB_TOKEN}" = "true" ]; then
-            ALL_TAGS="${GHCR_TAGS},${DH_TAGS}"
-          else
-            ALL_TAGS="${GHCR_TAGS}"
-          fi
-
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
-          echo "tags=${ALL_TAGS}" >> "$GITHUB_OUTPUT"
+          read -ra tags <<< "$IMAGE_TAGS"
+          {
+            echo "build_date=$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+            echo "tags<<EOF"
+            for tag in "${tags[@]}"; do
+              echo "ghcr.io/${OWNER,,}/pggql-tools:${tag}"
+              if [ "${HAS_DOCKERHUB_TOKEN}" = "true" ]; then
+                echo "docker.io/${DOCKERHUB_USER}/pggql-tools:${tag}"
+              fi
+            done
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU for Multi-Arch Builds
         if: ${{ inputs.overview_only != true }}
@@ -159,7 +138,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           build-args: |
-            PGGQL_TOOLS_VERSION=${{ steps.meta.outputs.version }}
+            PGGQL_TOOLS_VERSION=${{ needs.validate.outputs.version }}
             VCS_REF=${{ github.sha }}
             BUILD_DATE=${{ steps.meta.outputs.build_date }}
           cache-from: type=gha,scope=pggql-tools-runtime

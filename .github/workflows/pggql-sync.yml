@@ -59,20 +59,20 @@ jobs:
           FORCE_RELEASE: ${{ inputs.force_release }}
         run: |
           OVERRIDE="${INPUT_VERSION:-${DISPATCH_VERSION:-}}"
-          FLAGS=""
+          FLAGS=()
           if [ "$EVENT_NAME" = "repository_dispatch" ]; then
-            FLAGS="--force-test"
+            FLAGS+=(--force-test)
           elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             if [ "$FORCE_TEST" = "true" ]; then
-              FLAGS="$FLAGS --force-test"
+              FLAGS+=(--force-test)
             fi
             if [ "$FORCE_RELEASE" = "true" ]; then
-              FLAGS="$FLAGS --force-release"
+              FLAGS+=(--force-release)
             fi
           fi
           python3 tools/resolve-pggql-release.py \
             --pggql-version "$OVERRIDE" \
-            $FLAGS \
+            "${FLAGS[@]}" \
             --github-output "$GITHUB_OUTPUT"
 
   test-pggql-compat:
@@ -85,6 +85,10 @@ jobs:
       matrix: ${{ fromJson(needs.resolve.outputs.matrix) }}
     env:
       GOTOOLCHAIN: auto
+      PG_MAJOR: ${{ matrix.pg_major }}
+      PGGQL_IMAGE: ${{ matrix.pggql_image }}
+      PGGQL_TAG: ${{ matrix.pggql_tag }}
+      PGGQL_VERSION: ${{ matrix.pggql_version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -102,22 +106,22 @@ jobs:
 
       - name: Prepare rioriost/pggql runtime image (PG ${{ matrix.pg_major }})
         run: |
-          if docker pull "${{ matrix.pggql_image }}"; then
-            echo "Pulled prebuilt image ${{ matrix.pggql_image }} from Docker Hub"
+          if docker pull "${PGGQL_IMAGE}"; then
+            echo "Pulled prebuilt image ${PGGQL_IMAGE} from Docker Hub"
           else
-            echo "Image ${{ matrix.pggql_image }} not yet on Docker Hub; building from rioriost/pggql (${{ matrix.pggql_tag }})"
-            git clone --depth 1 --branch "${{ matrix.pggql_tag }}" https://github.com/rioriost/pggql.git /tmp/pggql-src
+            echo "Image ${PGGQL_IMAGE} not yet on Docker Hub; building from rioriost/pggql (${PGGQL_TAG})"
+            git clone --depth 1 --branch "${PGGQL_TAG}" https://github.com/rioriost/pggql.git /tmp/pggql-src
             docker build \
-              --build-arg PG_IMAGE="docker.io/library/postgres:${{ matrix.pg_major }}-bookworm" \
-              --build-arg PGGQL_VERSION="${{ matrix.pggql_version }}" \
+              --build-arg PG_IMAGE="docker.io/library/postgres:${PG_MAJOR}-bookworm" \
+              --build-arg PGGQL_VERSION="${PGGQL_VERSION}" \
               -f /tmp/pggql-src/Dockerfile \
-              -t "${{ matrix.pggql_image }}" \
+              -t "${PGGQL_IMAGE}" \
               /tmp/pggql-src
           fi
 
       - name: Run Live E2E Migration & GQL Verification Suite (PG ${{ matrix.pg_major }})
         run: |
-          CONTAINER=docker sh tools/test-pggql-compat.sh "${{ matrix.pggql_image }}"
+          CONTAINER=docker sh tools/test-pggql-compat.sh "${PGGQL_IMAGE}"
 
   release-pggql-tools:
     name: Release & Publish pggql-tools ${{ needs.resolve.outputs.pggql_version }}

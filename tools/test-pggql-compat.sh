@@ -11,31 +11,33 @@ set -eu
 PGGQL_IMAGE="${1:-docker.io/rioriost/pggql:pg18}"
 PG_PORT="${2:-55432}"
 CONTAINER_CLI="${CONTAINER:-docker}"
-CONTAINER_NAME="pggql-compat-test-${PG_PORT}"
-BIN_PATH="${PGGQL_TOOLS_BIN:-./bin/pggql-tools}"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pggql-compat.XXXXXX")"
+CONTAINER_NAME="pggql-compat-${PG_PORT}-${WORK_DIR##*.}"
+started=false
+cleanup() {
+    if [ "$started" = true ]; then
+        "$CONTAINER_CLI" rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+    fi
+    rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
-if [ ! -x "$BIN_PATH" ]; then
-    echo "==> Building pggql-tools binary at ${BIN_PATH}"
-    mkdir -p "$(dirname "$BIN_PATH")"
+BIN_PATH="${PGGQL_TOOLS_BIN:-$WORK_DIR/pggql-tools}"
+if [ -z "${PGGQL_TOOLS_BIN:-}" ]; then
+    echo "==> Building pggql-tools from the current checkout"
     CGO_ENABLED=0 go build -trimpath -o "$BIN_PATH" ./cmd/pggql-tools
 fi
 
-WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pggql-compat.XXXXXX")"
-cleanup() {
-    "$CONTAINER_CLI" rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
-    rm -rf "$WORK_DIR"
-}
-trap cleanup EXIT INT TERM
-
-echo "==> Starting pggql container (${PGGQL_IMAGE}) on port ${PG_PORT}"
-"$CONTAINER_CLI" rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+echo "==> Starting pggql container (${PGGQL_IMAGE}) on loopback port ${PG_PORT}"
 "$CONTAINER_CLI" run -d \
     --name "$CONTAINER_NAME" \
     -e POSTGRES_USER=postgres \
     -e POSTGRES_PASSWORD=postgres \
     -e POSTGRES_DB=postgres \
-    -p "${PG_PORT}:5432" \
-    "$PGGQL_IMAGE" >/dev/null
+    -p "127.0.0.1:${PG_PORT}:5432" \
+    "$PGGQL_IMAGE" postgres -c wal_compression=zstd >/dev/null
+started=true
 
 echo "==> Waiting for PostgreSQL + pggql readiness"
 ready=0
@@ -137,7 +139,14 @@ limits:
   batchRows: 2
 EOF
 
+# Local password-only fixtures should not contact the host Kerberos realm.
+export PGGSSENCMODE=disable
 export PGGQL_TARGET_DSN="postgres://postgres:postgres@127.0.0.1:${PG_PORT}/postgres?sslmode=disable"
+
+if [ "${PGGQL_CONTRACT_TESTS:-0}" = 1 ]; then
+    # Run the transaction-scoped upgrade and tampering checks before load creates the ledger.
+    PGGQL_TEST_LEDGER_DSN="$PGGQL_TARGET_DSN" go test -race -count=1 ./internal/ledger
+fi
 
 echo "==> 1. Running pggql-tools plan"
 "$BIN_PATH" plan --config "${WORK_DIR}/job.yaml" --out "${WORK_DIR}/plan.json"

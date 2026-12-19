@@ -149,7 +149,7 @@ ssh() {
 }
 """
         result = subprocess.run(["bash", "-c", stub + loop + "\nrun_remote_resilient test script"],
-                                text=True, timeout=5, capture_output=True, check=True)
+                                text=True, timeout=60, capture_output=True, check=True)
         self.assertIn("cap -q user@loader", result.stdout)
         self.assertIn("/etc/pggql-sim/gremlin-cap.json", result.stdout)
         self.assertNotIn("cosmos-cap.json", result.stdout)

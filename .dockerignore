@@ -13,3 +13,7 @@ dist
 coverage.out
 tmp
 tools/__pycache__
+# Benchmark fixtures, private run receipts, credentials and local build trees.
+production-simulation/results
+**/__pycache__
+.azure

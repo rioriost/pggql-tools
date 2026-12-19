@@ -13,6 +13,12 @@ set -eu
 REPO="${REPO:-rioriost/pggql-tools}"
 VERSION="${VERSION:-1.0.0}"
 CLEAN_VERSION=$(printf '%s' "$VERSION" | sed 's/^pggql-tools-//; s/^v//')
+case "$CLEAN_VERSION" in
+    ''|*[!a-zA-Z0-9.-]*)
+        echo "Error: invalid release version" >&2
+        exit 1
+        ;;
+esac
 TAG_VERSION="v${CLEAN_VERSION}"
 USE_GO_INSTALL="${USE_GO_INSTALL:-0}"
 
@@ -64,9 +70,9 @@ BASE_URL="https://github.com/${REPO}/releases/download/${TAG_VERSION}"
 ARCHIVE_URL="${BASE_URL}/${ARCHIVE}"
 SUMS_URL="${BASE_URL}/SHA256SUMS"
 
-STAGE_DIR="${PWD}/.pggql-tools-install-$$"
-mkdir -p "$STAGE_DIR"
-trap 'rm -rf "$STAGE_DIR"' EXIT INT TERM
+STAGE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pggql-tools.XXXXXXXXXX")
+trap 'rm -rf -- "$STAGE_DIR"' EXIT
+trap 'exit 1' HUP INT TERM
 
 download_file() {
     url=$1
@@ -97,27 +103,46 @@ if ! download_file "$ARCHIVE_URL" "${STAGE_DIR}/${ARCHIVE}"; then
     exit 1
 fi
 
-if download_file "$SUMS_URL" "${STAGE_DIR}/SHA256SUMS" 2>/dev/null; then
-    expected_sum=$(awk -v f="$ARCHIVE" '$2 == f || $2 == ("*" f) {print $1; exit}' "${STAGE_DIR}/SHA256SUMS")
-    if [ -n "$expected_sum" ]; then
-        if command -v sha256sum >/dev/null 2>&1; then
-            actual_sum=$(sha256sum "${STAGE_DIR}/${ARCHIVE}" | awk '{print $1}')
-        elif command -v shasum >/dev/null 2>&1; then
-            actual_sum=$(shasum -a 256 "${STAGE_DIR}/${ARCHIVE}" | awk '{print $1}')
-        else
-            actual_sum="$expected_sum"
-        fi
-        if [ "$actual_sum" != "$expected_sum" ]; then
-            echo "Error: SHA-256 checksum mismatch for ${ARCHIVE}" >&2
-            echo "  expected: ${expected_sum}" >&2
-            echo "  actual:   ${actual_sum}" >&2
-            exit 1
-        fi
-        echo "Verified SHA-256 checksum: ${actual_sum}"
-    fi
+if ! download_file "$SUMS_URL" "${STAGE_DIR}/SHA256SUMS"; then
+    echo "Error: could not download SHA256SUMS" >&2
+    exit 1
+fi
+if ! expected_sum=$(awk -v f="$ARCHIVE" '
+    $2 == f || $2 == ("*" f) {
+        matches++
+        if (NF != 2 || length($1) != 64 || $1 !~ /^[0-9a-fA-F]+$/) invalid = 1
+        digest = tolower($1)
+    }
+    END {
+        if (matches != 1 || invalid) exit 1
+        print digest
+    }
+' "${STAGE_DIR}/SHA256SUMS"); then
+    echo "Error: missing, duplicate or invalid checksum for ${ARCHIVE}" >&2
+    exit 1
 fi
 
+# Preserve the hash utility's exit status, even if it prints partial output.
+if command -v sha256sum >/dev/null 2>&1; then
+    checksum=$(sha256sum < "${STAGE_DIR}/${ARCHIVE}")
+elif command -v shasum >/dev/null 2>&1; then
+    checksum=$(shasum -a 256 < "${STAGE_DIR}/${ARCHIVE}")
+else
+    echo "Error: sha256sum or shasum is required for archive installation" >&2
+    exit 1
+fi
+actual_sum=${checksum%% *}
+if [ "$actual_sum" != "$expected_sum" ]; then
+    echo "Error: SHA-256 checksum mismatch for ${ARCHIVE}" >&2
+    exit 1
+fi
+echo "Verified SHA-256 checksum: ${actual_sum}"
+
 tar -xzf "${STAGE_DIR}/${ARCHIVE}" -C "$STAGE_DIR"
+if [ ! -f "${STAGE_DIR}/pggql-tools" ] || [ -L "${STAGE_DIR}/pggql-tools" ]; then
+    echo "Error: missing or invalid pggql-tools executable" >&2
+    exit 1
+fi
 mkdir -p "$INSTALL_DIR"
 install -m 0755 "${STAGE_DIR}/pggql-tools" "${INSTALL_DIR}/pggql-tools"
 echo "Installed pggql-tools ${CLEAN_VERSION} to ${INSTALL_DIR}/pggql-tools"
