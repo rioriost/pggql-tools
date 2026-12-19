@@ -708,6 +708,8 @@ The [Cosmos DB P0 trials](production-simulation/results/azure-p0-cosmos-live-202
 
 The [follow-up P0 recovery trials](production-simulation/results/azure-p0-cosmos-geo-20261219/README.ja.md) covered 330-second network timeouts and a forced failover from West US 2 to West US 3. All eight routes passed on PG18 and PG19. The timeout trials exposed a stale HTTP/2 connection that could delay later pages.
 
+The [Azure P0 rerun after the cursor fixes](production-simulation/results/azure-p0-cosmos-rc-20261219/README.ja.md) passed all 24 Cosmos DB cases on PG18 and PG19. All eight interruptions left a cursor inside a page. Each published graph matched the expected 458,000 rows and replay wrote zero rows.
+
 The [Azure P0 recovery drill](production-simulation/results/azure-p0-bastion-20261218/README.ja.md) passed all 12 Pod A cases and all eight cases in the Pod C rerun. SSH connections went through Azure Bastion. All five loader reboots resumed automatically. Pod C checked both Cosmos DB containers with its managed identity after each reboot.
 
 The [P2 and P3 Azure plan for January 2027 onward](production-simulation/results/azure-p2-p3-plan-202701/README.ja.md) projects about 193 hours and USD 6,515 for two independent runs of each 28-case wave, based on P1. Recalculate the P3 budget after the first P2 run.

@@ -706,6 +706,8 @@ Lean は抽象モデルの性質を検証します。実装との対応は Go �
 
 [長時間タイムアウトとリージョン切り替えのP0試験](production-simulation/results/azure-p0-cosmos-geo-20261219/README.ja.md)では、330秒の通信遮断とWest US 2からWest US 3への強制フェールオーバーを実施し、PG18・PG19の全8件が合格しました。復旧後に古いHTTP/2接続を再利用して再び待たされる問題も修正しました。
 
+[追加修正後の Azure P0 再検証](production-simulation/results/azure-p0-cosmos-rc-20261219/README.ja.md)では、Cosmos DB の通常移行・障害復旧24件が合格しました。8回の中断でページ途中の再開位置を確認し、全件で公開後の458,000行が一致しました。再実行時の追加書き込みは0行でした。
+
 [Azure P0障害復旧試験](production-simulation/results/azure-p0-bastion-20261218/README.ja.md)では、Pod Aの12件とPod C再試験の8件が合格しました。Azure Bastion経由で接続し、5回のVM再起動でsystemdによる自動再開を確認しました。Pod Cでは再起動後もマネージドIDで両コンテナを照合しました。
 
 [2027年1月以降のP2・P3検証計画](production-simulation/results/azure-p2-p3-plan-202701/README.ja.md)では、P1実測から各28件を2回ずつ実行する場合の合計を約193時間、6,515米ドルと見積もりました。P2の実測後にP3の予算を見直します。

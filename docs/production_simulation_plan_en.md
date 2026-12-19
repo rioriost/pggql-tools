@@ -81,6 +81,8 @@ The [Cosmos DB P0 trials](../production-simulation/results/azure-p0-cosmos-live-
 
 The [Cosmos DB timeout and regional recovery trials](../production-simulation/results/azure-p0-cosmos-geo-20261219/README.ja.md) passed all eight P0 cases. Four solo loads experienced 330 seconds of silent packet loss. Four concurrent loads shared one forced regional failover. The first failed page recovered on the new gateway 18.82–33.85 seconds after the controller requested the outage. Record time to first successful retry and all subsequent timeouts separately in the P2 pilot.
 
+The [Azure P0 rerun after the cursor fixes](../production-simulation/results/azure-p0-cosmos-rc-20261219/README.ja.md) passed all 24 Cosmos DB cases on PG18 and PG19. All eight interruptions left a cursor inside a page. Each published graph matched the expected 458,000 rows and replay wrote zero rows.
+
 The [January 2027 P2 and P3 plan](../production-simulation/results/azure-p2-p3-plan-202701/README.ja.md) assumes three concurrent pods with one shared source/loader VM and two dedicated targets per pod. Each region needs 48 vCPUs across three `Standard_E16bs_v5` VMs with 128 GiB each. Pod A in Japan East handles CSV and both Neo4j versions (12 cases). Pod B in East US 2 handles PostgreSQL and AGE (8). Pod C in West US 2 handles the two Cosmos layouts (8), each with a separate 100,000 RU/s autoscale maximum.
 
 |Wave|Premium SSD v2 per VM|IOPS|MB/s|Projected hours per run|USD per run|

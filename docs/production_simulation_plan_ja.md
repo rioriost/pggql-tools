@@ -84,6 +84,8 @@ Azure 上で P1〜P3（560万〜5億6,000万レコード）を実行する前に
 
 [Cosmos DBの長時間タイムアウトとリージョン切り替え](../production-simulation/results/azure-p0-cosmos-geo-20261219/README.ja.md)はP0の全8件が合格した。330秒の通信遮断は4件を単独実行し、強制フェールオーバーは4件が同じ1回の切り替えを経験した。要求からWest US 3で失敗ページを再取得するまで18.82～33.85秒だった。P2の予備計測でも最初の再取得時間と、その後の追加タイムアウトを区別する。
 
+[追加修正後の Azure P0 再検証](../production-simulation/results/azure-p0-cosmos-rc-20261219/README.ja.md)では、Cosmos DB の通常移行・障害復旧24件が合格した。8回の中断でページ途中の再開位置を確認し、全件で公開後の458,000行が一致した。再実行時の追加書き込みは0行だった。
+
 [2027年1月以降のP2・P3見積もり](../production-simulation/results/azure-p2-p3-plan-202701/README.ja.md)は、1地域あたり移行元兼ローダー1台、PG18とPG19の移行先各1台を想定する。各VMは `Standard_E16bs_v5`（16 vCPU、128 GiB）。3地域で9台、各地域48 vCPUを使う。ポッド間は並列、各ポッド内では移行先を順番に処理する。
 
 |ポッド|地域|移行元|1回の件数|
